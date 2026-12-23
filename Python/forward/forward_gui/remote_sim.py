@@ -16,7 +16,7 @@ import traceback
 from pathlib import Path
 
 # Make sure the Python folder is importable when executed as a script.
-CODE_DIR = Path(__file__).resolve().parent.parent
+CODE_DIR = Path(__file__).resolve().parent.parent.parent
 if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 

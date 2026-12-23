@@ -9,7 +9,9 @@ The repository is organized as follows:
 - **Python/** - Core Python simulation and inference code
   - `Figures.py`, `Inferences.py`, `ModelInferenceWorkflow.py`, `Models.py`
   - `live_filament_app.py`, `live_gui/` - GUI applications (PySide6/pyqtgraph)
+  - `live_gui_inverse/` - Inverse problem GUI applications
   - `requirements.txt`, `rheoflag/` - Package code and CLI
+  - `tests/` - Test files for inference and models
 
 - **Julia/** - Julia implementations and examples
   - `src/` - 17 Julia source files (RheoFlag.jl, analysis.jl, flow.jl, simulate.jl, etc.)
@@ -26,7 +28,7 @@ The repository is organized as follows:
   - `package.json`, `vite.config.ts` - Build configuration
 
 - **Paper/** - Paper-related files, figures, and results
-  - **Figures/** - 28 figure files (PDF and HTML versions) including key results:
+  - **Figures/** - 28+ figure files (PDF and HTML versions) including key results:
     - `fig_1a.pdf`, `fig_1b.pdf`, `fig_2a.pdf`, `fig_2b.pdf`, `fig_3a.pdf`, `fig_3b.pdf`
     - `fig_4.pdf`, `fig_5a.pdf`, `fig_5b.pdf`, `fig_6a.pdf`, `fig_6b.pdf`
     - Supplementary figures: `fig_S1a.pdf`, `fig_S1b.pdf`, `fig_S4a.pdf`, `fig_S4b.pdf`
@@ -39,6 +41,9 @@ The repository is organized as follows:
   - `forward_simulations_summary.md` - Summary of forward simulation results
   - `inference_summary.md` - Summary of inference results
   - `paper_workflow_summary.md` - Workflow documentation
+
+- **Old/** - Archive of simulation folders (bending_distance_*, shear_*, etc.)
+  - Original simulation data no longer in active development
 
 ## Key Features
 

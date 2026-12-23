@@ -1,5 +1,5 @@
 """Tests ported from Models.py __main__ block."""
-from rheoflag.models import SquareModel
+from models.core import SquareModel
 
 
 def double_x(int_params, ext_params, sim_params):

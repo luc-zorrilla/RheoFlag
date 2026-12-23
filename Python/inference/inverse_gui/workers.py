@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QProcess, Signal
 
 _REMOTE_SCRIPT = Path(__file__).resolve().parent / "remote_inference.py"
-_CODE_DIR = Path(__file__).resolve().parent.parent
+_CODE_DIR = Path(__file__).resolve().parent.parent.parent
 
 
 class InferenceController(QObject):

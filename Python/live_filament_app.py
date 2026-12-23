@@ -3,7 +3,7 @@
 
 import sys
 
-from live_gui.app import main
+from forward.forward_gui.app import main
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -3,7 +3,7 @@
 
 import sys
 
-from live_gui_inverse.app import main
+from inference.inverse_gui.app import main
 
 if __name__ == "__main__":
     sys.exit(main())

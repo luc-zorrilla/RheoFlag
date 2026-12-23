@@ -5,7 +5,7 @@ from scipy.integrate import solve_ivp
 from scipy.interpolate import interp1d
 from scipy.linalg import solve
 from scipy.optimize import root, approx_fprime
-from Models import Model, ModelList
+from models.core import Model, ModelList
 import time
 from dataclasses import dataclass
 

@@ -14,8 +14,14 @@ from scipy import stats
 from scipy.optimize import curve_fit
 from scipy.signal import find_peaks
 
-from ViscoElasticFilament_Models import X3N, Bend, StraightLine, SecondBend
-from ViscoElasticFilament_Inferences import workflow_elastic_viscous_simulation, workflow_elastic_viscous_general, identity_optimizer, basinhopping_optimizer, dual_annealing_optimizer, dual_annealing_optimizer_three_pass, rel_mse
+from models.filament import X3N, Bend, StraightLine, SecondBend
+from inference.workflow import workflow_elastic_viscous_simulation, workflow_elastic_viscous_general
+from inference.optimizers import identity_optimizer, basinhopping_optimizer, dual_annealing_optimizer, dual_annealing_optimizer_three_pass, rel_mse
+
+# Output directories (relative to the project root, not the CWD)
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+FIGURES_DIR = _PROJECT_ROOT / "Paper" / "Figures"
+RESULTS_DIR = _PROJECT_ROOT / "Paper" / "Results"
 
 def _publication_style(fig):
     fig.update_layout(
@@ -296,8 +302,6 @@ def plot_fig_S1(
     log_N_inv = np.log10(1/N_array)
     log_error = np.log10(error_array)
     coeffs = np.polyfit(log_N_inv, log_error, 1)
-    print(f"Linear fit slope (in log-log space): {coeffs[0]:.4f}")
-    print(f"Linear fit intercept (in log-log space): {coeffs[1]:.4f}")
 
     fig_S1_b.add_trace(
         go.Scatter(
@@ -2968,7 +2972,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=[],
         n_jobs_simulation=-1,
-        checkpoint_str = "./analytical_solution_constant_vertical_flow",
+        checkpoint_str = str(RESULTS_DIR / "analytical_solution_constant_vertical_flow"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -2983,13 +2987,13 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_S1_a)
-    fig_S1_a.write_image("Figures/fig_S1a.pdf")
-    fig_S1_a.write_html("Figures/fig_S1a.html")
+    fig_S1_a.write_image(str(FIGURES_DIR / "fig_S1a.pdf"))
+    fig_S1_a.write_html(str(FIGURES_DIR / "fig_S1a.html"))
     # fig_S1_a.show()
 
     _publication_style(fig_S1_b)
-    fig_S1_b.write_image("Figures/fig_S1b.pdf")
-    fig_S1_b.write_html("Figures/fig_S1b.html")
+    fig_S1_b.write_image(str(FIGURES_DIR / "fig_S1b.pdf"))
+    fig_S1_b.write_html(str(FIGURES_DIR / "fig_S1b.html"))
     # fig_S1_b.show()
 
     # --------------------- #
@@ -3014,7 +3018,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=[],
         n_jobs_simulation=-1,
-        checkpoint_str = "./counterbend",
+        checkpoint_str = str(RESULTS_DIR / "counterbend"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -3029,13 +3033,13 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_1_a)
-    fig_1_a.write_image("Figures/fig_1a.pdf")
-    fig_1_a.write_html("Figures/fig_1a.html")
+    fig_1_a.write_image(str(FIGURES_DIR / "fig_1a.pdf"))
+    fig_1_a.write_html(str(FIGURES_DIR / "fig_1a.html"))
     # fig_1_a.show()
 
     _publication_style(fig_1_b)
-    fig_1_b.write_image("Figures/fig_1b.pdf")
-    fig_1_b.write_html("Figures/fig_1b.html")
+    fig_1_b.write_image(str(FIGURES_DIR / "fig_1b.pdf"))
+    fig_1_b.write_html(str(FIGURES_DIR / "fig_1b.html"))
     # fig_1_b.show()
 
     # ------------------------------------------ #
@@ -3057,7 +3061,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=[],
         n_jobs_simulation=-1,
-        checkpoint_str = "./bending_problem_to_get_X0",
+        checkpoint_str = str(RESULTS_DIR / "bending_problem_to_get_X0"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -3113,7 +3117,7 @@ if __name__ == "__main__":
         sim_param_ranges=sim_param_ranges,
         param_keys_to_infer=[],
         n_jobs_simulation=-1,
-        checkpoint_str = "./bending_relaxation",
+        checkpoint_str = str(RESULTS_DIR / "bending_relaxation"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -3129,13 +3133,13 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_2_a)
-    fig_2_a.write_image("Figures/fig_2a.pdf")
-    fig_2_a.write_html("Figures/fig_2a.html")
+    fig_2_a.write_image(str(FIGURES_DIR / "fig_2a.pdf"))
+    fig_2_a.write_html(str(FIGURES_DIR / "fig_2a.html"))
     # fig_2_a.show()
 
     _publication_style(fig_2_b)
-    fig_2_b.write_image("Figures/fig_2b.pdf")
-    fig_2_b.write_html("Figures/fig_2a.html")
+    fig_2_b.write_image(str(FIGURES_DIR / "fig_2b.pdf"))
+    fig_2_b.write_html(str(FIGURES_DIR / "fig_2a.html"))
     # fig_2_b.show()
 
     # ------------------------------------------------- #
@@ -3159,7 +3163,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=[],
         n_jobs_simulation=-1,
-        checkpoint_str = "./harmonic_response_tip_amplitude",
+        checkpoint_str = str(RESULTS_DIR / "harmonic_response_tip_amplitude"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -3174,13 +3178,13 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_3_a)
-    fig_3_a.write_image("Figures/fig_3a.pdf")
-    fig_3_a.write_html("Figures/fig_3a.html")
+    fig_3_a.write_image(str(FIGURES_DIR / "fig_3a.pdf"))
+    fig_3_a.write_html(str(FIGURES_DIR / "fig_3a.html"))
     # fig_3_a.show()
 
     _publication_style(fig_3_b)
-    fig_3_b.write_image("Figures/fig_3b.pdf")
-    fig_3_b.write_html("Figures/fig_3b.html")
+    fig_3_b.write_image(str(FIGURES_DIR / "fig_3b.pdf"))
+    fig_3_b.write_html(str(FIGURES_DIR / "fig_3b.html"))
     # fig_3_b.show()    
 
     # ----------------------------------------- #
@@ -3210,8 +3214,7 @@ if __name__ == "__main__":
     elastic_params_list = ['Sp4']
     viscous_params_list = []
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/BendingElasticity/BendingElasticity"
+    checkpoint_str = str(RESULTS_DIR / "BendingElasticity" / "BendingElasticity")
 
     workflow_output_bending = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3219,7 +3222,6 @@ if __name__ == "__main__":
         optimizer=optimizer,
         elastic_params_list = elastic_params_list,
         viscous_params_list = viscous_params_list,
-        inference_mode = inference_mode,
         checkpoint_str=checkpoint_str,
         )
 
@@ -3231,8 +3233,7 @@ if __name__ == "__main__":
     elastic_params_list = ['Beta']
     viscous_params_list = []
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/ShearElasticity/ShearElasticity"
+    checkpoint_str = str(RESULTS_DIR / "ShearElasticity" / "ShearElasticity")
 
     workflow_output_shear = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3240,7 +3241,6 @@ if __name__ == "__main__":
         optimizer = optimizer,        
         elastic_params_list = elastic_params_list,
         viscous_params_list = viscous_params_list,
-        inference_mode = inference_mode,
         checkpoint_str=checkpoint_str,
         )     
 
@@ -3252,8 +3252,7 @@ if __name__ == "__main__":
     elastic_params_list = ['Sp4', 'Beta']
     viscous_params_list = []
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/BendingShearElasticity/BendingShearElasticity"
+    checkpoint_str = str(RESULTS_DIR / "BendingShearElasticity" / "BendingShearElasticity")
 
     workflow_output_bending_shear = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3261,7 +3260,6 @@ if __name__ == "__main__":
         optimizer = optimizer,        
         elastic_params_list = elastic_params_list,
         viscous_params_list = viscous_params_list,
-        inference_mode = inference_mode,
         checkpoint_str=checkpoint_str,
         )
 
@@ -3272,13 +3270,13 @@ if __name__ == "__main__":
         )
 
     _publication_style(fig_5_a)
-    fig_5_a.write_image("Figures/fig_5a.pdf")
-    fig_5_a.write_html("Figures/fig_5a.html")
+    fig_5_a.write_image(str(FIGURES_DIR / "fig_5a.pdf"))
+    fig_5_a.write_html(str(FIGURES_DIR / "fig_5a.html"))
     # fig_5_a.show()
 
     _publication_style(fig_5_b)
-    fig_5_b.write_image("Figures/fig_5b.pdf")
-    fig_5_b.write_html("Figures/fig_5b.html")
+    fig_5_b.write_image(str(FIGURES_DIR / "fig_5b.pdf"))
+    fig_5_b.write_html(str(FIGURES_DIR / "fig_5b.html"))
     # fig_5_b.show()
 
     # ------------------------------------------------ #
@@ -3300,7 +3298,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=['Sp4'],
         n_jobs_simulation=-1,
-        checkpoint_str="./bending_distance",
+        checkpoint_str = str(RESULTS_DIR / "bending_distance"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -3323,8 +3321,8 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_S4a)
-    fig_S4a.write_image("Figures/fig_S4a.pdf")
-    fig_S4a.write_html("Figures/fig_S4a.html")
+    fig_S4a.write_image(str(FIGURES_DIR / "fig_S4a.pdf"))
+    fig_S4a.write_html(str(FIGURES_DIR / "fig_S4a.html"))
     # fig_S4a.show()
 
     # ============================================================================
@@ -3344,7 +3342,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=['Sp4'],
         n_jobs_simulation=-1,
-        checkpoint_str="./bending_tip",
+        checkpoint_str = str(RESULTS_DIR / "bending_tip"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -3362,8 +3360,8 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_S4b)
-    fig_S4b.write_image("Figures/fig_S4b.pdf")
-    fig_S4b.write_html("Figures/fig_S4b.html")
+    fig_S4b.write_image(str(FIGURES_DIR / "fig_S4b.pdf"))
+    fig_S4b.write_html(str(FIGURES_DIR / "fig_S4b.html"))
     # fig_S4b.show()
 
     # ---------------------------------------------- #
@@ -3383,7 +3381,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=['Beta'],
         n_jobs_simulation=-1,
-        checkpoint_str = "./shear_distance",
+        checkpoint_str = str(RESULTS_DIR / "shear_distance"),
     )
 
     model_lists = simulation_output['model_lists']
@@ -3409,8 +3407,8 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_S5a)
-    fig_S5a.write_image("Figures/fig_S5a.pdf")
-    fig_S5a.write_html("Figures/fig_S5a.html")
+    fig_S5a.write_image(str(FIGURES_DIR / "fig_S5a.pdf"))
+    fig_S5a.write_html(str(FIGURES_DIR / "fig_S5a.html"))
     # fig_S5a.show()
 
     # ============================================================================
@@ -3428,7 +3426,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=['Beta'],
         n_jobs_simulation=-1,
-        checkpoint_str="./shear_tip",
+        checkpoint_str = str(RESULTS_DIR / "shear_tip"),
     )
     model_lists = simulation_output['model_lists']
     int_params_metadata = simulation_output['int_params_metadata']
@@ -3447,8 +3445,8 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_S5b)
-    fig_S5b.write_image("Figures/fig_S5b.pdf")
-    fig_S5b.write_html("Figures/fig_S5b.html")
+    fig_S5b.write_image(str(FIGURES_DIR / "fig_S5b.pdf"))
+    fig_S5b.write_html(str(FIGURES_DIR / "fig_S5b.html"))
     # fig_S5b.show()
 
     # =========
@@ -3471,7 +3469,7 @@ if __name__ == "__main__":
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=['Beta'],
         n_jobs_simulation=-1,
-        checkpoint_str="./shear_trajectory",
+        checkpoint_str = str(RESULTS_DIR / "shear_trajectory"),
     )
     model_lists = simulation_output['model_lists']
     int_params_metadata = simulation_output['int_params_metadata']
@@ -3492,8 +3490,8 @@ if __name__ == "__main__":
 
     # Save and display
     _publication_style(fig_S5c)
-    fig_S5c.write_image("Figures/filament_color_Beta_subplot_A.pdf")
-    fig_S5c.write_html("Figures/filament_color_Beta_subplot_A.html")
+    fig_S5c.write_image(str(FIGURES_DIR / "filament_color_Beta_subplot_A.pdf"))
+    fig_S5c.write_html(str(FIGURES_DIR / "filament_color_Beta_subplot_A.html"))
     # fig_S5c.show()
 
     # --------------------- #
@@ -3514,8 +3512,7 @@ if __name__ == "__main__":
     elastic_params_list = []
     viscous_params_list = ['tau_b']
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/BendingViscosity/BendingViscosity"
+    checkpoint_str = str(RESULTS_DIR / "BendingViscosity" / "BendingViscosity")
 
     workflow_output_bending_visc = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3523,7 +3520,6 @@ if __name__ == "__main__":
         optimizer=optimizer,
         elastic_params_list=elastic_params_list,
         viscous_params_list=viscous_params_list,
-        inference_mode=inference_mode,
         checkpoint_str=checkpoint_str,
         n_jobs_per_pass=1,
     )
@@ -3536,8 +3532,7 @@ if __name__ == "__main__":
     elastic_params_list = []
     viscous_params_list = ['tau_s']
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/ShearViscosity/ShearViscosity"
+    checkpoint_str = str(RESULTS_DIR / "ShearViscosity" / "ShearViscosity")
 
     workflow_output_shear_visc = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3545,7 +3540,6 @@ if __name__ == "__main__":
         optimizer=optimizer,
         elastic_params_list=elastic_params_list,
         viscous_params_list=viscous_params_list,
-        inference_mode=inference_mode,
         checkpoint_str=checkpoint_str,
         n_jobs_per_pass=1,
     )
@@ -3558,8 +3552,7 @@ if __name__ == "__main__":
     elastic_params_list = []
     viscous_params_list = ['tau_b', 'tau_s']
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/BendingShearViscosity/BendingShearViscosity"
+    checkpoint_str = str(RESULTS_DIR / "BendingShearViscosity" / "BendingShearViscosity")
 
     workflow_output_bending_shear_visc = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3567,7 +3560,6 @@ if __name__ == "__main__":
         optimizer=optimizer,
         elastic_params_list=elastic_params_list,
         viscous_params_list=viscous_params_list,
-        inference_mode=inference_mode,
         checkpoint_str=checkpoint_str,
         n_jobs_per_pass=1,
     )
@@ -3579,13 +3571,13 @@ if __name__ == "__main__":
     )
 
     _publication_style(fig_6_a)
-    fig_6_a.write_image("Figures/fig_6a.pdf")
-    fig_6_a.write_html("Figures/fig_6a.html")
+    fig_6_a.write_image(str(FIGURES_DIR / "fig_6a.pdf"))
+    fig_6_a.write_html(str(FIGURES_DIR / "fig_6a.html"))
     # fig_6_a.show()
 
     _publication_style(fig_6_b)
-    fig_6_b.write_image("Figures/fig_6b.pdf")
-    fig_6_b.write_html("Figures/fig_6b.html")
+    fig_6_b.write_image(str(FIGURES_DIR / "fig_6b.pdf"))
+    fig_6_b.write_html(str(FIGURES_DIR / "fig_6b.html"))
     # fig_6_b.show()
 
     # ----------- #
@@ -3604,8 +3596,7 @@ if __name__ == "__main__":
     elastic_params_list = []
     viscous_params_list = ['tau_b']
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/BendingViscosity/Full/BendingViscosity"
+    checkpoint_str = str(RESULTS_DIR / "BendingViscosity" / "Full/BendingViscosity")
 
     workflow_output_tau_b = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3613,7 +3604,6 @@ if __name__ == "__main__":
         optimizer=optimizer,
         elastic_params_list=elastic_params_list,
         viscous_params_list=viscous_params_list,
-        inference_mode=inference_mode,
         checkpoint_str=checkpoint_str,
         n_jobs_per_pass=1,
     )
@@ -3625,8 +3615,8 @@ if __name__ == "__main__":
         metric="std",
     )
     _publication_style(fig_S6a_std)
-    fig_S6a_std.write_image("Figures/fig_S6a_1.pdf")
-    fig_S6a_std.write_html("Figures/fig_S6a_1.html")
+    fig_S6a_std.write_image(str(FIGURES_DIR / "fig_S6a_1.pdf"))
+    fig_S6a_std.write_html(str(FIGURES_DIR / "fig_S6a_1.html"))
     # fig_S6a_std.show()
 
     fig_S6a_err = plot_fig_S6a(
@@ -3636,8 +3626,8 @@ if __name__ == "__main__":
         metric="rel_error",
     )
     _publication_style(fig_S6a_err)
-    fig_S6a_err.write_image("Figures/fig_S6a_2.pdf")
-    fig_S6a_err.write_html("Figures/fig_S6a_2.html")
+    fig_S6a_err.write_image(str(FIGURES_DIR / "fig_S6a_2.pdf"))
+    fig_S6a_err.write_html(str(FIGURES_DIR / "fig_S6a_2.html"))
     # fig_S6a_err.show()
 
     # Shear Viscosity (Fixed Shear Elasticity)
@@ -3648,8 +3638,7 @@ if __name__ == "__main__":
     elastic_params_list = []
     viscous_params_list = ['tau_s']
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/ShearViscosity/Full/ShearViscosity"
+    checkpoint_str = str(RESULTS_DIR / "ShearViscosity" / "Full/ShearViscosity")
 
     workflow_output = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3657,7 +3646,6 @@ if __name__ == "__main__":
         optimizer=optimizer,
         elastic_params_list=elastic_params_list,
         viscous_params_list=viscous_params_list,
-        inference_mode=inference_mode,
         checkpoint_str=checkpoint_str,
         n_jobs_per_pass=1,
     )
@@ -3665,15 +3653,15 @@ if __name__ == "__main__":
     # Standard error with scaled x-axis
     fig = plot_fig_S6b(workflow_output, int_param_name='tau_s', ext_param_name='w0', metric='std')
     _publication_style(fig)
-    fig.write_image("Figures/fig_S6b_1.pdf")
-    fig.write_html("Figures/fig_S6b_1.html")
+    fig.write_image(str(FIGURES_DIR / "fig_S6b_1.pdf"))
+    fig.write_html(str(FIGURES_DIR / "fig_S6b_1.html"))
     # fig.show()
 
     # Relative error with scaled x-axis
     fig = plot_fig_S6b(workflow_output, int_param_name='tau_s', ext_param_name='w0', metric='rel_error')
     _publication_style(fig)
-    fig.write_image("Figures/fig_S6b_2.pdf")
-    fig.write_html("Figures/fig_S6b_2.html")
+    fig.write_image(str(FIGURES_DIR / "fig_S6b_2.pdf"))
+    fig.write_html(str(FIGURES_DIR / "fig_S6b_2.html"))
     # fig.show()
 
     # Bending & Shear Viscosities (Fixed Bending & Shear Elasticities)
@@ -3684,8 +3672,7 @@ if __name__ == "__main__":
     elastic_params_list = []
     viscous_params_list = ['tau_b', 'tau_s']
 
-    inference_mode = "single_inference"
-    checkpoint_str = "./Results/BendingShearViscosity/Full/BendingShearViscosity"
+    checkpoint_str = str(RESULTS_DIR / "BendingShearViscosity" / "Full/BendingShearViscosity")
 
     workflow_output = workflow_elastic_viscous_general(
         int_param_ranges=int_param_ranges,
@@ -3693,7 +3680,6 @@ if __name__ == "__main__":
         optimizer=optimizer,
         elastic_params_list=elastic_params_list,
         viscous_params_list=viscous_params_list,
-        inference_mode=inference_mode,
         checkpoint_str=checkpoint_str,
         n_jobs_per_pass=1,
     )
@@ -3701,13 +3687,13 @@ if __name__ == "__main__":
     # Combined standard error with scaled x-axis
     fig = plot_fig_S6c(workflow_output, int_params=['tau_b', 'tau_s'], ext_param_name='w0', metric='std')
     _publication_style(fig)
-    fig.write_image("Figures/fig_S6c_1.pdf")
-    fig.write_html("Figures/fig_S6c_1.html")
+    fig.write_image(str(FIGURES_DIR / "fig_S6c_1.pdf"))
+    fig.write_html(str(FIGURES_DIR / "fig_S6c_1.html"))
     # fig.show()
 
     # Combined relative error with scaled x-axis
     fig = plot_fig_S6c(workflow_output, int_params=['tau_b', 'tau_s'], ext_param_name='w0', metric='rel_error')
     _publication_style(fig)
-    fig.write_image("Figures/fig_S6c_2.pdf")
-    fig.write_html("Figures/fig_S6c_2.html")
+    fig.write_image(str(FIGURES_DIR / "fig_S6c_2.pdf"))
+    fig.write_html(str(FIGURES_DIR / "fig_S6c_2.html"))
     # fig.show()

@@ -1,7 +1,9 @@
 """Tests ported from Inferences.py __main__ block."""
 import numpy as np
-from rheoflag.models import SimpleModel
-from rheoflag.inference.core import Inference, InferencePipeline, PipelinePass
+from scipy.optimize import minimize
+
+from models.core import SimpleModel
+from inference.engine import InferenceEngine
 
 
 def simple_loss_fn(predicted, ground_truth):
@@ -10,18 +12,22 @@ def simple_loss_fn(predicted, ground_truth):
 
 def test_simple_inference():
     ground_truth = np.array([15.0])
-    inference = Inference(
+    engine = InferenceEngine(
         model_class=SimpleModel,
         ground_truths=[ground_truth],
         loss_fn=simple_loss_fn,
         ext_params_list=[3],
         sim_params_list=[None],
-        optimizer=__import__("scipy.optimize", fromlist=["minimize"]).minimize,
+        optimizer=minimize,
         optimizer_kwargs=None,
     )
-    result = inference.infer({'int_params': 1.0})
-    assert result.success
-    assert abs(result.params['int_params'] - 5.0) < 0.01
+    result = engine.run(
+        initial_guess={"int_params": 1.0},
+        ground_truth_int_params={"int_params": 15.0},
+        param_keys_to_infer=["int_params"],
+    )
+    assert result.converged
+    assert abs(result.params["int_params"] - 5.0) < 0.01
     print("OK simple_inference")
 
 

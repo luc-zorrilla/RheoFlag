@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from rheoflag.filament import (
+from models.filament import (
     ProximalBend,
     StraightLine,
     ViscoElasticFilament_FlowParams_ScalarBending,

@@ -6,8 +6,10 @@ import signal
 
 import numpy as np
 from scipy.optimize import minimize, dual_annealing, OptimizeResult, Bounds
+from scipy.stats import qmc
+from joblib import Parallel, delayed
 
-from rheoflag.inference.transforms import (
+from inference.transforms import (
     to_log10_scale, from_log10_scale, to_bounded_scale, from_bounded_scale,
     to_log10_bounded_scale, from_log10_bounded_scale, log10_or_inf,
 )

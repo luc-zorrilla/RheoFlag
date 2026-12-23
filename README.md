@@ -1,81 +1,81 @@
----
-title: README
-created_at: Monday, December 21st 2026, 10:15:55 am
-last_modified_at: Monday, December 21st 2026, 11:35:58 am
----
-# RheoFlag AI - Viscoelastic Filament Simulator
+# RheoFlag - Viscoelastic Filament Simulator
 
-This project simulates the behavior of viscoelastic filaments under various external forcings and internal parameters.
+This project simulates the behavior of viscoelastic filaments under various external forcings and internal parameters. The codebase has been reorganized into a clear folder structure for better maintainability and GitHub integration.
 
 ## Project Structure
 
-- `Models.py`: Base model classes and utilities for parameter handling and simulation
-- `ViscoElasticFilament_Models.py`: Core filament simulation models and functions
-- `simple_filament_gui.py`: Interactive GUI for live simulation of filament behavior
+The repository is organized as follows:
 
-## Features
+- **Python/** - Core Python simulation and inference code
+  - `Figures.py`, `Inferences.py`, `ModelInferenceWorkflow.py`, `Models.py`
+  - `live_filament_app.py`, `live_gui/` - GUI applications (PySide6/pyqtgraph)
+  - `requirements.txt`, `rheoflag/` - Package code and CLI
 
-The simulation can model:
-- Viscoelastic filament behavior under external forces
-- Flow field interactions
-- Elastic and viscous properties
-- Various boundary conditions
+- **Julia/** - Julia implementations and examples
+  - `src/` - 17 Julia source files (RheoFlag.jl, analysis.jl, flow.jl, simulate.jl, etc.)
+  - `examples/` - 3 simulation examples (autocorrelation, spatial_fourier_transform, tip_compression)
+  - `live_filament_app.jl` - Julia live GUI app
+  - `Project.toml`, `Manifest.toml` - Julia package management
+  - `scripts/` - run_simulation.jl and worker_server.jl
 
-## GUI Usage
+- **Web/** - React/Vite web interface for interactive simulations
+  - Full frontend setup with TypeScript, Vite, and Pyodide integration
+  - Browser-only simulation (no server computation required)
+  - `src/` - TypeScript source files
+  - `public/` - Static assets and manifest
+  - `package.json`, `vite.config.ts` - Build configuration
 
-The GUI allows you to:
+- **Paper/** - Paper-related files, figures, and results
+  - **Figures/** - 28 figure files (PDF and HTML versions) including key results:
+    - `fig_1a.pdf`, `fig_1b.pdf`, `fig_2a.pdf`, `fig_2b.pdf`, `fig_3a.pdf`, `fig_3b.pdf`
+    - `fig_4.pdf`, `fig_5a.pdf`, `fig_5b.pdf`, `fig_6a.pdf`, `fig_6b.pdf`
+    - Supplementary figures: `fig_S1a.pdf`, `fig_S1b.pdf`, `fig_S4a.pdf`, `fig_S4b.pdf`
+    - `fig_S5a.pdf`, `fig_S5b.pdf`, `fig_S6a_1.pdf`, `fig_S6a_2.pdf`, `fig_S6b_1.pdf`, `fig_S6b_2.pdf`
+    - `filament_color_Beta_subplot_A.pdf`
+  - **Results/** - Simulation result directories:
+    - `BasinHopping/`, `BendingElasticity/`, `BendingShearElasticity/`, `BendingShearViscosity/`
+    - `BendingViscosity/`, `ShearElasticity/`, `ShearViscosity/`
+    - Each contains `Full/` and `single_inference/` subdirectories with `.pkl` model files
+  - `forward_simulations_summary.md` - Summary of forward simulation results
+  - `inference_summary.md` - Summary of inference results
+  - `paper_workflow_summary.md` - Workflow documentation
 
-1. **Adjust parameters in real-time** using sliders:
-   - Internal parameters (viscoelastic properties)
-   - External parameters (flow field conditions)
-   - Simulation parameters (number of segments, etc.)
+## Key Features
 
-2. **Visualize filament shape** in real-time as parameters change
+- **Viscoelastic filament simulation** - Models filament behavior under external forces and internal parameters
+- **Multiple interfaces** - Python CLI/GUI, Julia, and Web (browser-based)
+- **Parameter exploration** - Internal parameters (Sp4, k0, Beta, tau_b, tau_s, gamma, N) and external parameters (A, w0, psi)
+- **Simulation controls** - T_min, T_max, N_T, dT, T_sim_max
+- **Visualization options** - Filament shape, tip trajectory, PCA reconstruction, spatial Fourier transform, custom scripts
 
-3. **Run simulations** with current settings
+## Getting Started
 
-## Running the GUI
+### Python Version
 
-For Tkinter version:
 ```bash
-cd /home/lyv/Work/OngoingProjects/RheoFlag_AI/Python
-python simple_filament_gui.py
-```
-
-For Qt version:
-```bash
-cd /home/lyv/Work/OngoingProjects/RheoFlag_AI/Python
-python viscoelastic_filament_qt.py
-```
-
-For the live PySide6 + pyqtgraph visualiser:
-```bash
-cd /home/lyv/Work/OngoingProjects/LLM/RheoFlag_AI/Python
+cd /home/lyv/Work/OngoingProjects/LLM/Reorganized/RheoFlag/Python
+pip install -r requirements.txt
 python live_filament_app.py
 ```
-This version runs simulations in a cancellable subprocess triggered by the large
-**Simulate** button (the adjacent square **Cancel** button cancels a running simulation). It offers
-logarithmic sliders plus typed values for `Sp4`, `k0`, `Beta`, `tau_b`, `tau_s`, `A` and
-`w0` (with a dedicated zero position where allowed). `psi` uses a circular flow-direction
-dial in units of `pi` covering the full circle `[-1, 1)` (i.e. `[-pi, pi)` in radians).
-Simulation controls `T_min`, `T_max`, `N_T` and `dT` stay linked through
-`dT = (T_max - T_min) / (N_T - 1)`. `T_sim_max` sets the maximum wall-clock simulation
-time before a run is aborted. Only the selected output view is plotted: full filament,
-tip trajectory/response, PCA reconstruction/scores, spatial Fourier transform of the
-complex centerline, or a custom compression/transformation script. The built-in
-**Spatial Fourier** view plots the mode amplitudes `|Z_k|` of `z(s) = x(s) + i y(s)` and
-works for static single-snapshot runs as well as dynamic trajectories. Custom scripts may
-perform either compression or transformations (Fourier, autocorrelation, etc.): they
-must define `compress(trace)` (or `transform(trace)`) returning a dict with `series` (or
-a 1D/2D array). The default script (`live_gui/examples/tip_compression.py`) selects the
-filament tip; `live_gui/examples/spatial_fourier_transform.py` shows a spatial Fourier
-transformation. Labels, titles, tooltips and status messages are rendered as
-Markdown/LaTeX where applicable. The interface uses a modern dark theme with a
-high-contrast plot palette (see `live_gui/theme.py`). Defaults start in static equilibrium
-mode with a straight initial filament, and `k0 = 1e12`,
-`Beta = tau_b = tau_s = w0 = 0`, `psi = 0.5` (in units of π, i.e. `psi = π/2`). Install
-`pyqtgraph` if it is missing (`python3 -m pip install pyqtgraph`); math/markdown rendering
-uses `markdown-it-py` and `Pillow` (see `requirements.txt`).
+
+### Julia Version
+
+```bash
+cd /home/lyv/Work/OngoingProjects/LLM/Reorganized/RheoFlag/Julia
+# Install dependencies
+julia --project -e 'using Pkg; Pkg.instantiate()'
+# Run simulations
+julia --project examples/run_simulation.jl
+```
+
+### Web Version
+
+```bash
+cd /home/lyv/Work/OngoingProjects/LLM/Reorganized/RheoFlag/Web
+npm install
+npm run dev
+# Or visit the deployed version at: luc-zorrilla.github.io/RheoFlag/
+```
 
 ## Key Parameters
 
@@ -91,32 +91,28 @@ uses `markdown-it-py` and `Pillow` (see `requirements.txt`).
 ### External Parameters:
 - `A`: Flow amplitude
 - `w0`: Flow frequency
-- `psi`: Flow angle
+- `psi`: Flow angle (in units of π, i.e. `[-1, 1)` maps to `[-π, π)` radians)
 
 ### Simulation Parameters:
 - `T_min`: Start time
 - `T_max`: End time
 - `N_T`: Number of time samples
-- `dT`: Time step
+- `dT`: Time step (`dT = (T_max - T_min) / (N_T - 1)`)
 - `T_sim_max`: Maximum simulation wall-clock time before aborting
 
-## Requirements
+## Repository Organization
 
-For Tkinter version:
-- Python 3.7+
-- numpy
-- scipy
-- matplotlib
-- tkinter (usually included with Python)
+This project is part of a larger set of research projects. The reorganization into separate folders enables:
 
-For Qt version:
-- Python 3.7+
-- numpy
-- scipy
-- matplotlib
-- PySide6
+- Clear separation of concerns (Python simulation, Julia implementations, Web interface)
+- Independent GitHub repos for related but distinct projects
+- Easy contribution and collaboration on specific aspects
+- Better navigation and discovery of code
 
-To install Qt dependencies:
-```bash
-pip install -r requirements.txt
-```
+## Citation
+
+If you use this code in your research, please cite the associated paper and reference the GitHub repository.
+
+## License
+
+[Add license information here]

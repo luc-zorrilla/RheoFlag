@@ -1,0 +1,127 @@
+{
+  "stage": "simulation",
+  "timestamp": "2026-09-04 14:37:47.914933",
+  "simulation_entries": {
+    "int_1_pair_all": {
+      "task_key": "int_1_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:40.199572",
+      "filepath": "artifacts/models/int_1_pair_all.pkl"
+    },
+    "int_0_pair_all": {
+      "task_key": "int_0_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:40.276021",
+      "filepath": "artifacts/models/int_0_pair_all.pkl"
+    },
+    "int_2_pair_all": {
+      "task_key": "int_2_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:40.388502",
+      "filepath": "artifacts/models/int_2_pair_all.pkl"
+    },
+    "int_3_pair_all": {
+      "task_key": "int_3_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:40.601821",
+      "filepath": "artifacts/models/int_3_pair_all.pkl"
+    },
+    "int_4_pair_all": {
+      "task_key": "int_4_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:41.402977",
+      "filepath": "artifacts/models/int_4_pair_all.pkl"
+    },
+    "int_6_pair_all": {
+      "task_key": "int_6_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:42.670233",
+      "filepath": "artifacts/models/int_6_pair_all.pkl"
+    },
+    "int_5_pair_all": {
+      "task_key": "int_5_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:42.703705",
+      "filepath": "artifacts/models/int_5_pair_all.pkl"
+    },
+    "int_7_pair_all": {
+      "task_key": "int_7_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:44.438610",
+      "filepath": "artifacts/models/int_7_pair_all.pkl"
+    },
+    "int_8_pair_all": {
+      "task_key": "int_8_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:46.597528",
+      "filepath": "artifacts/models/int_8_pair_all.pkl"
+    },
+    "int_9_pair_all": {
+      "task_key": "int_9_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:48.992651",
+      "filepath": "artifacts/models/int_9_pair_all.pkl"
+    },
+    "int_10_pair_all": {
+      "task_key": "int_10_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:35:50.913890",
+      "filepath": "artifacts/models/int_10_pair_all.pkl"
+    },
+    "int_11_pair_all": {
+      "task_key": "int_11_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:08.693547",
+      "filepath": "artifacts/models/int_11_pair_all.pkl"
+    },
+    "int_12_pair_all": {
+      "task_key": "int_12_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:15.418408",
+      "filepath": "artifacts/models/int_12_pair_all.pkl"
+    },
+    "int_13_pair_all": {
+      "task_key": "int_13_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:17.629820",
+      "filepath": "artifacts/models/int_13_pair_all.pkl"
+    },
+    "int_14_pair_all": {
+      "task_key": "int_14_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:20.712784",
+      "filepath": "artifacts/models/int_14_pair_all.pkl"
+    },
+    "int_15_pair_all": {
+      "task_key": "int_15_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:28.729929",
+      "filepath": "artifacts/models/int_15_pair_all.pkl"
+    },
+    "int_16_pair_all": {
+      "task_key": "int_16_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:32.353293",
+      "filepath": "artifacts/models/int_16_pair_all.pkl"
+    },
+    "int_17_pair_all": {
+      "task_key": "int_17_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:33.718308",
+      "filepath": "artifacts/models/int_17_pair_all.pkl"
+    },
+    "int_18_pair_all": {
+      "task_key": "int_18_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:39.286837",
+      "filepath": "artifacts/models/int_18_pair_all.pkl"
+    },
+    "int_19_pair_all": {
+      "task_key": "int_19_pair_all",
+      "completed": true,
+      "timestamp": "2026-09-04 14:37:47.914920",
+      "filepath": "artifacts/models/int_19_pair_all.pkl"
+    }
+  },
+  "inference_entries": {}
+}

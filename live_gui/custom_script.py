@@ -1,0 +1,121 @@
+"""Loader and result normaliser for user-provided compression/transformation scripts."""
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+
+
+_PALETTE = [
+    "#6cb6ff", "#ffb86c", "#7ee787", "#ff7b8a",
+    "#c4a7f5", "#f78fb3", "#5ed6e6", "#f7d774",
+]
+
+
+def default_script_path() -> str:
+    return str(
+        Path(__file__).resolve().parent / "examples" / "tip_compression.py"
+    )
+
+
+def load_compress_function(script_path):
+    path = Path(script_path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"Compression script not found: {path}")
+    spec = importlib.util.spec_from_file_location("live_gui_user_compress", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load script: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    fn = getattr(module, "compress", None)
+    if not callable(fn):
+        # Transformation scripts may name their entry point transform(trace).
+        fn = getattr(module, "transform", None)
+    if not callable(fn):
+        raise AttributeError(
+            f"Script {path} must define a callable function named "
+            "compress(trace) or transform(trace)."
+        )
+    return fn
+
+
+def _normalise_series(raw_series, default_x, trace):
+    if isinstance(raw_series, dict):
+        raw_series = [
+            {"label": key, "y": value} for key, value in raw_series.items()
+        ]
+    if not isinstance(raw_series, (list, tuple)):
+        raise ValueError("'series' must be a list or dict of series definitions.")
+
+    normalised = []
+    for idx, entry in enumerate(raw_series):
+        if not isinstance(entry, dict):
+            raise ValueError("Each series must be a dict with at least 'y'.")
+        if "y" not in entry:
+            raise ValueError("Each series dict must contain 'y'.")
+        y = np.asarray(entry["y"], dtype=float)
+        if y.ndim != 1:
+            raise ValueError("Series 'y' arrays must be one-dimensional.")
+        x = np.asarray(entry.get("x", default_x), dtype=float)
+        if x.ndim != 1 or len(x) != len(y):
+            raise ValueError("Each series needs 'x' with the same length as 'y'.")
+        normalised.append({
+            "label": str(entry.get("label", entry.get("name", f"series {idx + 1}"))),
+            "x": x,
+            "y": y,
+            "color": str(entry.get("color", _PALETTE[idx % len(_PALETTE)])),
+            "symbol": entry.get("symbol", "o"),
+        })
+    if not normalised:
+        raise ValueError("Compression function returned no series.")
+    return normalised
+
+
+def run_compression(fn, trace) -> dict:
+    """Call a user compression/transformation function and normalise output.
+
+    The function may either compress the trajectory (e.g. select the tip) or
+    transform it (e.g. spatial Fourier transform, autocorrelation). The same
+    interface works for static traces with a single snapshot.
+
+    Accepted return values:
+      - dict with optional 'title', 'xlabel', 'ylabel', 'x',
+        and 'series' (list of dicts with 'y', optional 'x', 'label', 'color')
+      - 1D or 2D numpy array / sequence (plotted against trace.time)
+
+    Labels, titles and axis names are rendered as Markdown/LaTeX by the GUI,
+    so they may contain e.g. ``$t$`` or ``$|\\hat{z}_k|$``.
+    """
+    raw = fn(trace)
+    default_x = trace.time
+    if isinstance(raw, dict):
+        title = str(raw.get("title", "Custom compressed output"))
+        xlabel = str(raw.get("xlabel", "$t$"))
+        ylabel = str(raw.get("ylabel", "value"))
+        if "series" not in raw:
+            raise ValueError("Dict returned by compress() must contain 'series'.")
+        series = _normalise_series(raw["series"], raw.get("x", default_x), trace)
+    else:
+        array = np.asarray(raw, dtype=float)
+        if array.ndim == 1:
+            array = array[:, None]
+        if array.ndim != 2:
+            raise ValueError(
+                "compress() must return a dict or a 1D/2D array of values."
+            )
+        series = _normalise_series(
+            [{"label": f"series {i + 1}", "y": array[:, i]}
+             for i in range(array.shape[1])],
+            default_x,
+            trace,
+        )
+        title = "Custom compressed output"
+        xlabel = r"$t$"
+        ylabel = "value"
+
+    return {
+        "title": title,
+        "xlabel": xlabel,
+        "ylabel": ylabel,
+        "series": series,
+    }

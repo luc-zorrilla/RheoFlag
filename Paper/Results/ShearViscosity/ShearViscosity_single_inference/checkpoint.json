@@ -1,0 +1,92 @@
+{
+  "stage": "inference",
+  "timestamp": "2026-10-26 16:03:23.198302",
+  "simulation_entries": {
+    "int_0_pair_all": {
+      "task_key": "int_0_pair_all",
+      "completed": true,
+      "timestamp": "2026-10-26 15:59:40.460630",
+      "filepath": "artifacts/models/int_0_pair_all.pkl"
+    }
+  },
+  "inference_entries": {
+    "int_000_ext_000": {
+      "task_key": "int_000_ext_000",
+      "completed": true,
+      "timestamp": "2026-10-26 15:59:42.302568",
+      "filepath": "artifacts/inference/int_000_ext_000.pkl"
+    },
+    "int_000_ext_001": {
+      "task_key": "int_000_ext_001",
+      "completed": true,
+      "timestamp": "2026-10-26 15:59:44.709381",
+      "filepath": "artifacts/inference/int_000_ext_001.pkl"
+    },
+    "int_000_ext_002": {
+      "task_key": "int_000_ext_002",
+      "completed": true,
+      "timestamp": "2026-10-26 15:59:47.683768",
+      "filepath": "artifacts/inference/int_000_ext_002.pkl"
+    },
+    "int_000_ext_003": {
+      "task_key": "int_000_ext_003",
+      "completed": true,
+      "timestamp": "2026-10-26 15:59:50.913977",
+      "filepath": "artifacts/inference/int_000_ext_003.pkl"
+    },
+    "int_000_ext_004": {
+      "task_key": "int_000_ext_004",
+      "completed": true,
+      "timestamp": "2026-10-26 15:59:54.286782",
+      "filepath": "artifacts/inference/int_000_ext_004.pkl"
+    },
+    "int_000_ext_005": {
+      "task_key": "int_000_ext_005",
+      "completed": true,
+      "timestamp": "2026-10-26 15:59:58.706481",
+      "filepath": "artifacts/inference/int_000_ext_005.pkl"
+    },
+    "int_000_ext_006": {
+      "task_key": "int_000_ext_006",
+      "completed": true,
+      "timestamp": "2026-10-26 16:00:29.959787",
+      "filepath": "artifacts/inference/int_000_ext_006.pkl"
+    },
+    "int_000_ext_007": {
+      "task_key": "int_000_ext_007",
+      "completed": true,
+      "timestamp": "2026-10-26 16:01:43.283630",
+      "filepath": "artifacts/inference/int_000_ext_007.pkl"
+    },
+    "int_000_ext_008": {
+      "task_key": "int_000_ext_008",
+      "completed": true,
+      "timestamp": "2026-10-26 16:02:28.287289",
+      "filepath": "artifacts/inference/int_000_ext_008.pkl"
+    },
+    "int_000_ext_009": {
+      "task_key": "int_000_ext_009",
+      "completed": true,
+      "timestamp": "2026-10-26 16:02:37.033421",
+      "filepath": "artifacts/inference/int_000_ext_009.pkl"
+    },
+    "int_000_ext_010": {
+      "task_key": "int_000_ext_010",
+      "completed": true,
+      "timestamp": "2026-10-26 16:02:48.095944",
+      "filepath": "artifacts/inference/int_000_ext_010.pkl"
+    },
+    "int_000_ext_011": {
+      "task_key": "int_000_ext_011",
+      "completed": true,
+      "timestamp": "2026-10-26 16:03:10.131124",
+      "filepath": "artifacts/inference/int_000_ext_011.pkl"
+    },
+    "int_000_ext_012": {
+      "task_key": "int_000_ext_012",
+      "completed": true,
+      "timestamp": "2026-10-26 16:03:23.198296",
+      "filepath": "artifacts/inference/int_000_ext_012.pkl"
+    }
+  }
+}

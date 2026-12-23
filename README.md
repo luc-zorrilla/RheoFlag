@@ -58,7 +58,7 @@ The repository is organized as follows:
 ### Python Version
 
 ```bash
-cd /home/lyv/Work/OngoingProjects/LLM/Reorganized/RheoFlag/Python
+cd Python
 pip install -r requirements.txt
 python live_filament_app.py
 ```
@@ -66,7 +66,7 @@ python live_filament_app.py
 ### Julia Version
 
 ```bash
-cd /home/lyv/Work/OngoingProjects/LLM/Reorganized/RheoFlag/Julia
+cd Julia
 # Install dependencies
 julia --project -e 'using Pkg; Pkg.instantiate()'
 # Run simulations
@@ -76,7 +76,7 @@ julia --project examples/run_simulation.jl
 ### Web Version
 
 ```bash
-cd /home/lyv/Work/OngoingProjects/LLM/Reorganized/RheoFlag/Web
+cd Web
 npm install
 npm run dev
 # Or visit the deployed version at: luc-zorrilla.github.io/RheoFlag/

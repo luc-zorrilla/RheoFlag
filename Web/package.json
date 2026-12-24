@@ -1,0 +1,25 @@
+{
+  "name": "rheoflag-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "gen:schema": "python3 python/export_schema.py",
+    "sync:python": "python3 scripts/sync_python.py",
+    "test:engine": "python3 python/test_engine.py",
+    "test:inference": "python3 python/test_inference.py",
+    "test:web": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "katex": "^0.16.11",
+    "uplot": "^1.6.31"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.1"
+  }
+}

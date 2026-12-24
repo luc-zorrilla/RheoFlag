@@ -17,8 +17,10 @@ from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
-from joblib import Parallel, delayed
-from scipy.differentiate import hessian as sd_hessian
+try:  # optional: only needed for the unbounded Hessian path (SciPy >= 1.15)
+    from scipy.differentiate import hessian as sd_hessian
+except ImportError:  # pragma: no cover - exercised by the browser/Pyodide build
+    sd_hessian = None
 from scipy.optimize import OptimizeResult
 
 
@@ -193,7 +195,7 @@ class InferenceEngine:
             bounds = _make_bounds(param_keys_t)
         try:
             vec_func = _VectorizeFunctional(objective, m=len(param_keys_t))
-            if bounds is not None:
+            if bounds is not None or sd_hessian is None:
                 hessian = compute_hessian_bounded(
                     f=vec_func, x0=x, bounds=bounds
                 )
@@ -269,7 +271,7 @@ class InferenceEngine:
         if bounds is not None and len(bounds.lb) != n_params:
             bounds = _make_bounds(param_keys)
         try:
-            if bounds is not None:
+            if bounds is not None or sd_hessian is None:
                 hessian = compute_hessian_bounded(
                     f=vec_func, x0=x_opt, bounds=bounds
                 )

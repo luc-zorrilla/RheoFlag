@@ -1,0 +1,11 @@
+{
+  "name": "RheoFlag Lab",
+  "short_name": "RheoFlag",
+  "description": "Viscoelastic filament simulator that runs entirely in the browser.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "icons": []
+}

@@ -86,6 +86,8 @@ const INFER_DEFAULTS = Dict{String,Float64}(
     infer_y::Observable{Vector{Float64}}
     infer_scatter::Any
     true_line::Any
+    infer_pts::Any
+    true_pts::Any
     # results
     results::Vector{Dict{String,Any}}
     table_grid::Any
@@ -466,29 +468,27 @@ end
 
 """Update the live plots from `app.results` and the loss trace."""
 function _render_plot!(app::InferenceApp)
-    # Loss vs iteration.
-    if !isempty(app.loss_x[])
-        app.loss_line[1] = app.loss_x[], app.loss_y[]
-    end
-    # Inferred vs true (scatter), one point per result row.
-    xs = Float64[]; ys = Float64[]; true_vals = Float64[]
+    # Loss vs iteration: the line was created with the loss_x/loss_y observables,
+    # which _handle_line! already updates in place, so no manual re-binding here.
+    # Inferred vs true (scatter): one point per result row.
+    pts = Point2f[]
+    true_vals = Float64[]
     for r in app.results
         inf = r["inferred"]; tru = r["int_true"]
         if !isempty(inf) && !isempty(tru)
             k = first(keys(inf))
-            push!(xs, Float64(r["point"]))
-            push!(ys, inf[k])
-            push!(true_vals, tru[k])
+            push!(pts, Point2f(Float64(r["point"]), Float64(inf[k])))
+            push!(true_vals, Float64(tru[k]))
         end
     end
-    app.infer_scatter[1] = xs, ys
-    if !isempty(true_vals)
+    app.infer_pts[] = pts
+    # True reference line across the x range (mean inferred value).
+    if !isempty(pts)
+        xs = [p[1] for p in pts]
         t = mean(true_vals)
-        # true reference line across the x range.
-        if !isempty(xs)
-            x0, x1 = minimum(xs), maximum(xs)
-            app.true_line[1] = [x0, x1], [t, t]
-        end
+        app.true_pts[] = Point2f[(minimum(xs), t), (maximum(xs), t)]
+    else
+        app.true_pts[] = Point2f[]
     end
     return nothing
 end
@@ -590,6 +590,7 @@ function _build_inference_gui()
         loss_line = nothing,
         infer_x = Observable(Float64[]), infer_y = Observable(Float64[]),
         infer_scatter = nothing, true_line = nothing,
+        infer_pts = nothing, true_pts = nothing,
         results = Dict{String,Any}[], table_grid = nothing,
     )
 
@@ -764,15 +765,17 @@ function _build_inference_gui()
                    titlesize = 11, xlabel = "iter", ylabel = "loss",
                    xlabelsize = 10, ylabelsize = 10,
                    backgroundcolor = C_PLOT_BG)
+    app.infer_pts = Observable(Point2f[])
+    app.true_pts = Observable(Point2f[])
     app.loss_line = lines!(loss_ax, app.loss_x, app.loss_y; color = C_BLUE,
                            linewidth = 2)
     infer_ax = Axis(plot_grid[2, 1]; title = "Inferred vs true",
                     titlesize = 11, xlabel = "point", ylabel = "value",
                     xlabelsize = 10, ylabelsize = 10,
                     backgroundcolor = C_PLOT_BG)
-    app.infer_scatter = scatter!(infer_ax, app.infer_x, app.infer_y;
+    app.infer_scatter = scatter!(infer_ax, app.infer_pts;
                                  color = C_ORANGE, markersize = 8)
-    app.true_line = lines!(infer_ax, Float64[], Float64[]; color = C_GREEN,
+    app.true_line = lines!(infer_ax, app.true_pts; color = C_GREEN,
                            linewidth = 2, linestyle = :dash)
 
     rowsize!(plot_grid, 1, Relative(0.5))

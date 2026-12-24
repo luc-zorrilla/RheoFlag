@@ -296,4 +296,6 @@ end
             @test loaded.static == false
         end
     end
+
+    include(joinpath(@__DIR__, "inference_tests.jl"))
 end

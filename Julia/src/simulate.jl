@@ -33,7 +33,6 @@ check its linear stability. Throws `SimulationFailure` on non-convergence and
 """
 function static_equilibrium(sys::FilamentSystem, X0::AbstractVector)
     N = length(X0) - 2
-    u0 = Float64.(X0[3:end])
     residual = function (u::Vector{Float64})
         check_timeout(sys.clock)
         X = Vector{Float64}(undef, N + 2)
@@ -43,30 +42,57 @@ function static_equilibrium(sys::FilamentSystem, X0::AbstractVector)
         return g(0.0, X, sys)[3:end]
     end
 
-    result = nlsolve(residual, u0;
-                     method = :trust_region,
-                     ftol = 1e-8,
-                     xtol = 1.49012e-8,
-                     iterations = 1000)
-    check_timeout(sys.clock)
-    rnorm = norm(residual(result.zero))
-    if !converged(result) && rnorm > 1e-6
-        throw(SimulationFailure(
-            "Static equilibrium solver did not converge (residual norm $rnorm)."))
+    # Static equilibria are independent of the initial condition, and a straight
+    # line is the robust fast default (it is also what the Python reference uses
+    # as X_0). For stiff bending stiffness (k0 ~ 1e13) a strongly curved start
+    # such as a proximal bend can stall or diverge in the trust-region solver,
+    # so a straight-line start is tried FIRST and the supplied X0 is a fallback.
+    straight_u0 = Float64.(initial_state(N, "Straight")[3:end])
+    candidates = [straight_u0]
+    supplied = Float64.(X0[3:end])
+    if norm(supplied .- straight_u0) > 0
+        push!(candidates, supplied)
     end
 
-    J = finite_difference_jacobian(residual, result.zero)
-    eigvals_J = eigvals(J)
     tol = 1e-6
-    if any(e -> real(e) > tol, eigvals_J)
-        throw(UnstableEquilibriumError(ComplexF64.(eigvals_J), tol))
+    best_unconverged = nothing
+    best_unstable = nothing
+    for u0 in candidates
+        result = nlsolve(residual, u0;
+                         method = :trust_region,
+                         ftol = 1e-12,
+                         xtol = 1e-12,
+                         iterations = 2000)
+        check_timeout(sys.clock)
+        rnorm = norm(residual(result.zero))
+        converged_ok = converged(result) || rnorm <= 1e-8
+        # Only evaluate stability at a converged root; a non-converged point
+        # gives a meaningless Jacobian/eigenvalues (e.g. a bogus Re(lambda)).
+        J = finite_difference_jacobian(residual, result.zero)
+        eigvals_J = eigvals(J)
+        is_stable = !any(e -> real(e) > tol, eigvals_J)
+        if converged_ok && is_stable
+            state = Vector{Float64}(undef, N + 2)
+            state[1] = 0.0
+            state[2] = 0.0
+            state[3:end] .= result.zero
+            return state, eigvals_J
+        elseif !converged_ok
+            best_unconverged === nothing && (best_unconverged = (result.zero, rnorm))
+        else
+            best_unstable === nothing && (best_unstable = (result.zero, eigvals_J))
+        end
     end
 
-    state = Vector{Float64}(undef, N + 2)
-    state[1] = 0.0
-    state[2] = 0.0
-    state[3:end] .= result.zero
-    return state, eigvals_J
+    if best_unstable !== nothing
+        throw(UnstableEquilibriumError(ComplexF64.(best_unstable[2]), tol))
+    end
+    if best_unconverged !== nothing
+        throw(SimulationFailure(
+            "Static equilibrium solver did not converge (residual norm $(best_unconverged[2]))."))
+    end
+    throw(SimulationFailure(
+        "Static equilibrium solver failed to find a converged stable equilibrium."))
 end
 
 # ---------------------------------------------------------------------------

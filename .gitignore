@@ -1,1 +1,9 @@
 *.code-workspace
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Julia artifacts
+Julia/local
+erun_benchmark*.

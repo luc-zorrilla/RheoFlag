@@ -21,6 +21,19 @@ include("analysis.jl")
 include("transformations.jl")
 include("persistence.jl")
 
+# ---------------------------------------------------------------------------
+# Inverse problems (Julia)
+# ---------------------------------------------------------------------------
+
+include("inference/types.jl")
+include("inference/finite_differences.jl")
+include("inference/engine.jl")
+include("inference/optimizers.jl")
+
+using ForwardDiff
+using Optim
+using Random
+
 """
 Launch the native Makie live visualisation GUI.
 
@@ -43,6 +56,20 @@ function launch_gui()
     end
 end
 
+function _ensure_inference_gui_loaded()
+    if !isdefined(@__MODULE__, :_launch_inference_gui)
+        Base.include(@__MODULE__, joinpath(@__DIR__, "inference_gui.jl"))
+    end
+    return nothing
+end
+
+function launch_inference_gui()
+    _ensure_inference_gui_loaded()
+    return Base.invokelatest() do
+        getfield(@__MODULE__, :_launch_inference_gui)()
+    end
+end
+
 export InternalParams, ExternalParams, SimParams, SimulatedTrace, FilamentSystem,
        SimulationClock, SimulationTimeout, UnstableEquilibriumError, SimulationFailure,
        AbstractFlow, NoFlow, ConstantFlow, SampledFlow, FunctionFlow,
@@ -61,7 +88,12 @@ export InternalParams, ExternalParams, SimParams, SimulatedTrace, FilamentSystem
        tip_compression, spatial_fourier_transform, tip_autocorrelation,
        default_script_path, load_compress_function, run_compression,
        TRACE_FORMAT, trace_to_dict, trace_to_json, save_trace, trace_from_dict,
-       load_trace, read_checkpoint, launch_gui
+       load_trace, read_checkpoint, launch_gui,
+       # Inference (Julia)
+       InferenceResult, InferenceEngine, PassSpec, GroundTruthEntry, GroundTruthDataset,
+       ResultsTableRow, ResultsTable,
+       infer, hessian_at, multistart_lbfgs,
+       single_pass, elastic_viscous_passes
 
 # ---------------------------------------------------------------------------
 # Precompilation workloads
@@ -85,6 +117,36 @@ function _precompile_sim_params(dynamic::Bool; A::Float64 = 0.001, w0::Float64 =
     )
 end
 
+# Small inference workload to precompile the objective closure, finite-difference
+# gradients/Hessians, Optim.LBFGS and multistart paths. Wrapped in try/catch by
+# the caller so a non-converged sim can never break precompilation.
+function _precompile_inference_workload()
+    sim = SimParams(T_min = 0.0, T_max = 0.05, N_T = 6, T_sim_max = 20.0, dynamic = true)
+    ext = ExternalParams(A = 0.001, w0 = 1.0, psi = pi / 2)
+    gt_int = Dict{String,Any}(
+        "N" => 6, "Sp4" => 1.5, "k0" => 1e12, "Beta" => 0.0,
+        "tau_b" => 0.0, "tau_s" => 0.5, "gamma" => 2.0, "bool_EI" => true,
+    )
+    gt_ip, _, _ = params_from_dict(gt_int; initial_kind = "Proximal bend")
+    gt_states = Float64.(run_simulation(gt_ip, ext, sim).states)
+    eng = InferenceEngine(
+        ground_truths = [gt_states],
+        ext_params_list = [ext],
+        sim_params_list = [sim],
+        initial_kind = "Proximal bend",
+        options = Optim.Options(iterations = 5, g_tol = 1e-6, show_trace = false),
+    )
+    infer(eng, Dict("Sp4" => 1.2, "gamma" => 1.8), gt_int, ["Sp4", "gamma"])
+    # Exercise FD Hessian and multistart paths with tiny budgets.
+    keys = ["Sp4", "gamma"]
+    obj = _make_objective(eng, gt_int, keys)
+    fd_hessian(obj, [1.4, 2.1])
+    multistart_lbfgs(obj, [1.0, 1.0], [0.01, 0.01], [100.0, 100.0];
+                    n_starts = 1, seed = 1,
+                    options = Optim.Options(iterations = 3, g_tol = 1e-6))
+    return nothing
+end
+
 @setup_workload begin
     @compile_workload begin
         # Static equilibrium (NLsolve + finite-difference Jacobian + eigvals),
@@ -99,6 +161,14 @@ end
                 _ = trace_from_dict(JSON3.read(trace_to_json(trace)))
             catch
             end
+        end
+        # Inference path: warm up the objective closure, finite-difference
+        # gradients/Hessians, Optim.LBFGS and multistart so the first real
+        # inference does not pay JIT cost. Uses a small, dynamic, proximal-bend
+        # config; wrapped in try/catch so precompilation is robust.
+        try
+            _precompile_inference_workload()
+        catch
         end
         # GUI construction and rendering of every view. Uses an invisible
         # GLMakie screen so it also works without a display server; note

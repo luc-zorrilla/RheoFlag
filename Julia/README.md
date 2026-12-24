@@ -19,6 +19,14 @@ and the GUI mirrors `../Python/live_gui`.
 - `src/transformations.jl` — built-in compressions/transformations and custom `.jl` script loading.
 - `src/persistence.jl` — self-contained `rheoflag.trace.v1` JSON traces and legacy checkpoint metadata reader.
 - `src/gui.jl` — native Makie/GLMakie GUI (loaded lazily by `launch_gui()`).
+- `src/inference/types.jl` — `InferenceResult`, `InferenceEngine`, `PassSpec`,
+  `GroundTruth(Entry,Dataset)`, `ResultsTableRow/Table`.
+- `src/inference/finite_differences.jl` — scale-aware central-difference
+  gradients/Hessians (see the ForwardDiff note below).
+- `src/inference/engine.jl` — `infer` / `hessian_at` (Optim.LBFGS + FD gradients,
+  opt-in exact-ish Hessian/covariance).
+- `src/inference/optimizers.jl` — `multistart_lbfgs` (multistart L-BFGS replacing
+  Python basinhopping/dual annealing).
 - `scripts/run_simulation.jl` — one-shot JSON-in/JSON-out worker CLI.
 - `scripts/worker_server.jl` — persistent worker used by the GUI: one
   long-lived process serving JSON-line requests, with warm-up simulations
@@ -201,6 +209,57 @@ Built-in examples in `examples/`:
 
 The default script path shown in the GUI resolves to
 `Julia/examples/tip_compression.jl`.
+
+## Inverse problems (Julia)
+
+`src/inference/` implements the same two-pass / single-pass inverse workflow as
+the Python port, on top of the compiled forward simulator:
+
+- `infer(engine, initial_guess, ground_truth_int_params, param_keys)` — one
+  L-BFGS optimization (exact via Optim, gradients by central differences) with
+  optional on-demand Hessian/covariance/std-errors.
+- `multistart_lbfgs(...)` — multistart L-BFGS (replaces Python
+  `basinhopping` / `dual_annealing`); cheap random restarts refined locally,
+  keeping the best.
+- `elastic_viscous_passes` / `single_pass` / `PassSpec` — multi-pass
+  orchestration with a `w0 -> Bool` `data_filter` and per-pass `fixed_params`.
+- `GroundTruthDataset` / `simulate_grid` / `ResultsTable` — grid ground truths
+  and results (Phase 3).
+
+The engine works directly on the typed `InternalParams`/`ExternalParams`/
+`SimParams` and the compiled `run_simulation`, so there is no Python interop or
+process overhead: a ground-truth trace is a plain `Matrix{Float64}` of states.
+
+**Why finite differences instead of ForwardDiff.** Forward-mode automatic
+differentiation was the natural first choice, but it is blocked here by two
+constraints: (1) `InternalParams`/`ExternalParams`/`SimParams` have concrete
+`Float64` fields, so Dual numbers cannot be stored in them; and (2) ForwardDiff
+through the adaptive ODE integrator (`OrdinaryDiffEq` `FBDF`) fails with a
+Dual-tag ordering error. `src/inference/finite_differences.jl` therefore uses
+scale-aware central differences, which work with the existing simulation and
+match the Python port's default of a numerical (on-demand) Hessian. Phase 4
+targets ForwardDiff exact gradients by making the parameter structs parametric
+in their real type and switching the dynamic integrator to a dual-compatible
+fixed-step scheme.
+
+Example (recover `Sp4` and `gamma` from a synthetic dynamic ground truth):
+
+```julia
+using RheoFlag
+sim = SimParams(T_min = 0.0, T_max = 0.05, N_T = 11, dynamic = true)
+ext = ExternalParams(A = 0.001, w0 = 1.0, psi = pi/2)
+gt_int = Dict("N" => 10, "Sp4" => 1.5, "k0" => 1e12, "Beta" => 0.0,
+              "tau_b" => 0.0, "tau_s" => 0.5, "gamma" => 2.0, "bool_EI" => true)
+gt_ip, _, _ = params_from_dict(gt_int; initial_kind = "Proximal bend")
+gt_states = run_simulation(gt_ip, ext, sim).states
+eng = InferenceEngine([gt_states], [ext], [sim]; initial_kind = "Proximal bend")
+res = infer(eng, Dict("Sp4" => 1.0, "gamma" => 1.0), gt_int, ["Sp4", "gamma"])
+# res.params["Sp4"] ≈ 1.5, res.params["gamma"] ≈ 2.0
+```
+
+Note `initial_kind = "Proximal bend"` must match how the ground-truth states were
+generated; a straight-line start (`params_from_dict`'s default) makes `Sp4`/
+`gamma` nearly inert over short windows and the parameters become unidentifiable.
 
 ## Intentional differences from the Python port
 

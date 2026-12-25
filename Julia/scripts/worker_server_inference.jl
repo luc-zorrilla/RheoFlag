@@ -81,7 +81,7 @@ ProgressEmitter(seq::Int) = ProgressEmitter(Ref(0.0), 0.15, seq, 0, 0)
 
 function (pe::ProgressEmitter)(iter::Int, x::AbstractVector, loss::Float64)
     now = time()
-    if iter > 0 && (now - pe.last_emit[]) < pe.min_interval[]
+    if iter > 0 && (now - pe.last_emit[]) < pe.min_interval
         return nothing
     end
     pe.last_emit[] = now

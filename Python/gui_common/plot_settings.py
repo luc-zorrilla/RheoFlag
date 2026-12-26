@@ -31,10 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 # Defaults chosen to match the shared dark theme.
-DEFAULT_AXIS_COLOR = "#8D7BA7"
+DEFAULT_AXIS_COLOR = "#B4BCC8"
 DEFAULT_TICK_WIDTH = 1.5
 DEFAULT_TICK_LENGTH = 5.0
 DEFAULT_TICK_FONT_SIZE = 10.0
+FALLBACK_RANGE = (-1.0, 1.0)
 
 _X_FIELDS = frozenset({"x_log", "x_auto", "x_min", "x_max"})
 _Y_FIELDS = frozenset({"y_log", "y_auto", "y_min", "y_max"})
@@ -107,6 +108,165 @@ def visible_range(plot: pg.PlotItem, state: PlotSettingsState):
     return (x0, x1), (y0, y1)
 
 
+def raw_item_data(item):
+    """Return a plot item's original, untransformed ``(x, y)`` arrays.
+
+    ``PlotDataItem.getData()`` returns the log-mapped coordinates when log
+    mode is active.  Bounds and log filtering must start from the raw data so
+    values are never logarithmically transformed twice.
+    """
+    try:
+        getter = getattr(item, "getOriginalDataset", None)
+        if callable(getter):
+            x_data, y_data = getter()
+        else:
+            x_data, y_data = item.getData()
+    except Exception:
+        return None, None
+    if x_data is None or y_data is None:
+        return None, None
+    try:
+        x_arr = np.asarray(x_data, dtype=float).ravel()
+        y_arr = np.asarray(y_data, dtype=float).ravel()
+    except (TypeError, ValueError):
+        return None, None
+    n = min(x_arr.size, y_arr.size)
+    if n == 0:
+        return None, None
+    return x_arr[:n], y_arr[:n]
+
+
+def series_bounds(series, log_x: bool = False, log_y: bool = False):
+    """Return ``(x_lo, x_hi, y_lo, y_hi)`` for finite raw xy arrays.
+
+    On logarithmic axes non-positive values cannot be plotted and are
+    excluded from the bounds.
+    """
+    xs = []
+    ys = []
+    for x_data, y_data in series:
+        try:
+            x_arr = np.asarray(x_data, dtype=float).ravel()
+            y_arr = np.asarray(y_data, dtype=float).ravel()
+        except (TypeError, ValueError):
+            continue
+        n = min(x_arr.size, y_arr.size)
+        if n == 0:
+            continue
+        x_arr = x_arr[:n]
+        y_arr = y_arr[:n]
+        mask = np.isfinite(x_arr) & np.isfinite(y_arr)
+        if log_x:
+            mask &= x_arr > 0.0
+        if log_y:
+            mask &= y_arr > 0.0
+        if not mask.any():
+            continue
+        xs.append(x_arr[mask])
+        ys.append(y_arr[mask])
+    if not xs:
+        return None
+    x_all = np.concatenate(xs)
+    y_all = np.concatenate(ys)
+    return (
+        float(x_all.min()),
+        float(x_all.max()),
+        float(y_all.min()),
+        float(y_all.max()),
+    )
+
+
+def data_bounds(items, log_x: bool = False, log_y: bool = False):
+    """Bounds over all visible items using their raw data arrays."""
+    series = []
+    for item in items:
+        try:
+            if not item.isVisible():
+                continue
+        except Exception:
+            pass
+        x_data, y_data = raw_item_data(item)
+        if x_data is not None and y_data is not None:
+            series.append((x_data, y_data))
+    return series_bounds(series, log_x=log_x, log_y=log_y)
+
+
+def padded_range(lo: float, hi: float, is_log: bool = False):
+    """Pad raw data bounds and return a range in plot coordinates.
+
+    Logarithmic bounds are converted to log10 space before padding so the
+    result can be passed directly to ``ViewBox.setRange``.
+    """
+    lo = float(lo)
+    hi = float(hi)
+    if is_log:
+        lo = math.log10(max(lo, 1e-300))
+        hi = math.log10(max(hi, 1e-300))
+    center = 0.5 * (lo + hi)
+    span = hi - lo
+    if span <= 1e-12:
+        pad = max(0.5, abs(center) * 0.05)
+    else:
+        pad = max(span * 0.12, abs(center) * 1e-9)
+    return center - span * 0.5 - pad, center + span * 0.5 + pad
+
+
+def fallback_plot_range():
+    """Default visible range when no valid (log-positive) data exists."""
+    return FALLBACK_RANGE
+
+
+def full_fit_ranges(plot: pg.PlotItem, state: PlotSettingsState):
+    """Return log-aware auto-fit ranges for all visible plot data."""
+    bounds = data_bounds(
+        plot.listDataItems(),
+        log_x=bool(state.x_log),
+        log_y=bool(state.y_log),
+    )
+    if bounds is None:
+        return fallback_plot_range(), fallback_plot_range()
+    return (
+        padded_range(bounds[0], bounds[1], is_log=bool(state.x_log)),
+        padded_range(bounds[2], bounds[3], is_log=bool(state.y_log)),
+    )
+
+
+def autofit_plot(plot: pg.PlotItem, state: PlotSettingsState, *,
+                 keep_auto_range: bool = True) -> bool:
+    """Apply a log-aware full-data fit, optionally leaving AutoRange on."""
+    vb = plot.vb
+    xr, yr = full_fit_ranges(plot, state)
+    if not state.x_auto:
+        if state.x_min is not None and state.x_max is not None:
+            xr = to_plot_range(
+                float(state.x_min), float(state.x_max), bool(state.x_log)
+            )
+    if not state.y_auto:
+        if state.y_min is not None and state.y_max is not None:
+            yr = to_plot_range(
+                float(state.y_min), float(state.y_max), bool(state.y_log)
+            )
+    if not (all(math.isfinite(v) for v in (*xr, *yr))
+            and xr[0] < xr[1] and yr[0] < yr[1]):
+        return False
+    try:
+        if keep_auto_range:
+            vb.enableAutoRange(x=bool(state.x_auto), y=bool(state.y_auto))
+            vb.setRange(
+                xRange=xr, yRange=yr, padding=0.0,
+                update=True, disableAutoRange=False,
+            )
+        else:
+            vb.disableAutoRange()
+            vb.setRange(
+                xRange=xr, yRange=yr, padding=0.0,
+                update=True, disableAutoRange=True,
+            )
+    except Exception:
+        return False
+    return True
+
+
 def apply_axis_style(plot: pg.PlotItem, state: PlotSettingsState,
                      axis_color: str = DEFAULT_AXIS_COLOR):
     """Apply axis/ticks pen width, tick length and tick-label font size."""
@@ -128,6 +288,10 @@ def apply_axis_style(plot: pg.PlotItem, state: PlotSettingsState,
             axis.setTickPen(pen)
             axis.setStyle(tickLength=-length)
             axis.setTickFont(font)
+            # With unitless axis labels PyQtGraph otherwise appends an
+            # unexpected multiplier such as ``(x1000)`` via its SI prefix
+            # scaling.  Axis labels are already in the displayed units.
+            axis.enableAutoSIPrefix(False)
         except Exception:
             pass
 
@@ -152,25 +316,65 @@ def default_range_handler(
         if do_x:
             if new_state.x_auto:
                 vb.enableAutoRange(x=True)
-            else:
-                if new_state.x_min is None or new_state.x_max is None:
-                    return
+            elif new_state.x_min is not None and new_state.x_max is not None:
                 xr = to_plot_range(
                     new_state.x_min, new_state.x_max, new_state.x_log
                 )
                 vb.enableAutoRange(x=False)
-                vb.setRange(xRange=xr, padding=0.0, disableAutoRange=False)
+                vb.setRange(
+                    xRange=xr, padding=0.0, update=True,
+                    disableAutoRange=False,
+                )
+            else:
+                vb.enableAutoRange(x=False)
         if do_y:
             if new_state.y_auto:
                 vb.enableAutoRange(y=True)
-            else:
-                if new_state.y_min is None or new_state.y_max is None:
-                    return
+            elif new_state.y_min is not None and new_state.y_max is not None:
                 yr = to_plot_range(
                     new_state.y_min, new_state.y_max, new_state.y_log
                 )
                 vb.enableAutoRange(y=False)
-                vb.setRange(yRange=yr, padding=0.0, disableAutoRange=False)
+                vb.setRange(
+                    yRange=yr, padding=0.0, update=True,
+                    disableAutoRange=False,
+                )
+            else:
+                vb.enableAutoRange(y=False)
+
+        # Enabling AutoRange when it was already active does not mark the
+        # ViewBox dirty, so log changes would otherwise leave a stale range.
+        auto_states = vb.state.get("autoRange", [False, False])
+        if any(bool(value) for value in auto_states):
+            vb.updateAutoRange()
+
+        # A log axis with only non-positive data produces no valid bounds;
+        # PyQtGraph then leaves the previous range untouched.  Use a stable
+        # fallback range while keeping AutoRange enabled.
+        if (
+            (new_state.x_log or new_state.y_log)
+            and (
+                (do_x and new_state.x_auto)
+                or (do_y and new_state.y_auto)
+                or any(bool(value) for value in auto_states)
+            )
+        ):
+            bounds = data_bounds(
+                plot.listDataItems(),
+                log_x=bool(new_state.x_log),
+                log_y=bool(new_state.y_log),
+            )
+            if bounds is None:
+                ranges = {}
+                if bool(auto_states[0]):
+                    ranges["xRange"] = fallback_plot_range()
+                if bool(auto_states[1]):
+                    ranges["yRange"] = fallback_plot_range()
+                if ranges:
+                    vb.setRange(
+                        **ranges, padding=0.0, update=True,
+                        disableAutoRange=False,
+                    )
     except Exception:
         pass
 
@@ -365,7 +569,7 @@ class PlotSettingsController(QObject):
         return self._dialog
 
 
-def make_plot_settings_icon(color: str = "#F4EEF9", size: int = 32) -> QIcon:
+def make_plot_settings_icon(color: str = "#F2F4F7", size: int = 32) -> QIcon:
     """Return a compact three-slider 'tweak/settings' icon."""
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -394,7 +598,7 @@ def make_plot_settings_icon(color: str = "#F4EEF9", size: int = 32) -> QIcon:
     return QIcon(pixmap)
 
 
-def make_plot_settings_button(parent=None, color: str = "#F4EEF9"):
+def make_plot_settings_button(parent=None, color: str = "#F2F4F7"):
     """Create the icon-only plot-settings button with accessible labels."""
     button = QPushButton(parent)
     button.setObjectName("plotSettingsButton")
@@ -686,10 +890,7 @@ class PlotSettingsDialog(QDialog):
         except Exception:
             items = []
         for item in items:
-            try:
-                x_data, y_data = item.getData()
-            except Exception:
-                continue
+            x_data, y_data = raw_item_data(item)
             if x_data is None or y_data is None:
                 continue
             xs = np.asarray(x_data, dtype=float)

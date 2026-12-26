@@ -3,6 +3,7 @@
 import json
 import math
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -66,14 +67,11 @@ from .script_registry import (
 from .simulator import MAX_SIMULATION_SAMPLES
 from .trace_io import load_trace, save_trace
 from .theme import (
-    ACCENT,
-    ACCENT_DARK,
     AXIS_COLOR,
     BLUE,
     BORDER,
     DARK_QSS,
     DISABLED,
-    GREEN,
     INITIAL_TRACE,
     MUTED,
     ORANGE,
@@ -82,15 +80,17 @@ from .theme import (
     PRIMARY_ACTION_STYLE,
     PURPLE,
     RED,
-    SECONDARY,
     STOP_ACTION_STYLE,
     SURFACE,
     TEXT,
-    YELLOW,
 )
 from gui_common.plot_settings import (
     PlotSettingsController,
+    data_bounds as shared_data_bounds,
+    fallback_plot_range,
     make_plot_settings_button,
+    padded_range as shared_padded_range,
+    series_bounds as shared_series_bounds,
     to_plot_range,
     visible_range,
 )
@@ -120,7 +120,7 @@ def _rich_label(markdown_text: str, font_px: int = 14, color: str = TEXT) -> QLa
 
 
 def _play_icon() -> QIcon:
-    """Green play triangle icon for the icon-only playback button."""
+    """Neutral play triangle icon for the icon-only playback button."""
     size = 32
 
     def draw(color: str) -> QPixmap:
@@ -140,13 +140,13 @@ def _play_icon() -> QIcon:
         return pixmap
 
     icon = QIcon()
-    icon.addPixmap(draw(GREEN), QIcon.Mode.Normal, QIcon.State.Off)
+    icon.addPixmap(draw(TEXT), QIcon.Mode.Normal, QIcon.State.Off)
     icon.addPixmap(draw(DISABLED), QIcon.Mode.Disabled, QIcon.State.Off)
     return icon
 
 
 def _pause_icon() -> QIcon:
-    """Yellow pause bars icon for the icon-only playback button."""
+    """Neutral pause bars icon for the icon-only playback button."""
     size = 32
 
     def draw(color: str) -> QPixmap:
@@ -170,7 +170,7 @@ def _pause_icon() -> QIcon:
         return pixmap
 
     icon = QIcon()
-    icon.addPixmap(draw(YELLOW), QIcon.Mode.Normal, QIcon.State.Off)
+    icon.addPixmap(draw(TEXT), QIcon.Mode.Normal, QIcon.State.Off)
     icon.addPixmap(draw(DISABLED), QIcon.Mode.Disabled, QIcon.State.Off)
     return icon
 
@@ -456,8 +456,8 @@ class MainWindow(QMainWindow):
         )
         self.tip_marker = pg.ScatterPlotItem(
             size=15,
-            brush=pg.mkBrush(ACCENT),
-            pen=pg.mkPen(ACCENT_DARK, width=1.5),
+            brush=pg.mkBrush(ORANGE),
+            pen=pg.mkPen(ORANGE, width=1.5),
         )
         self.ax_main.addItem(self.tip_marker)
 
@@ -489,11 +489,11 @@ class MainWindow(QMainWindow):
             symbolPen=ORANGE,
         )
         self.fourier_phase_curve = self.ax_secondary.plot(
-            pen=pg.mkPen(SECONDARY, width=2.5),
+            pen=pg.mkPen(PURPLE, width=2.5),
             symbol="o",
             symbolSize=5,
-            symbolBrush=SECONDARY,
-            symbolPen=SECONDARY,
+            symbolBrush=PURPLE,
+            symbolPen=PURPLE,
         )
         self.cursor_line = pg.InfiniteLine(
             angle=90,
@@ -633,6 +633,13 @@ class MainWindow(QMainWindow):
                     )
                 )
                 plot.vb.sigResized.connect(self._on_viewbox_resized)
+                # The plot's "A" button performs the application's full-trace
+                # (log-aware) autofit instead of PyQtGraph's generic autoRange
+                # which also emits sigRangeChangedManually and locks the view.
+                plot.autoBtn.clicked.disconnect(plot.autoBtnClicked)
+                plot.autoBtn.clicked.connect(
+                    lambda *args, p=plot: self._autofit_plot_from_button(p)
+                )
         except Exception:
             pass
 
@@ -1061,15 +1068,17 @@ class MainWindow(QMainWindow):
         if reason == "reset":
             self._fit_plot_target(key, new_state)
             return
-        x_fields = {"x_log", "x_auto", "x_min", "x_max"}
-        y_fields = {"y_log", "y_auto", "y_min", "y_max"}
+        x_fields = {"x_log", "x_auto", "x_min", "x_max", "y_log"}
+        y_fields = {"y_log", "y_auto", "y_min", "y_max", "x_log"}
         update_x = bool(set(changed_fields) & x_fields)
         update_y = bool(set(changed_fields) & y_fields)
         if not update_x and not update_y:
             # Style-only change: keep the current trace range intact.
             return
+        # Refit both axes together so log toggles and equal-aspect geometry
+        # views never mix a new log range with a stale linear partner.
         self._fit_plot_target(
-            key, new_state, update_x=update_x, update_y=update_y
+            key, new_state, update_x=True, update_y=True
         )
 
     def _on_plot_settings_changed(
@@ -1096,6 +1105,43 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             dialog.refresh()
         return dialog
+
+    def _autofit_plot_from_button(self, plot):
+        """A-button handler: full-trace log-aware fit without manual locking."""
+        mode = self._layout_mode or self._current_view_key()
+        role = "secondary" if plot is self.ax_secondary else "main"
+        key = f"{mode}::{role}"
+        target = self.plot_settings.target(key)
+        if target is None or target.plot is not plot:
+            return False
+        state = self.plot_settings.state(key)
+        old_state = replace(state)
+        state.x_auto = True
+        state.y_auto = True
+        state.x_min = state.x_max = None
+        state.y_min = state.y_max = None
+        state.customized = False
+        state.saved_x_range = None
+        state.saved_y_range = None
+        fitted = self._fit_plot_target(key, state)
+        changed_fields = frozenset({
+            "x_auto", "y_auto", "x_min", "x_max", "y_min", "y_max",
+            "customized", "saved_x_range", "saved_y_range",
+        })
+        new_state = replace(state)
+        self._auto_fit_active = not self._view_is_customized(mode)
+        self._need_autorange = False
+        self.plot_settings.changed.emit(
+            key, old_state, new_state, changed_fields
+        )
+        dialog = self.plot_settings.dialog
+        if dialog is not None and dialog.isVisible():
+            dialog.refresh()
+        try:
+            plot.autoBtn.hide()
+        except Exception:
+            pass
+        return fitted
 
     # ------------------------------------------------------- button helpers
     def _set_simulate_idle(self):
@@ -2354,60 +2400,15 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _bounds_from_series(series, log_x: bool = False,
                             log_y: bool = False):
-        """Return (x_lo, x_hi, y_lo, y_hi) for finite xy arrays.
-
-        On logarithmic axes non-positive values cannot be plotted and are
-        excluded from the automatic fit.
-        """
-        xs = []
-        ys = []
-        for x_data, y_data in series:
-            try:
-                x_arr = np.asarray(x_data, dtype=float).ravel()
-                y_arr = np.asarray(y_data, dtype=float).ravel()
-            except (TypeError, ValueError):
-                continue
-            n = min(x_arr.size, y_arr.size)
-            if n == 0:
-                continue
-            x_arr = x_arr[:n]
-            y_arr = y_arr[:n]
-            mask = np.isfinite(x_arr) & np.isfinite(y_arr)
-            if log_x:
-                mask &= x_arr > 0.0
-            if log_y:
-                mask &= y_arr > 0.0
-            if not mask.any():
-                continue
-            xs.append(x_arr[mask])
-            ys.append(y_arr[mask])
-        if not xs:
-            return None
-        x_all = np.concatenate(xs)
-        y_all = np.concatenate(ys)
-        return (
-            float(x_all.min()),
-            float(x_all.max()),
-            float(y_all.min()),
-            float(y_all.max()),
+        """Return (x_lo, x_hi, y_lo, y_hi) for finite raw xy arrays."""
+        return shared_series_bounds(
+            series, log_x=log_x, log_y=log_y
         )
 
     @classmethod
     def _data_bounds(cls, items, log_x: bool = False,
                      log_y: bool = False):
-        series = []
-        for item in items:
-            if not item.isVisible():
-                continue
-            try:
-                x_data, y_data = item.getData()
-            except Exception:
-                continue
-            if x_data is not None and y_data is not None:
-                series.append((x_data, y_data))
-        return cls._bounds_from_series(
-            series, log_x=log_x, log_y=log_y
-        )
+        return shared_data_bounds(items, log_x=log_x, log_y=log_y)
 
     def _full_view_bounds(self, mode: str, log_x: bool = False,
                           log_y: bool = False):
@@ -2515,19 +2516,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _padded_range(lo: float, hi: float, is_log: bool = False):
-        """Pad a data/plot range; logarithmic padding stays positive."""
-        if is_log:
-            lo = math.log10(max(float(lo), 1e-300))
-            hi = math.log10(max(float(hi), 1e-300))
-        lo = float(lo)
-        hi = float(hi)
-        center = 0.5 * (lo + hi)
-        span = hi - lo
-        if span <= 1e-12:
-            pad = max(0.5, abs(center) * 0.05)
-        else:
-            pad = max(span * 0.12, abs(center) * 1e-9)
-        return center - span * 0.5 - pad, center + span * 0.5 + pad
+        """Pad raw data bounds; logarithmic padding stays in log space."""
+        return shared_padded_range(lo, hi, is_log=is_log)
 
     def _fit_plot_target(self, key: str, state,
                          update_x: bool = True,
@@ -2557,22 +2547,17 @@ class MainWindow(QMainWindow):
         bounds = main_bounds if role == "main" else secondary_bounds
         fallback_unit = role == "main" or mode == "Spatial Fourier"
 
-        if bounds is None:
-            if fallback_unit:
-                if state.x_log:
-                    x_lo, x_hi = 0.1, 10.0
-                else:
-                    x_lo, x_hi = -1.0, 1.0
-                if state.y_log:
-                    y_lo, y_hi = 0.1, 10.0
-                else:
-                    y_lo, y_hi = -1.0, 1.0
-            else:
-                # No data for this secondary plot; keep whatever is visible.
-                update_x = update_y = False
-                x_lo = x_hi = y_lo = y_hi = 0.0
-        else:
+        has_bounds = bounds is not None
+        if has_bounds:
             x_lo, x_hi, y_lo, y_hi = bounds
+        elif fallback_unit:
+            x_lo = x_hi = y_lo = y_hi = 0.0
+        else:
+            # No data for this secondary plot; keep whatever is visible.
+            update_x = update_y = False
+            x_lo = x_hi = y_lo = y_hi = 0.0
+        if not update_x and not update_y:
+            return False
 
         try:
             current = vb.viewRange()
@@ -2583,35 +2568,33 @@ class MainWindow(QMainWindow):
 
         # X range in plot coordinates.
         xr = cur_x
-        if update_x and bounds is not None:
+        if update_x:
             if not state.x_auto and state.x_min is not None and state.x_max is not None:
                 xr = to_plot_range(
                     float(state.x_min), float(state.x_max), bool(state.x_log)
                 )
-            else:
+            elif has_bounds:
                 xr = self._padded_range(
                     x_lo, x_hi, is_log=bool(state.x_log)
                 )
-        elif update_x and bounds is None and fallback_unit:
-            fallback_x = self._valid_plot_range((x_lo, x_hi), state.x_log)
-            xr = fallback_x if fallback_x is not None else cur_x
+            elif fallback_unit:
+                xr = fallback_plot_range()
 
         # Y range in plot coordinates.
         yr = cur_y
-        if update_y and bounds is not None:
+        if update_y:
             if not state.y_auto and state.y_min is not None and state.y_max is not None:
                 yr = to_plot_range(
                     float(state.y_min), float(state.y_max), bool(state.y_log)
                 )
-            elif fixed_y is not None:
+            elif has_bounds and fixed_y is not None:
                 yr = (float(fixed_y[0]), float(fixed_y[1]))
-            else:
+            elif has_bounds:
                 yr = self._padded_range(
                     y_lo, y_hi, is_log=bool(state.y_log)
                 )
-        elif update_y and bounds is None and fallback_unit:
-            fallback_y = self._valid_plot_range((y_lo, y_hi), state.y_log)
-            yr = fallback_y if fallback_y is not None else cur_y
+            elif fallback_unit:
+                yr = fallback_plot_range()
 
         # Equal-aspect geometry views: expand the shorter dimension so the
         # shape is not distorted.  Only adjust free/automatic dimensions.
@@ -2665,19 +2648,29 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
 
-        # Remember the resulting visible data-unit ranges for view switching
-        # and manual pan/zoom persistence.
+        # Remember the actually visible data-unit ranges (after any equal-
+        # aspect expansion) for view switching and pan/zoom persistence.
         try:
-            state.saved_x_range = (
-                (10.0 ** xr[0], 10.0 ** xr[1])
-                if state.x_log else (float(xr[0]), float(xr[1]))
-            )
-            state.saved_y_range = (
-                (10.0 ** yr[0], 10.0 ** yr[1])
-                if state.y_log else (float(yr[0]), float(yr[1]))
-            )
+            actual_xr, actual_yr = visible_range(plot, state)
+            if all(math.isfinite(v) for v in (*actual_xr, *actual_yr)):
+                state.saved_x_range = (
+                    float(actual_xr[0]), float(actual_xr[1])
+                )
+                state.saved_y_range = (
+                    float(actual_yr[0]), float(actual_yr[1])
+                )
         except Exception:
-            pass
+            try:
+                state.saved_x_range = (
+                    (10.0 ** xr[0], 10.0 ** xr[1])
+                    if state.x_log else (float(xr[0]), float(xr[1]))
+                )
+                state.saved_y_range = (
+                    (10.0 ** yr[0], 10.0 ** yr[1])
+                    if state.y_log else (float(yr[0]), float(yr[1]))
+                )
+            except Exception:
+                pass
         return True
 
     def _fit_bounds_to_viewbox(
@@ -2956,7 +2949,7 @@ class MainWindow(QMainWindow):
                     self.fourier_phase_curve,
                     modes,
                     self.fourier["phases"][f_idx],
-                    color=SECONDARY,
+                    color=PURPLE,
                     symbol="o",
                     symbol_size=5,
                 )

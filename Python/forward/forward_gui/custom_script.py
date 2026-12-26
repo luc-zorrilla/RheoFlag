@@ -13,8 +13,8 @@ from .script_registry import extract_module_metadata
 
 
 _PALETTE = [
-    "#6cb6ff", "#ffb86c", "#7ee787", "#ff7b8a",
-    "#c4a7f5", "#f78fb3", "#5ed6e6", "#f7d774",
+    "#FF7A1A", "#A65CFF", "#26B8FF", "#FFD447",
+    "#19E3A8", "#FF4FBD", "#C7A6FF", "#26B8FF",
 ]
 MAX_SERIES = 64
 MAX_POINTS = 200_000

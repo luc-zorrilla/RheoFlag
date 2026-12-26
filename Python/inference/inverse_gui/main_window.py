@@ -2,6 +2,7 @@
 
 import json
 import pickle
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -36,11 +37,12 @@ from PySide6.QtWidgets import (
 from .markdown_math import md_latex
 from .schema import InferenceConfig, PARAM_SPECS
 from .theme import (
-    AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE, GREEN,
+    AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE,
     PALETTE, PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
 from gui_common.plot_settings import (
     PlotSettingsController,
+    autofit_plot,
     make_plot_settings_button,
 )
 from .workers import InferenceController
@@ -366,6 +368,17 @@ class MainWindow(QMainWindow):
         )
         self.plot_settings.prepare("inference_results")
         self.plot_settings.prepare("trajectory")
+        for plot, key in (
+            (self.ax, "inference_results"),
+            (self.traj_ax, "trajectory"),
+        ):
+            try:
+                plot.autoBtn.clicked.disconnect(plot.autoBtnClicked)
+                plot.autoBtn.clicked.connect(
+                    lambda *args, k=key: self._autofit_from_button(k)
+                )
+            except Exception:
+                pass
         self.plot_settings_button = make_plot_settings_button(
             self.tabs, color=TEXT
         )
@@ -435,6 +448,38 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             dialog.refresh()
         return dialog
+
+    def _autofit_from_button(self, key: str) -> bool:
+        """A-button handler: restore AutoRange and fit full visible data."""
+        target = self.plot_settings.target(key)
+        if target is None:
+            return False
+        state = self.plot_settings.state(key)
+        old_state = replace(state)
+        state.x_auto = True
+        state.y_auto = True
+        state.x_min = state.x_max = None
+        state.y_min = state.y_max = None
+        state.customized = False
+        state.saved_x_range = None
+        state.saved_y_range = None
+        fitted = autofit_plot(target.plot, state, keep_auto_range=True)
+        self._active_plot_target = key
+        changed_fields = frozenset({
+            "x_auto", "y_auto", "x_min", "x_max", "y_min", "y_max",
+            "customized", "saved_x_range", "saved_y_range",
+        })
+        self.plot_settings.changed.emit(
+            key, old_state, replace(state), changed_fields
+        )
+        dialog = self.plot_settings.dialog
+        if dialog is not None and dialog.isVisible():
+            dialog.refresh()
+        try:
+            target.plot.autoBtn.hide()
+        except Exception:
+            pass
+        return fitted
 
     def _on_gt_file_changed(self, *_args):
         is_file = self.gt_mode_combo.currentIndex() == 1
@@ -592,7 +637,7 @@ class MainWindow(QMainWindow):
             f"Loaded {len(panel_vals)} parameter(s) into the true panel from "
             f"{Path(self.gt_file_edit.text()).name}."
         )
-        self.gt_hint.setStyleSheet(f"color: {GREEN}; font-size: 10pt;")
+        self.gt_hint.setStyleSheet(f"color: {TEXT}; font-size: 10pt;")
         self._show_status(
             f"Loaded {len(panel_vals)} parameter(s) into the true panel."
         )

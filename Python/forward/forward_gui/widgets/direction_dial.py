@@ -8,12 +8,13 @@ from PySide6.QtWidgets import QSlider
 
 from ..markdown_math import md_latex
 from ..theme import (
-    ACCENT,
     AXIS_COLOR,
     BLUE,
     BORDER,
+    BORDER_HOVER,
     MUTED,
-    SECONDARY,
+    ORANGE,
+    TEXT,
 )
 
 
@@ -184,7 +185,7 @@ class FlowDirectionDial(QSlider):
         painter.setPen(QPen(QColor(BORDER), 2))
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
-        # Colored full-circle arc (psi covers the whole circle)
+        # Neutral full-circle track (psi covers the whole circle)
         polygon = QPolygonF()
         for idx in range(181):
             angle = -math.pi + (idx / 180.0) * 2.0 * math.pi
@@ -192,7 +193,7 @@ class FlowDirectionDial(QSlider):
                 cx + radius * math.cos(angle),
                 cy - radius * math.sin(angle),
             ))
-        painter.setPen(QPen(QColor(SECONDARY), 4))
+        painter.setPen(QPen(QColor(BORDER_HOVER), 3))
         painter.drawPolyline(polygon)
 
         # Cardinal tick marks
@@ -208,7 +209,7 @@ class FlowDirectionDial(QSlider):
         # instantaneous arrow remains visible even when directions coincide.
         psi = self._angle()
         alpha = 145 if self._dimmed else 255
-        start_color = QColor(ACCENT)
+        start_color = QColor(ORANGE)
         start_color.setAlpha(alpha)
         start_len = radius * 0.82
         self._draw_arrow(
@@ -235,7 +236,7 @@ class FlowDirectionDial(QSlider):
             )
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(SECONDARY))
+        painter.setBrush(QColor(TEXT))
         painter.drawEllipse(QPointF(cx, cy), 4, 4)
 
         # Quarter-period labels, positioned from the font metrics so they stay

@@ -92,6 +92,7 @@ from gui_common.plot_settings import (
     prune_all_nan_scatters,
     series_bounds as shared_series_bounds,
     to_plot_range,
+    trace_line_width,
     visible_range,
 )
 from .widgets.direction_dial import FlowDirectionDial
@@ -472,6 +473,12 @@ class MainWindow(QMainWindow):
             self.ax_main.plot(pen=pg.mkPen(color, width=2))
             for color in PALETTE
         ]
+        self.initial_curve._trace_role = "reference"
+        self.filament_curve._trace_role = "primary"
+        self.tip_trail._trace_role = "standard"
+        self.fourier_curve._trace_role = "standard"
+        for curve in self.custom_curves:
+            curve._trace_role = "standard"
 
         # Secondary-plot items (used by Filament Tip and Spatial Fourier).
         self.tip_x_curve = self.ax_secondary.plot(
@@ -495,6 +502,9 @@ class MainWindow(QMainWindow):
             symbolBrush=PURPLE,
             symbolPen=PURPLE,
         )
+        self.tip_x_curve._trace_role = "standard"
+        self.tip_y_curve._trace_role = "standard"
+        self.fourier_phase_curve._trace_role = "standard"
         self.cursor_line = pg.InfiniteLine(
             angle=90,
             movable=False,
@@ -920,8 +930,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-    def _set_curve_data(self, curve, x, y, *, color=None, symbol=None,
-                        symbol_size: int = 4):
+    def _set_curve_data(self, curve, x, y, *, color=None, symbol=None):
         x_arr, y_arr = self._downsample_xy(x, y)
         # PlotDataItem maps values to log10 internally; zeros and negative
         # values become NaN.  Drop them here so scatter items never receive
@@ -946,7 +955,6 @@ class MainWindow(QMainWindow):
         kwargs = {"connect": "finite", "symbol": symbol}
         if symbol is not None:
             kwargs.update(
-                symbolSize=symbol_size,
                 symbolBrush=color,
                 symbolPen=color,
             )
@@ -1813,11 +1821,11 @@ class MainWindow(QMainWindow):
         symbol = None if self._trace_dense else "o"
         self._set_curve_data(
             self.tip_x_curve, self.trace.time, self.tip["tip_xy"][:, 0],
-            color=PURPLE, symbol=symbol, symbol_size=4,
+            color=PURPLE, symbol=symbol,
         )
         self._set_curve_data(
             self.tip_y_curve, self.trace.time, self.tip["tip_xy"][:, 1],
-            color=ORANGE, symbol=symbol, symbol_size=4,
+            color=ORANGE, symbol=symbol,
         )
 
     def _ensure_pca(self):
@@ -2108,7 +2116,10 @@ class MainWindow(QMainWindow):
         for idx, series in enumerate(result["series"][: len(self.custom_curves)]):
             curve = self.custom_curves[idx]
             color = series.get("color", PALETTE[idx % len(PALETTE)])
-            curve.setPen(pg.mkPen(color, width=2))
+            state = self.plot_settings.state(f"{mode}::main")
+            curve.setPen(pg.mkPen(
+                color, width=trace_line_width(state, "standard")
+            ))
             x_arr, y_arr = self._downsample_xy(series["x"], series["y"])
             curve.setData(x_arr, y_arr, connect="finite")
 
@@ -2933,7 +2944,7 @@ class MainWindow(QMainWindow):
             nodes = trace.nodes[frame]
             self._set_curve_data(
                 self.filament_curve, nodes[:, 0], nodes[:, 1],
-                color=ORANGE, symbol="o", symbol_size=6,
+                color=ORANGE, symbol="o",
             )
             self.tip_marker.setData([], [])
             self._set_plot_title(
@@ -2968,7 +2979,7 @@ class MainWindow(QMainWindow):
                     nodes = pca_mode_shape(self.pca, frame, mode_number)
                     self._set_curve_data(
                         self.filament_curve, nodes[:, 0], nodes[:, 1],
-                        color=ORANGE, symbol="o", symbol_size=6,
+                        color=ORANGE, symbol="o",
                     )
                     self.tip_marker.setData(
                         [nodes[-1, 0]], [nodes[-1, 1]]
@@ -2988,7 +2999,7 @@ class MainWindow(QMainWindow):
                     nodes = trace.nodes[frame]
                     self._set_curve_data(
                         self.filament_curve, nodes[:, 0], nodes[:, 1],
-                        color=ORANGE, symbol="o", symbol_size=6,
+                        color=ORANGE, symbol="o",
                     )
                     self.tip_marker.setData([nodes[-1, 0]], [nodes[-1, 1]])
                     error_text = str(exc).replace("`", "'")
@@ -2998,7 +3009,7 @@ class MainWindow(QMainWindow):
                 nodes = trace.nodes[frame]
                 self._set_curve_data(
                     self.filament_curve, nodes[:, 0], nodes[:, 1],
-                    color=ORANGE, symbol="o", symbol_size=6,
+                    color=ORANGE, symbol="o",
                 )
                 self.tip_marker.setData([nodes[-1, 0]], [nodes[-1, 1]])
                 if self._pca_error and not trace.static:
@@ -3020,7 +3031,6 @@ class MainWindow(QMainWindow):
                     self.fourier["amplitudes"][f_idx],
                     color=ORANGE,
                     symbol="o",
-                    symbol_size=5,
                 )
                 self._set_curve_data(
                     self.fourier_phase_curve,
@@ -3028,7 +3038,6 @@ class MainWindow(QMainWindow):
                     self.fourier["phases"][f_idx],
                     color=PURPLE,
                     symbol="o",
-                    symbol_size=5,
                 )
             else:
                 self.fourier_curve.setData([], [])

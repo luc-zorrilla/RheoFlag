@@ -35,6 +35,13 @@ DEFAULT_AXIS_COLOR = "#B4BCC8"
 DEFAULT_TICK_WIDTH = 1.5
 DEFAULT_TICK_LENGTH = 5.0
 DEFAULT_TICK_FONT_SIZE = 10.0
+DEFAULT_TRACE_WIDTH = 3.0
+DEFAULT_MARKER_SIZE = 6.0
+_TRACE_ROLE_SCALES = {
+    "primary": 1.5,
+    "standard": 1.0,
+    "reference": 0.65,
+}
 FALLBACK_RANGE = (-1.0, 1.0)
 
 _X_FIELDS = frozenset({"x_log", "x_auto", "x_min", "x_max"})
@@ -56,6 +63,8 @@ class PlotSettingsState:
     tick_width: float = DEFAULT_TICK_WIDTH
     tick_length: float = DEFAULT_TICK_LENGTH
     tick_font_size: float = DEFAULT_TICK_FONT_SIZE
+    trace_width: float = DEFAULT_TRACE_WIDTH
+    marker_size: float = DEFAULT_MARKER_SIZE
     customized: bool = False
     # Last visible data-unit ranges.  The forward GUI uses these to restore a
     # customised view when switching back to it without invoking autozoom.
@@ -300,6 +309,57 @@ def autofit_plot(plot: pg.PlotItem, state: PlotSettingsState, *,
     return True
 
 
+def trace_line_width(state: PlotSettingsState,
+                     role: str = "standard") -> float:
+    """Return the line width for a data-trace role."""
+    try:
+        base = float(state.trace_width)
+    except (TypeError, ValueError):
+        base = DEFAULT_TRACE_WIDTH
+    base = max(0.5, base)
+    factor = _TRACE_ROLE_SCALES.get(str(role), 1.0)
+    return max(0.5, base * factor)
+
+
+def trace_marker_size(state: PlotSettingsState) -> float:
+    """Return the marker diameter for data traces."""
+    try:
+        return max(0.0, float(state.marker_size))
+    except (TypeError, ValueError):
+        return DEFAULT_MARKER_SIZE
+
+
+def apply_plot_trace_style(plot: pg.PlotItem, state: PlotSettingsState):
+    """Apply trace line width and marker size to all data curves in *plot*."""
+    try:
+        items = plot.listDataItems()
+    except Exception:
+        return
+    for item in items:
+        opts = getattr(item, "opts", {})
+        role = getattr(item, "_trace_role", "standard")
+        pen = opts.get("pen")
+        if pen is not None:
+            width = trace_line_width(state, role)
+            current = pen.widthF() if hasattr(pen, "widthF") else None
+            if current is None or abs(float(current) - width) > 1e-6:
+                new_pen = QPen(pen)
+                new_pen.setWidthF(width)
+                try:
+                    item.setPen(new_pen)
+                except Exception:
+                    pass
+        size = trace_marker_size(state)
+        try:
+            current_size = opts.get("symbolSize")
+            if current_size is None or abs(float(current_size) - size) > 1e-6:
+                # Store the size even when the curve currently has no
+                # markers so dense/non-dense render transitions keep it.
+                item.setSymbolSize(size)
+        except Exception:
+            pass
+
+
 def apply_axis_style(plot: pg.PlotItem, state: PlotSettingsState,
                      axis_color: str = DEFAULT_AXIS_COLOR):
     """Apply axis/ticks pen width, tick length and tick-label font size."""
@@ -492,6 +552,14 @@ class PlotSettingsController(QObject):
                 pass
             prune_all_nan_scatters(target.plot)
         apply_axis_style(target.plot, new, self.axis_color)
+        if (
+            force
+            or old is None
+            or old.trace_width != new.trace_width
+            or old.marker_size != new.marker_size
+        ):
+            apply_plot_trace_style(target.plot, new)
+            prune_all_nan_scatters(target.plot)
 
     def _dispatch(self, key: str, old: PlotSettingsState,
                   new: PlotSettingsState, changed_fields: frozenset[str],
@@ -761,6 +829,14 @@ class PlotSettingsDialog(QDialog):
         self.tick_font_size.setRange(6.0, 24.0)
         self.tick_font_size.setSingleStep(0.5)
         self.tick_font_size.setDecimals(1)
+        self.trace_width = QDoubleSpinBox()
+        self.trace_width.setRange(1.0, 10.0)
+        self.trace_width.setSingleStep(0.25)
+        self.trace_width.setDecimals(2)
+        self.marker_size = QDoubleSpinBox()
+        self.marker_size.setRange(0.0, 16.0)
+        self.marker_size.setSingleStep(0.5)
+        self.marker_size.setDecimals(1)
 
         style_grid.addWidget(QLabel("Tick width"), 0, 0)
         style_grid.addWidget(self.tick_width, 0, 1)
@@ -769,6 +845,22 @@ class PlotSettingsDialog(QDialog):
         style_grid.addWidget(QLabel("Tick label size"), 2, 0)
         style_grid.addWidget(self.tick_font_size, 2, 1)
         root.addLayout(style_grid)
+
+        trace_divider = QFrame()
+        trace_divider.setFrameShape(QFrame.Shape.HLine)
+        trace_divider.setFrameShadow(QFrame.Shadow.Sunken)
+        root.addWidget(trace_divider)
+
+        trace_grid = QGridLayout()
+        trace_grid.setContentsMargins(0, 0, 0, 0)
+        trace_grid.setHorizontalSpacing(6)
+        trace_grid.setVerticalSpacing(5)
+        trace_grid.setColumnStretch(1, 1)
+        trace_grid.addWidget(QLabel("Trace width"), 0, 0)
+        trace_grid.addWidget(self.trace_width, 0, 1)
+        trace_grid.addWidget(QLabel("Marker size"), 1, 0)
+        trace_grid.addWidget(self.marker_size, 1, 1)
+        root.addLayout(trace_grid)
 
         self.message_label = QLabel("")
         self.message_label.setObjectName("plotSettingsError")
@@ -816,6 +908,8 @@ class PlotSettingsDialog(QDialog):
         self.tick_width.valueChanged.connect(self._on_tick_changed)
         self.tick_length.valueChanged.connect(self._on_tick_changed)
         self.tick_font_size.valueChanged.connect(self._on_tick_changed)
+        self.trace_width.valueChanged.connect(self._on_trace_style_changed)
+        self.marker_size.valueChanged.connect(self._on_trace_style_changed)
         self.reset_button.clicked.connect(self._reset_defaults)
         self.close_button.clicked.connect(self.close)
 
@@ -888,6 +982,8 @@ class PlotSettingsDialog(QDialog):
             self.tick_width.setValue(float(state.tick_width))
             self.tick_length.setValue(float(state.tick_length))
             self.tick_font_size.setValue(float(state.tick_font_size))
+            self.trace_width.setValue(float(state.trace_width))
+            self.marker_size.setValue(float(state.marker_size))
         finally:
             self._loading = was_loading
         self._show_data_warning()
@@ -1036,6 +1132,16 @@ class PlotSettingsDialog(QDialog):
             tick_width=float(self.tick_width.value()),
             tick_length=float(self.tick_length.value()),
             tick_font_size=float(self.tick_font_size.value()),
+        )
+        self._show_data_warning()
+
+    def _on_trace_style_changed(self, *_args):
+        if self._loading:
+            return
+        self._controller.update_state(
+            self._current_key,
+            trace_width=float(self.trace_width.value()),
+            marker_size=float(self.marker_size.value()),
         )
         self._show_data_warning()
 

@@ -42,9 +42,12 @@ from .theme import (
 )
 from gui_common.plot_settings import (
     PlotSettingsController,
+    apply_plot_trace_style,
     autofit_plot,
     make_plot_settings_button,
     prune_all_nan_scatters,
+    trace_line_width,
+    trace_marker_size,
 )
 from .workers import InferenceController
 
@@ -964,6 +967,9 @@ class MainWindow(QMainWindow):
             self.ax.legend.setVisible(True)
             xs = np.arange(len(rs), dtype=float)
             colors = list(PALETTE)
+            state = self.plot_settings.state("inference_results")
+            line_width = trace_line_width(state, "standard")
+            marker_size = trace_marker_size(state)
             for idx, pk in enumerate(param_keys):
                 color = colors[idx % len(colors)]
                 ys = []
@@ -977,17 +983,19 @@ class MainWindow(QMainWindow):
                 curve = self.ax.plot(
                     xs,
                     np.asarray(ys, dtype=float),
-                    pen=pg.mkPen(color, width=2),
+                    pen=pg.mkPen(color, width=line_width),
                     symbol="o" if len(rs) <= 300 else None,
-                    symbolSize=6,
+                    symbolSize=marker_size,
                     symbolBrush=color,
                     symbolPen=color,
                     name=pk,
                 )
+                curve._trace_role = "standard"
                 # Log-mapped non-positive values become NaN; disable the
                 # view-range re-mapping pass so panning does not recreate an
                 # all-NaN scatter dataset after it has been pruned.
                 curve.setDynamicRangeLimit(None)
+            apply_plot_trace_style(self.ax, state)
             prune_all_nan_scatters(self.ax)
             ticks = [[
                 (i, f"({r.get('int_idx')}, {r.get('ext_idx')})")
@@ -1051,16 +1059,21 @@ class MainWindow(QMainWindow):
         condition = f"({r.get('int_idx')}, {r.get('ext_idx')})"
         if F is not None and F.size > 0:
             xs = np.arange(F.size, dtype=float)
+            state = self.plot_settings.state("trajectory")
             curve = self.traj_ax.plot(
                 xs,
                 F,
-                pen=pg.mkPen(ORANGE, width=2.4),
+                pen=pg.mkPen(
+                    ORANGE, width=trace_line_width(state, "standard")
+                ),
                 symbol="o" if F.size <= 300 else None,
-                symbolSize=4,
+                symbolSize=trace_marker_size(state),
                 symbolBrush=ORANGE,
                 symbolPen=ORANGE,
             )
+            curve._trace_role = "standard"
             curve.setDynamicRangeLimit(None)
+            apply_plot_trace_style(self.traj_ax, state)
             prune_all_nan_scatters(self.traj_ax)
             self.traj_ax.setLabel("bottom", "global step")
             self.traj_ax.setLabel("left", "loss")

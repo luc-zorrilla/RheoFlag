@@ -81,6 +81,7 @@ class InferenceEngine:
         initial_guess: Dict[str, float],
         ground_truth_int_params: Dict[str, Any],
         param_keys_to_infer: List[str],
+        live_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> InferenceResult:
         """Run one optimization and return an :class:`InferenceResult`.
 
@@ -110,7 +111,10 @@ class InferenceEngine:
         # equivalent to the filament compose path), keeping the engine generic.
         reduced_model = self._make_reduced_model(ground_truth_int_params, param_keys)
 
+        eval_count = 0
+
         def objective(param_vector: np.ndarray) -> float:
+            nonlocal eval_count
             int_params = {key: param_vector[i] for i, key in enumerate(param_keys)}
             losses = []
             for gt, ep, sp in zip(
@@ -120,7 +124,23 @@ class InferenceEngine:
                 predicted = instance.simulate_single()["value"]
                 losses.append(self.loss_fn(predicted, gt))
             valid = [l for l in losses if np.isfinite(l)]
-            return float(sum(valid)) if valid else np.inf
+            loss = float(sum(valid)) if valid else np.inf
+            if live_callback is not None:
+                eval_count += 1
+                try:
+                    live_callback({
+                        "type": "evaluation",
+                        "step": eval_count,
+                        "param_keys": list(param_keys),
+                        "x": [
+                            float(np.asarray(param_vector, dtype=float)[i])
+                            for i in range(len(param_keys))
+                        ],
+                        "loss": loss,
+                    })
+                except Exception:
+                    pass
+            return loss
 
         # Run optimization
         opt_result = self.optimizer(objective, x0, **optimizer_kwargs)

@@ -1325,8 +1325,14 @@ class FilamentInversePlugin:
             "basinhopping_optimizer",
             "dual_annealing_optimizer",
             "dual_annealing_optimizer_three_pass",
-            "identity_optimizer",
         ]
+
+    def default_initial_guess(self, param_keys):
+        from model_plugins.filament.adapter import (
+            filament_default_initial_guess,
+        )
+
+        return filament_default_initial_guess(param_keys)
 
     # ------------------------------------------------------------------ passes
     def pass_filter_options(self):
@@ -1629,122 +1635,12 @@ class FilamentInversePlugin:
         return f"int {int_idx}"
 
     def populate_result_views(self, host, result, rows, param_keys):
-        """Draw the parameter-error view for the populated batch result rows."""
-        ax = host.ax
-        ax.clear()
-        if ax.legend is not None:
-            ax.legend.clear()
-        if rows and param_keys:
-            if ax.legend is None:
-                ax.addLegend(
-                    offset=(10, 10),
-                    brush=pg.mkBrush(SURFACE),
-                    pen=pg.mkPen(BORDER),
-                    labelTextColor=TEXT,
-                )
-            ax.legend.setVisible(True)
-            xs = np.arange(len(rows), dtype=float)
-            colors = list(PALETTE)
-            state = host.plot_settings.state("inference_results")
-            line_width = trace_line_width(state, "standard")
-            marker_size = trace_marker_size(state)
-            for idx, pk in enumerate(param_keys):
-                color = colors[idx % len(colors)]
-                ys = []
-                for r in rows:
-                    raw = r.get(pk + "_rel_error")
-                    try:
-                        val = float(raw)
-                        ys.append(val if np.isfinite(val) else np.nan)
-                    except (TypeError, ValueError):
-                        ys.append(np.nan)
-                curve = ax.plot(
-                    xs,
-                    np.asarray(ys, dtype=float),
-                    pen=pg.mkPen(color, width=line_width),
-                    symbol="o" if len(rows) <= 300 else None,
-                    symbolSize=marker_size,
-                    symbolBrush=color,
-                    symbolPen=color,
-                    name=pk,
-                )
-                curve._trace_role = "standard"
-                curve.setDynamicRangeLimit(None)
-            apply_plot_trace_style(ax, state)
-            prune_all_nan_scatters(ax)
-            ticks = [[
-                (i, self._row_condition_label(r))
-                for i, r in enumerate(rows)
-            ]]
-            ax.getAxis("bottom").setTicks(ticks)
-            ax.setLabel("bottom", "internal condition / pass (combined batch)")
-            ax.setLabel("left", "relative error")
-            ax.setTitle("Relative error per parameter (combined batch fits)")
-            ax.setXRange(-0.5, len(rows) - 0.5, padding=0.0)
-        else:
-            if ax.legend is not None:
-                ax.legend.setVisible(False)
-            ax.getAxis("bottom").setTicks([])
-            ax.setLabel("bottom", "internal condition / pass")
-            ax.setLabel("left", "relative error")
-            ax.setTitle("Inference results")
+        """Draw the three per-parameter plots for the populated batch rows."""
+        host._populate_parameter_views(rows, param_keys)
 
     def render_selected_result(self, host, row):
-        """Draw the selected combined-batch fit's optimizer trajectory."""
-        ax = host.traj_ax
-        key = getattr(host, "_trajectory_target_key", "trajectory")
-        ax.clear()
-        traj = row.get("trajectory")
-        F = None
-        if isinstance(traj, dict):
-            raw_f = traj.get("F_global")
-            if raw_f is not None:
-                try:
-                    F = np.asarray(raw_f, dtype=float).ravel()
-                except (TypeError, ValueError):
-                    F = None
-        int_idx = row.get("int_idx", "?")
-        pass_name = str(row.get("pass_name") or row.get("pass") or "")
-        n_cond = row.get("n_conditions", "?")
-        condition = (
-            f"int_idx={int_idx}, pass={pass_name or '—'} "
-            f"({n_cond} condition(s))"
-        )
-        if F is not None and F.size > 0:
-            xs = np.arange(F.size, dtype=float)
-            state = host.plot_settings.state(key)
-            curve = ax.plot(
-                xs,
-                F,
-                pen=pg.mkPen(
-                    ORANGE, width=trace_line_width(state, "standard")
-                ),
-                symbol="o" if F.size <= 300 else None,
-                symbolSize=trace_marker_size(state),
-                symbolBrush=ORANGE,
-                symbolPen=ORANGE,
-            )
-            curve._trace_role = "standard"
-            curve.setDynamicRangeLimit(None)
-            apply_plot_trace_style(ax, state)
-            prune_all_nan_scatters(ax)
-            ax.setLabel("bottom", "global step")
-            ax.setLabel("left", "loss")
-            ax.setTitle(f"Loss vs global step — {condition}")
-            host.step_slider.blockSignals(True)
-            host.step_slider.setRange(0, F.size - 1)
-            host.step_slider.setValue(0)
-            host.step_slider.blockSignals(False)
-            host.step_label.setText("0")
-        else:
-            ax.setLabel("bottom", "global step")
-            ax.setLabel("left", "loss")
-            ax.setTitle(f"No trajectory — {condition}")
-            host.step_slider.blockSignals(True)
-            host.step_slider.setRange(0, 0)
-            host.step_slider.setValue(0)
-            host.step_slider.blockSignals(False)
-            host.step_label.setText("0")
+        """Draw the loss trajectory and selected-row details."""
+        host._render_selected_result(row)
 
 
 __all__ = ["FilamentForwardPlugin", "FilamentInversePlugin"]

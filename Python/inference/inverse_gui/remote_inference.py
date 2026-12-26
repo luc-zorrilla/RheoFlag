@@ -48,6 +48,17 @@ def _emit_result(obj) -> None:
     _REAL_STDOUT.flush()
 
 
+def _emit_live(obj) -> None:
+    try:
+        encoded = base64.b64encode(
+            pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+        ).decode("ascii")
+    except Exception:
+        return
+    _REAL_STDOUT.write("__LIVE__" + encoded + "\n")
+    _REAL_STDOUT.flush()
+
+
 _OPTIMIZERS = {
     "identity_optimizer": identity_optimizer,
     "basinhopping_optimizer": basinhopping_optimizer,
@@ -100,7 +111,9 @@ def _build_passes(passes_raw):
         params = [str(x).strip() for x in p.get("params", []) if str(x).strip()]
         if not params:
             raise ValueError(f"Pass '{name}' has no parameters to infer.")
-        fixed = p.get("fixed_params", {}) or {}
+        fixed = p.get("fixed_params", {})
+        if fixed is None:
+            fixed = {}
         if not isinstance(fixed, dict):
             raise ValueError(f"Pass '{name}' fixed_params must be a dict.")
         fixed_clean = {}
@@ -111,11 +124,28 @@ def _build_passes(passes_raw):
                 raise ValueError(
                     f"Pass '{name}' fixed parameter {key!r} must be numeric."
                 ) from exc
+        raw_guess = p.get("initial_guess", {})
+        if raw_guess is None:
+            raw_guess = {}
+        if not isinstance(raw_guess, dict):
+            raise ValueError(
+                f"Pass '{name}' initial_guess must be a dict."
+            )
+        guess_clean = {}
+        for key, value in raw_guess.items():
+            try:
+                guess_clean[str(key)] = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Pass '{name}' initial guess for {key!r} must be numeric."
+                ) from exc
         passes.append(PassSpec(
             name=name,
             params=params,
             data_filter=_make_data_filter(p.get("data_filter", "all")),
             fixed_params=fixed_clean,
+            initial_guess=guess_clean,
+            pass_index=idx + 1,
         ))
     return passes
 
@@ -224,6 +254,7 @@ def main():
                     sim_time_params=sim_time_params,
                     t_sim_max=t_sim_max,
                     progress_callback=_emit_progress,
+                    live_callback=_emit_live,
                     ext_batch_mode=config.get("ext_batch_mode", None),
                     ext_param_rows=config.get("ext_param_rows", None),
                     sim_batch_mode=config.get("sim_batch_mode", None),

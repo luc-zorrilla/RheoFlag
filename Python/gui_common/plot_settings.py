@@ -517,6 +517,11 @@ class PlotSettingsController(QObject):
         self._states.setdefault(key, PlotSettingsState())
         return target
 
+    def unregister_target(self, key: str) -> None:
+        key = str(key)
+        self._targets.pop(key, None)
+        self._states.pop(key, None)
+
     def target(self, key: str) -> PlotTarget | None:
         return self._targets.get(key)
 

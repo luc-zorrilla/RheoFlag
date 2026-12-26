@@ -1,7 +1,9 @@
 """Offscreen checks that the generic shells are driven by model plugins."""
 
+import base64
 import json
 import os
+import pickle
 import warnings
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ from gui_common.forward_window import ForwardWindow
 from gui_common.inverse_window import InverseWindow
 from gui_common.plot_settings import padded_range, series_bounds
 from gui_common.theme import PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE
+from gui_common.workers import FramedSubprocessController
 from inference.inverse_gui.schema import InferenceConfig
 from model_api import (
     ForwardModelPlugin,
@@ -374,42 +377,51 @@ def test_generic_inverse_shell_uses_fake_plugin():
         window.show()
         APP.processEvents()
         assert window.windowTitle() == "Fake Inverse Title"
-        assert window.plot_settings.target_keys() == ["err", "loss"]
+        assert window.plot_settings.target_keys() == [
+            "param::x::value", "param::x::error", "param::x::loss"
+        ]
         assert window.tabs.cornerWidget() is window.plot_settings_button
+        assert window.plot_tabs.count() == 1
+        assert window.plot_tabs.tabText(0) == "x"
         assert window._table_to_passes() == [{
             "name": "Main",
             "params": ["x"],
             "data_filter": "all",
+            "initial_guess": {},
             "fixed_params": {},
         }]
         assert window.opt_combo.currentText() == "fake_optimizer"
         assert (
             "configure_true_panel" in plugin.calls
         )
-        window.plot_tabs.setCurrentIndex(1)
-        APP.processEvents()
-        assert window._active_plot_target == "loss"
         window.plot_tabs.setCurrentIndex(0)
         APP.processEvents()
-        assert window._active_plot_target == "err"
+        assert window._active_plot_target == "param::x::error"
 
         result = {
             "results_summary": [
                 {
                     "int_idx": 0,
+                    "pass_index": 1,
                     "pass_name": "Main",
                     "n_conditions": 2,
                     "ext_params_list": [
                         {"A": 1e-3, "w0": 0.0, "psi": 1.5},
                         {"A": 1e-3, "w0": 1.0, "psi": 1.5},
                     ],
+                    "sim_params_list": [{}, {}],
                     "status": "ok",
                     "converged": True,
+                    "param_keys": ["x"],
+                    "initial_guess": {"x": 1.0},
                     "x_true": 2.0,
                     "x_inferred": 1.5,
                     "x_rel_error": 0.25,
                     "x_sigma": 0.1,
-                    "trajectory": {"F_global": [2.5, 1.0]},
+                    "trajectory": {
+                        "X_global": [[1.0], [1.5]],
+                        "F_global": [2.5, 1.0],
+                    },
                 }
             ]
         }
@@ -419,9 +431,20 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert ("populate_result_views", 1, ["x"]) in plugin.calls
         assert ("render_selected_result", 1.5) in plugin.calls
         assert window.results_table.rowCount() == 1
-        assert window.results_table.item(0, 1).text() == "Main"
-        assert window.results_table.item(0, 2).text() == "2"
-        assert window.results_table.horizontalHeaderItem(2).text() == "conditions"
+        assert window.results_table.columnCount() == 7
+        assert [
+            window.results_table.horizontalHeaderItem(c).text()
+            for c in range(7)
+        ] == [
+            "Parameter", "True", "Inferred", "Err%", "σ", "Pass",
+            "Converged",
+        ]
+        assert [
+            window.results_table.item(0, c).text() for c in range(7)
+        ] == [
+            "x", "2", "1.5", "25.00%", "1.000e-01",
+            "Pass 1 · Main", "True",
+        ]
         assert "Fake results" in window.ax.titleLabel.text
         window._set_active_result(0)
         APP.processEvents()
@@ -459,6 +482,38 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         APP.processEvents()
         assert not window.gt_file_row_widget.isVisible()
 
+        # Experimental and Inference grouping boxes.
+        assert window.experimental_box.title() == "Experimental Parameters"
+        assert window.inference_box.title() == "Inference Parameters"
+        assert window.experimental_box.isAncestorOf(window.ext_batch_box)
+        assert window.experimental_box.isAncestorOf(window.sim_batch_box)
+        assert window.experimental_box.isAncestorOf(window.combine_box)
+        assert window.inference_box.isAncestorOf(window.pass_box)
+        assert window.inference_box.isAncestorOf(window.opt_box)
+        assert window.pass_box.title() == "Passes"
+        assert window.combine_box.title() == "External-Simulation combination"
+        assert window.ext_batch_toggle.left_button.text() == "Product"
+        assert window.ext_batch_toggle.right_button.text() == "Rows"
+        assert window.sim_batch_toggle.left_button.text() == "Product"
+        assert window.sim_batch_toggle.right_button.text() == "Rows"
+        assert window.combine_toggle.left_button.text() == "Product"
+        assert window.combine_toggle.right_button.text() == "1-to-1"
+        assert not hasattr(window, "ckpt_edit")
+        assert not hasattr(window, "hess_text")
+
+        # Passes table has an editable, default-prefilled initial-guess column.
+        assert [
+            window.passes_table.horizontalHeaderItem(c).text()
+            for c in range(window.passes_table.columnCount())
+        ] == [
+            "Pass name", "Params to infer", "Data subset",
+            "Initial guess", "Fixed params",
+        ]
+        assert [
+            window.passes_table.cellWidget(r, 3).text()
+            for r in range(window.passes_table.rowCount())
+        ] == ["Sp4=0.1", "tau_b=0"]
+
         # Optimizer group title appears once; no duplicate inner caption.
         opt_box = window.opt_combo.parentWidget()
         assert opt_box.title() == "Optimizer"
@@ -466,17 +521,40 @@ def test_filament_inverse_gui_layout_and_single_run_button():
             "Optimizer" in label.text()
             for label in opt_box.findChildren(QLabel)
         )
+        assert window.opt_combo.findText("identity_optimizer") < 0
+        assert [
+            window.opt_combo.itemText(i)
+            for i in range(window.opt_combo.count())
+        ] == [
+            "basinhopping_optimizer",
+            "dual_annealing_optimizer",
+            "dual_annealing_optimizer_three_pass",
+        ]
+        assert window.compute_hess_cb.isVisible()
 
-        # Right panel: plots above, results/details/log below.
+        # Right panel: one tab per parameter, each with three stacked plots.
         assert window.plot_tabs.count() == 2
-        assert window.details_tabs.count() == 3
-        assert window.plot_tabs.tabText(0) == "Relative error"
-        assert window.plot_tabs.tabText(1) == "Loss trajectory"
+        assert [
+            window.plot_tabs.tabText(i)
+            for i in range(window.plot_tabs.count())
+        ] == ["Sp4", "tau_b"]
+        assert window.plot_settings.target_keys() == [
+            "param::Sp4::value", "param::Sp4::error", "param::Sp4::loss",
+            "param::tau_b::value", "param::tau_b::error",
+            "param::tau_b::loss",
+        ]
+        for param in ("Sp4", "tau_b"):
+            view = window._param_views[param]
+            glw = view["plot_widget"]
+            assert glw.ci.layout.rowCount() == 3
+            assert view["value"] is glw.ci.layout.itemAt(0, 0)
+            assert view["error"] is glw.ci.layout.itemAt(1, 0)
+            assert view["loss"] is glw.ci.layout.itemAt(2, 0)
+        assert window.details_tabs.count() == 2
         assert window.details_tabs.tabText(0) == "Results"
-        assert window.details_tabs.tabText(1) == "Hessian / details"
-        assert window.details_tabs.tabText(2) == "Log"
-        assert window.details_tabs.isAncestorOf(window.hess_text)
-        assert not window.plot_tabs.isAncestorOf(window.hess_text)
+        assert window.details_tabs.tabText(1) == "Log"
+        assert window.details_tabs.isAncestorOf(window.results_table)
+        assert window.details_tabs.isAncestorOf(window.log_edit)
         assert window.right_splitter.orientation().name == "Vertical"
 
         # Single button toggles Run inference / Stop inference styling.
@@ -553,7 +631,7 @@ def test_filament_inverse_batch_editors_and_validation():
         window.ext_product_edits["A"].setText("1e-4, 5e-3")
         window.ext_product_edits["w0"].setText("0, 0.2, 1")
         window.ext_product_edits["psi"].setText("0, 0.25, -0.5")
-        window.combine_toggle.right_button.click()  # cross-product
+        window.combine_toggle.left_button.click()  # cross-product
         APP.processEvents()
         assert window.combine_toggle.value() == "cross_product"
         assert "18 condition(s)" in window.ext_batch_summary.text()
@@ -632,15 +710,15 @@ def test_filament_inverse_batch_editors_and_validation():
         APP.processEvents()
         assert window._validated_batch_config()[0] is None
 
-        # One-to-one requires equal batch counts; cross-product does not.
-        window.combine_toggle.left_button.click()
+        # 1-to-1 requires equal batch counts; cross-product does not.
+        window.combine_toggle.right_button.click()
         APP.processEvents()
         window.ext_add_row_btn.click()
         APP.processEvents()
         problem, _ = window._validated_batch_config()
-        assert problem and "One-to-one" in problem
+        assert problem and "1-to-1" in problem
         assert "Invalid combination" in window.combine_summary.text()
-        window.combine_toggle.right_button.click()
+        window.combine_toggle.left_button.click()
         APP.processEvents()
         cfg = window._build_config()
         assert cfg["ext_batch_mode"] == "rows"
@@ -753,7 +831,10 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         window._on_panel_values_changed()
         window.opt_combo.setCurrentText("dual_annealing_optimizer")
         window.compute_hess_cb.setChecked(False)
-        window.ckpt_edit.setText(str(tmp_path / "ckpt"))
+        assert not hasattr(window, "ckpt_edit")
+        # Legacy hidden checkpoint config still round-trips even though the
+        # GUI no longer exposes a checkpoint-directory field.
+        window._checkpoint_str = str(tmp_path / "ckpt")
         window.gt_mode_combo.setCurrentIndex(1)
         window.gt_file_edit.setText(str(tmp_path / "truth.json"))
 
@@ -767,6 +848,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
+            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
             "fixed_params": {},
         }]
 
@@ -796,7 +878,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         sim_table.item(1, 1).setText("8")
         sim_table.item(1, 2).setText("80")
         sim_table.item(1, 3).setText("18")
-        window.combine_toggle.right_button.click()
+        window.combine_toggle.left_button.click()
         APP.processEvents()
 
         preset_path = tmp_path / "inverse_preset.json"
@@ -831,6 +913,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
+            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
             "fixed_params": {},
         }]
         assert saved["compute_hessian"] is False
@@ -846,11 +929,23 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         assert window.true_panel.value("initial_kind") == "Straight"
         assert window.opt_combo.currentText() == "basinhopping_optimizer"
         assert window.compute_hess_cb.isChecked() is True
-        assert window.ckpt_edit.text() == "./checkpoints_inverse"
-        assert window._table_to_passes()[0]["name"] == "Elastic"
-        assert window._table_to_passes()[0]["data_filter"] == "w0_min"
-        assert window._table_to_passes()[1]["name"] == "Viscous"
-        assert window._table_to_passes()[1]["data_filter"] == "w0_gt_0"
+        assert not hasattr(window, "ckpt_edit")
+        assert window._build_config()["checkpoint_str"] == "./checkpoints_inverse"
+        reset_passes = window._table_to_passes()
+        assert reset_passes[0] == {
+            "name": "Elastic",
+            "params": ["Sp4"],
+            "data_filter": "w0_min",
+            "initial_guess": {"Sp4": 0.1},
+            "fixed_params": {"tau_b": 0.0, "tau_s": 0.0},
+        }
+        assert reset_passes[1] == {
+            "name": "Viscous",
+            "params": ["tau_b"],
+            "data_filter": "w0_gt_0",
+            "initial_guess": {"tau_b": 0.0},
+            "fixed_params": {},
+        }
         assert len(window._table_to_passes()) == 2
         assert window.gt_mode_combo.currentIndex() == 0
         assert window.gt_file_edit.text() == ""
@@ -880,8 +975,15 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         assert window.true_panel.value("initial_kind") == "Proximal bend"
         assert window.opt_combo.currentText() == "dual_annealing_optimizer"
         assert window.compute_hess_cb.isChecked() is False
-        assert window.ckpt_edit.text() == str(tmp_path / "ckpt")
-        assert window._table_to_passes()[0]["name"] == "Single"
+        assert not hasattr(window, "ckpt_edit")
+        assert window._build_config()["checkpoint_str"] == str(tmp_path / "ckpt")
+        assert window._table_to_passes()[0] == {
+            "name": "Single",
+            "params": ["Sp4", "tau_b"],
+            "data_filter": "all",
+            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
+            "fixed_params": {},
+        }
         assert window.gt_mode_combo.currentIndex() == 1
         assert window.gt_file_edit.text() == str(tmp_path / "truth.json")
         assert window.ext_batch_toggle.value() == "rows"
@@ -954,6 +1056,373 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         assert window.sim_product_edits["T_sim_max"].text() == "21"
     finally:
         window.close()
+
+
+def _legend_labels(plot):
+    legend = getattr(plot, "legend", None)
+    if legend is None:
+        return []
+    return [
+        str(getattr(label, "text", ""))
+        for _sample, label in legend.items
+    ]
+
+
+def _named_curves(plot, name):
+    return [
+        item for item in plot.listDataItems()
+        if callable(getattr(item, "name", None)) and item.name() == name
+    ]
+
+
+def test_filament_inverse_pass_initial_guess_editing_and_validation():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert window._table_to_passes()[0]["initial_guess"] == {
+            "Sp4": pytest.approx(0.1)
+        }
+        assert window._table_to_passes()[1]["initial_guess"] == {
+            "tau_b": pytest.approx(0.0)
+        }
+
+        window.passes_table.cellWidget(0, 3).setText("Sp4=2.5")
+        window.passes_table.cellWidget(1, 3).setText("tau_b=0.25")
+        passes = window._table_to_passes()
+        assert passes[0]["initial_guess"] == {"Sp4": 2.5}
+        assert passes[1]["initial_guess"] == {"tau_b": 0.25}
+        cfg = window._build_config()
+        assert cfg["passes"][0]["initial_guess"] == {"Sp4": 2.5}
+        assert cfg["passes"][1]["initial_guess"] == {"tau_b": 0.25}
+
+        # Invalid syntax, unknown parameters, and non-finite values are rejected.
+        for bad_guess in ("Sp4=abc", "tau_b=1", "not-a-pair", "Sp4=nan"):
+            window.passes_table.cellWidget(0, 3).setText(bad_guess)
+            with pytest.raises(ValueError):
+                window._table_to_passes()
+            with (
+                patch("gui_common.inverse_window.QMessageBox.warning") as warn,
+                patch.object(window.controller, "request_payload") as request,
+            ):
+                window._request_run()
+                assert warn.call_count == 1
+                request.assert_not_called()
+
+        # Blank cells fall back to plugin defaults when initial guesses are
+        # rendered/prepared, and produce an empty per-pass override map.
+        window.passes_table.cellWidget(0, 3).setText("")
+        window.passes_table.cellWidget(1, 3).setText("")
+        passes = window._table_to_passes()
+        assert passes[0]["initial_guess"] == {}
+        assert passes[1]["initial_guess"] == {}
+        window._show_initial_guesses(window._build_config())
+        APP.processEvents()
+        assert window._live_buffers[(0, 1)]["initial_guess"] == {
+            "Sp4": pytest.approx(0.1)
+        }
+        assert window._live_buffers[(0, 2)]["initial_guess"] == {
+            "tau_b": pytest.approx(0.0)
+        }
+    finally:
+        window.close()
+
+
+def test_filament_inverse_results_table_plots_and_dynamic_targets():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        summary = [
+            {
+                "int_idx": 0,
+                "pass_index": 1,
+                "pass_name": "Elastic",
+                "n_conditions": 2,
+                "ext_params_list": [{}, {}],
+                "sim_params_list": [{}, {}],
+                "param_keys": ["Sp4"],
+                "converged": True,
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 0.4,
+                "Sp4_rel_error": -0.6,
+                "Sp4_sigma": 0.05,
+                "initial_guess": {"Sp4": 0.1},
+                "trajectory": {
+                    "X_global": [[0.1], [0.2], [0.4]],
+                    "F_global": [4.0, 2.0, 1.0],
+                },
+            },
+            {
+                "int_idx": 0,
+                "pass_index": 2,
+                "pass_name": "Coupled",
+                "n_conditions": 2,
+                "ext_params_list": [{}, {}],
+                "sim_params_list": [{}, {}],
+                "param_keys": ["Sp4", "tau_b"],
+                "converged": False,
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 0.9,
+                "Sp4_rel_error": -0.1,
+                "Sp4_sigma": 0.02,
+                "tau_b_true": 0.5,
+                "tau_b_inferred": 0.75,
+                "tau_b_rel_error": 0.5,
+                "tau_b_sigma": 0.1,
+                "initial_guess": {"Sp4": 0.8, "tau_b": 0.25},
+                "trajectory": {
+                    "X_global": [[0.8, 0.25], [0.9, 0.75]],
+                    "F_global": [1.5, 0.5],
+                },
+            },
+        ]
+        window._populate_results({"results_summary": summary})
+        APP.processEvents()
+
+        assert window.results_table.columnCount() == 7
+        assert [
+            window.results_table.horizontalHeaderItem(c).text()
+            for c in range(7)
+        ] == [
+            "Parameter", "True", "Inferred", "Err%", "σ", "Pass",
+            "Converged",
+        ]
+        rows = [
+            [
+                window.results_table.item(r, c).text()
+                for c in range(7)
+            ]
+            for r in range(window.results_table.rowCount())
+        ]
+        assert rows == [
+            ["Sp4", "1", "0.4", "-60.00%", "5.000e-02",
+             "Pass 1 · Elastic", "True"],
+            ["Sp4", "1", "0.9", "-10.00%", "2.000e-02",
+             "Pass 2 · Coupled", "False"],
+            ["tau_b", "0.5", "0.75", "50.00%", "1.000e-01",
+             "Pass 2 · Coupled", "False"],
+        ]
+
+        assert [
+            window.plot_tabs.tabText(i)
+            for i in range(window.plot_tabs.count())
+        ] == ["Sp4", "tau_b"]
+        for param in ("Sp4", "tau_b"):
+            view = window._param_views[param]
+            assert view["plot_widget"].ci.layout.rowCount() == 3
+            assert view["value"].titleLabel.text.startswith(param)
+            assert view["error"].titleLabel.text.startswith(param)
+        sp4_value = window._param_views["Sp4"]["value"]
+        sp4_error = window._param_views["Sp4"]["error"]
+        tau_value = window._param_views["tau_b"]["value"]
+        tau_error = window._param_views["tau_b"]["error"]
+        sp4_labels = _legend_labels(sp4_value)
+        assert "Pass 1 (Elastic): initial guess" in sp4_labels
+        assert "Pass 1 (Elastic): evolution" in sp4_labels
+        assert "Pass 1 (Elastic): final inferred" in sp4_labels
+        assert "Pass 2 (Coupled): initial guess" in sp4_labels
+        assert "Pass 2 (Coupled): evolution" in sp4_labels
+        assert "Pass 2 (Coupled): final inferred" in sp4_labels
+        assert "True reference" in sp4_labels
+        assert all(
+            label == "True reference" or label.startswith("Pass ")
+            for label in sp4_labels
+        )
+        assert set(_legend_labels(sp4_error)) == {
+            "Pass 1 (Elastic)", "Pass 2 (Coupled)"
+        }
+        tau_labels = _legend_labels(tau_value)
+        assert all(
+            label == "True reference" or label.startswith("Pass 2 ")
+            for label in tau_labels
+        )
+        assert _legend_labels(tau_error) == ["Pass 2 (Coupled)"]
+        assert len(_named_curves(sp4_value, "Pass 1 (Elastic): evolution")) == 1
+        assert _named_curves(sp4_value, "True reference")
+        # Initial guess, two evolution points + current, final and true.
+        sp4_value_steps = _named_curves(
+            sp4_value, "Pass 1 (Elastic): evolution"
+        )[0].getData()[0]
+        np.testing.assert_allclose(sp4_value_steps, [0.0, 1.0, 2.0])
+        assert len(sp4_error.listDataItems()) == 2
+
+        sp4_loss = window._param_views["Sp4"]["loss"]
+        assert sp4_loss.titleLabel.text == "Loss trajectory — Pass 1 (Elastic)"
+        assert _legend_labels(sp4_loss) == ["Pass 1 (Elastic): loss"]
+        assert window.step_slider.maximum() == 2
+
+        # Selecting the tau_b row follows its parameter tab and loss pass.
+        window.results_table.selectRow(2)
+        APP.processEvents()
+        assert window.plot_tabs.currentIndex() == 1
+        tau_loss = window._param_views["tau_b"]["loss"]
+        assert tau_loss.titleLabel.text == "Loss trajectory — Pass 2 (Coupled)"
+        assert _legend_labels(tau_loss) == ["Pass 2 (Coupled): loss"]
+        assert window.step_slider.maximum() == 1
+
+        # Re-populating with fewer parameters unregisters stale plot targets.
+        window._populate_results({"results_summary": [summary[0]]})
+        APP.processEvents()
+        assert [
+            window.plot_tabs.tabText(i)
+            for i in range(window.plot_tabs.count())
+        ] == ["Sp4"]
+        assert window.plot_settings.target_keys() == [
+            "param::Sp4::value", "param::Sp4::error", "param::Sp4::loss"
+        ]
+    finally:
+        window.close()
+
+
+def test_filament_inverse_live_initial_and_evaluation_rendering():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        window._show_initial_guesses(window._build_config())
+        APP.processEvents()
+
+        assert [
+            window.plot_tabs.tabText(i)
+            for i in range(window.plot_tabs.count())
+        ] == ["Sp4", "tau_b"]
+        sp4_value = window._param_views["Sp4"]["value"]
+        tau_value = window._param_views["tau_b"]["value"]
+        assert _legend_labels(sp4_value) == [
+            "Pass 1 (Elastic): initial guess", "True reference"
+        ]
+        assert _legend_labels(tau_value) == [
+            "Pass 2 (Viscous): initial guess", "True reference"
+        ]
+        assert len(_named_curves(
+            sp4_value, "Pass 1 (Elastic): initial guess"
+        )) == 1
+        assert window._param_views["Sp4"]["loss"].listDataItems() == []
+
+        window._on_live({
+            "type": "pass_start",
+            "int_idx": 0,
+            "pass_index": 1,
+            "pass_name": "Elastic",
+            "param_keys": ["Sp4"],
+            "initial_guess": {"Sp4": 0.1},
+            "n_conditions": 2,
+        })
+        window._on_live({
+            "type": "evaluation",
+            "int_idx": 0,
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.2],
+            "loss": 4.0,
+            "step": 1,
+        })
+        window._on_live({
+            "type": "evaluation",
+            "int_idx": 0,
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.35],
+            "loss": 2.5,
+            "step": 2,
+        })
+        APP.processEvents()
+
+        labels = _legend_labels(sp4_value)
+        assert "Pass 1 (Elastic): initial guess" in labels
+        assert "Pass 1 (Elastic): evolution" in labels
+        assert "Pass 1 (Elastic): current" in labels
+        assert "True reference" in labels
+        assert len(_named_curves(
+            sp4_value, "Pass 1 (Elastic): evolution"
+        )) == 1
+        evolution = _named_curves(
+            sp4_value, "Pass 1 (Elastic): evolution"
+        )[0]
+        np.testing.assert_allclose(evolution.getData()[0], [0.0, 1.0])
+        np.testing.assert_allclose(
+            evolution.getData()[1], [0.2, 0.35]
+        )
+        sp4_loss = window._param_views["Sp4"]["loss"]
+        assert _legend_labels(sp4_loss) == ["Pass 1 (Elastic): loss"]
+        np.testing.assert_allclose(
+            _named_curves(sp4_loss, "Pass 1 (Elastic): loss")[0].getData()[0],
+            [0.0, 1.0],
+        )
+        assert sp4_loss.titleLabel.text == "Loss trajectory (live)"
+
+        # Final results replace the live preview with authoritative data.
+        window._populate_results({"results_summary": [{
+            "int_idx": 0,
+            "pass_index": 1,
+            "pass_name": "Elastic",
+            "n_conditions": 2,
+            "ext_params_list": [{}, {}],
+            "sim_params_list": [{}, {}],
+            "param_keys": ["Sp4"],
+            "converged": True,
+            "Sp4_true": 1.0,
+            "Sp4_inferred": 0.35,
+            "Sp4_rel_error": -0.65,
+            "Sp4_sigma": 0.02,
+            "initial_guess": {"Sp4": 0.1},
+            "trajectory": {
+                "X_global": [[0.1], [0.2], [0.35]],
+                "F_global": [4.0, 2.5, 0.2],
+            },
+        }]})
+        APP.processEvents()
+        assert window.plot_tabs.count() == 1
+        assert _named_curves(
+            window._param_views["Sp4"]["value"],
+            "Pass 1 (Elastic): final inferred",
+        )
+        assert window._param_views["Sp4"]["loss"].titleLabel.text == (
+            "Loss trajectory — Pass 1 (Elastic)"
+        )
+    finally:
+        window.close()
+
+
+def test_framed_controller_decodes_live_and_result_frames():
+    controller = FramedSubprocessController(
+        backend_entry="fake.backend:run_inference"
+    )
+    try:
+        live = []
+        progress = []
+        controller.live.connect(live.append)
+        controller.progress.connect(progress.append)
+        payload = {
+            "type": "evaluation",
+            "int_idx": 0,
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.25],
+            "loss": 1.5,
+            "step": 3,
+        }
+        encoded = base64.b64encode(
+            pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
+        ).decode("ascii")
+        controller._handle_line(("__LIVE__" + encoded).encode("utf-8"))
+        controller._handle_line(b"__PROGRESS__hello")
+        assert live == [payload]
+        assert progress == ["hello"]
+
+        result = {"passed": 1}
+        encoded_result = base64.b64encode(
+            pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
+        ).decode("ascii")
+        controller._handle_line(
+            ("__RESULT__" + encoded_result).encode("utf-8")
+        )
+        assert controller._result_payload == encoded_result
+        assert live == [payload]
+        assert progress == ["hello"]
+    finally:
+        controller.shutdown()
 
 
 def test_filament_inverse_payload_batch_fields_and_legacy_kwargs():

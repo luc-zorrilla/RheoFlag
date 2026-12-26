@@ -137,7 +137,9 @@ def _build_passes(passes_raw):
         params = [str(x).strip() for x in p.get("params", []) if str(x).strip()]
         if not params:
             raise ValueError(f"Pass '{name}' has no parameters to infer.")
-        fixed = p.get("fixed_params", {}) or {}
+        fixed = p.get("fixed_params", {})
+        if fixed is None:
+            fixed = {}
         if not isinstance(fixed, dict):
             raise ValueError(f"Pass '{name}' fixed_params must be a dict.")
         fixed_clean = {}
@@ -148,11 +150,28 @@ def _build_passes(passes_raw):
                 raise ValueError(
                     f"Pass '{name}' fixed parameter {key!r} must be numeric."
                 ) from exc
+        raw_guess = p.get("initial_guess", {})
+        if raw_guess is None:
+            raw_guess = {}
+        if not isinstance(raw_guess, dict):
+            raise ValueError(
+                f"Pass '{name}' initial_guess must be a dict."
+            )
+        guess_clean = {}
+        for key, value in raw_guess.items():
+            try:
+                guess_clean[str(key)] = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Pass '{name}' initial guess for {key!r} must be numeric."
+                ) from exc
         passes.append(PassSpec(
             name=name,
             params=params,
             data_filter=_make_data_filter(p.get("data_filter", "all")),
             fixed_params=fixed_clean,
+            initial_guess=guess_clean,
+            pass_index=idx + 1,
         ))
     return passes
 
@@ -205,7 +224,11 @@ def _approx_batch_conditions(config):
     return max(n_ext, n_sim)
 
 
-def run_inference(config: dict, progress: Callable[[str], None] | None = None) -> dict:
+def run_inference(
+    config: dict,
+    progress: Callable[[str], None] | None = None,
+    live: Callable[[dict], None] | None = None,
+) -> dict:
     """Backend entry point for one cancellable inverse workflow run."""
     config = dict(config)
     optimizer = _OPTIMIZERS.get(
@@ -228,6 +251,26 @@ def run_inference(config: dict, progress: Callable[[str], None] | None = None) -
     def emit(text):
         if progress is not None:
             progress(text)
+
+    live_state = {"last": 0.0, "count": 0}
+
+    def emit_live(event):
+        if live is None:
+            return
+        try:
+            payload = dict(event or {})
+            if payload.get("type") == "evaluation":
+                live_state["count"] += 1
+                now = time.monotonic()
+                if (
+                    live_state["count"] > 1
+                    and now - live_state["last"] < 0.05
+                ):
+                    return
+                live_state["last"] = now
+            live(payload)
+        except Exception:
+            pass
 
     n_int_tasks = max(1, _approx_tasks(int_ranges, {}))
     n_conditions = _approx_batch_conditions(config)
@@ -266,6 +309,7 @@ def run_inference(config: dict, progress: Callable[[str], None] | None = None) -
                 sim_time_params=sim_time_params,
                 t_sim_max=t_sim_max,
                 progress_callback=emit,
+                live_callback=emit_live,
                 ext_batch_mode=config.get("ext_batch_mode", None),
                 ext_param_rows=config.get("ext_param_rows", None),
                 sim_batch_mode=config.get("sim_batch_mode", None),

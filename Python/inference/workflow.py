@@ -62,6 +62,8 @@ class ResultsTableRow:
     n_conditions: int = 1
     ext_params_list: List[Dict[str, Any]] = field(default_factory=list)
     sim_params_list: List[Dict[str, Any]] = field(default_factory=list)
+    pass_index: int = 1
+    initial_guess: Optional[float] = None
 
 
 @dataclass
@@ -99,6 +101,8 @@ class ResultsTable:
                 "n_conditions": r.n_conditions,
                 "ext_params_list": r.ext_params_list,
                 "sim_params_list": r.sim_params_list,
+                "pass_index": r.pass_index,
+                "initial_guess": r.initial_guess,
             }
             for r in self.rows
         ]
@@ -189,6 +193,7 @@ def infer_grid(
     rel_error_threshold: float = 0.1,
     progress_callback: Optional[Callable[[str], None]] = None,
     model_adapter: Any = None,
+    live_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> ResultsTable:
     """Run joint inference over every selected batch trace per internal model.
 
@@ -236,8 +241,16 @@ def infer_grid(
             if p not in all_param_keys:
                 all_param_keys.append(p)
 
+    defaults = dict(adapter.default_initial_guess(all_param_keys))
     if initial_guess is None:
-        initial_guess = dict(adapter.default_initial_guess(all_param_keys))
+        initial_guess = defaults
+    else:
+        # Blank / omitted per-parameter guesses fall back to plugin defaults.
+        merged_guess = dict(defaults)
+        for key, value in dict(initial_guess).items():
+            if str(key) in all_param_keys:
+                merged_guess[str(key)] = float(value)
+        initial_guess = merged_guess
 
     def _build_engine(entries):
         gt_list = [e.ground_truth for e in entries]
@@ -272,12 +285,21 @@ def infer_grid(
             )
         int_params = entries[0].int_params
         engine = _build_engine(entries)
+
+        task_live_callback = None
+        if live_callback is not None:
+            def task_live_callback(event, *, _int_idx=int_idx):
+                payload = dict(event or {})
+                payload.setdefault("int_idx", _int_idx)
+                live_callback(payload)
+
         pass_results = run_passes(
             engine=engine,
             entries=entries,
             pass_specs=pass_specs,
             initial_guess=initial_guess,
             ground_truth_int_params=int_params,
+            live_callback=task_live_callback,
         )
 
         meta = (
@@ -288,6 +310,10 @@ def infer_grid(
         for result in pass_results:
             pass_name = str(getattr(result, "pass_name", "") or "")
             param_keys = list(result.params.keys())
+            pass_index = int(getattr(result, "pass_index", 1) or 1)
+            initial_guess_map = dict(
+                getattr(result, "initial_guess", {}) or {}
+            )
             pass_ext = getattr(result, "ext_params_list", None)
             pass_sim = getattr(result, "sim_params_list", None)
             batch_ext = (
@@ -341,6 +367,11 @@ def infer_grid(
                         n_conditions=n_conditions,
                         ext_params_list=[dict(x) for x in batch_ext],
                         sim_params_list=[dict(x) for x in batch_sim],
+                        pass_index=pass_index,
+                        initial_guess=(
+                            float(initial_guess_map[param])
+                            if param in initial_guess_map else None
+                        ),
                     )
                 )
 
@@ -396,6 +427,7 @@ def run_workflow(
     sim_param_ranges: Optional[Dict[str, List]] = None,
     sim_param_rows: Optional[List[Dict[str, Any]]] = None,
     combine_mode: Optional[str] = None,
+    live_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """Run simulation + inference and return results plus a flat ResultsTable.
 
@@ -463,6 +495,7 @@ def run_workflow(
         rel_error_threshold=rel_error_threshold,
         progress_callback=progress_callback,
         model_adapter=adapter,
+        live_callback=live_callback,
     )
     if progress_callback is not None:
         progress_callback("Inference complete.")
@@ -517,6 +550,7 @@ def workflow_elastic_viscous_general(
     sim_param_ranges: Optional[Dict[str, List]] = None,
     sim_param_rows: Optional[List[Dict[str, Any]]] = None,
     combine_mode: Optional[str] = None,
+    live_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ):
     """Backward-compatible wrapper around :func:`run_workflow`.
 
@@ -581,6 +615,7 @@ def workflow_elastic_viscous_general(
         sim_param_ranges=sim_param_ranges,
         sim_param_rows=sim_param_rows,
         combine_mode=combine_mode,
+        live_callback=live_callback,
     )
 
     # Rebuild results_summary grouped per (int_idx, pass_name): each entry is
@@ -589,7 +624,7 @@ def workflow_elastic_viscous_general(
     groups: Dict[tuple, List[ResultsTableRow]] = {}
     order: List[tuple] = []
     for r in rt.rows:
-        key = (r.int_idx, r.pass_name)
+        key = (r.int_idx, r.pass_index, r.pass_name)
         if key not in groups:
             groups[key] = []
             order.append(key)
@@ -601,6 +636,7 @@ def workflow_elastic_viscous_general(
         first = rows[0]
         entry = {
             "int_idx": first.int_idx,
+            "pass_index": first.pass_index,
             "pass_name": first.pass_name,
             "int_params": dict(first.int_params or {}),
             "n_conditions": first.n_conditions,
@@ -610,12 +646,16 @@ def workflow_elastic_viscous_general(
             "loss": first.loss,
             "final_loss": first.loss,
             "param_keys": list(first.param_keys or []),
+            "initial_guess": {},
         }
         for r in rows:
             entry[f"{r.param}_true"] = r.true
             entry[f"{r.param}_inferred"] = r.inferred
             entry[f"{r.param}_sigma"] = r.sigma
             entry[f"{r.param}_rel_error"] = r.rel_error
+            entry[f"{r.param}_initial_guess"] = r.initial_guess
+            if r.initial_guess is not None:
+                entry["initial_guess"][r.param] = r.initial_guess
         # Per-pass optimizer/Hessian data (shared across the pass's param rows)
         entry["trajectory"] = first.trajectory
         entry["optimizer_result"] = first.optimizer_result

@@ -45,7 +45,7 @@ def load_entry(entry: str):
     return obj
 
 
-def _accepts_progress(fn) -> bool:
+def _accepts_keyword(fn, name: str) -> bool:
     try:
         signature = inspect.signature(fn)
     except (TypeError, ValueError):
@@ -53,9 +53,17 @@ def _accepts_progress(fn) -> bool:
     for param in signature.parameters.values():
         if param.kind == inspect.Parameter.VAR_KEYWORD:
             return True
-        if param.name == "progress":
+        if param.name == name:
             return True
     return False
+
+
+def _accepts_progress(fn) -> bool:
+    return _accepts_keyword(fn, "progress")
+
+
+def _accepts_live(fn) -> bool:
+    return _accepts_keyword(fn, "live")
 
 
 def main_for_entry(entry: str) -> int:
@@ -76,13 +84,22 @@ def main_for_entry(entry: str) -> int:
         real_stdout.write("__RESULT__" + encoded + "\n")
         real_stdout.flush()
 
+    def _emit_live(obj) -> None:
+        encoded = base64.b64encode(
+            pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+        ).decode("ascii")
+        real_stdout.write("__LIVE__" + encoded + "\n")
+        real_stdout.flush()
+
     try:
         payload = json.loads(sys.stdin.read())
         fn = load_entry(entry)
+        kwargs = {}
         if _accepts_progress(fn):
-            result = fn(payload, progress=_emit_progress)
-        else:
-            result = fn(payload)
+            kwargs["progress"] = _emit_progress
+        if _accepts_live(fn):
+            kwargs["live"] = _emit_live
+        result = fn(payload, **kwargs)
         _emit_result(result)
         return 0
     except Exception:

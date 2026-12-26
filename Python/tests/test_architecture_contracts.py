@@ -242,3 +242,12 @@ def test_model_api_qt_free_contract_helpers():
     frame = TraceFrame(index=1, time=0.5, data={"v": 2.5})
     assert frame.channel("v") == 2.5
     assert frame.channel("missing", 7) == 7
+
+
+def test_remote_worker_forwards_live_keyword_to_inference_backend():
+    from gui_common.remote_worker import _accepts_live, _accepts_progress
+    from model_plugins.filament.backend import run_forward, run_inference
+
+    assert _accepts_live(run_inference)
+    assert _accepts_progress(run_inference)
+    assert not _accepts_live(run_forward)

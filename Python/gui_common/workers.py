@@ -3,6 +3,7 @@
 Remote helpers write newline-delimited frames to stdout:
 
 * ``__PROGRESS__<text>`` — human-readable progress line
+* ``__LIVE__<base64-pickle>`` — structured live-update object
 * ``__RESULT__<base64-pickle>`` — final Python object
 * any other non-empty line is treated as progress text
 
@@ -28,6 +29,7 @@ class FramedSubprocessController(QObject):
     failed = Signal(int, str)
     cancelled = Signal(int)
     progress = Signal(str)
+    live = Signal(object)
 
     def __init__(self, remote_script=None, parent=None, *,
                  backend_entry: str | None = None):
@@ -167,6 +169,16 @@ class FramedSubprocessController(QObject):
             text = line[len("__PROGRESS__"):].rstrip()
             if text:
                 self.progress.emit(text)
+            return
+        if line.startswith("__LIVE__"):
+            encoded = line[len("__LIVE__"):].strip()
+            if not encoded:
+                return
+            try:
+                payload = pickle.loads(base64.b64decode(encoded))
+            except Exception:
+                return
+            self.live.emit(payload)
             return
         if line.strip():
             # Stray stdout from libraries/helpers — surface it as progress.

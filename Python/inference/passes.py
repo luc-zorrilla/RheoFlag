@@ -37,12 +37,19 @@ class PassSpec:
             ``w0 == 0`` trace). ``None`` means use all data.
         fixed_params: Dict of ``{param_name: value}`` for parameters fixed in this
             pass (e.g. ``tau_b=0, tau_s=0`` in an elastic pass).
+        initial_guess: Optional per-pass starting values. Missing parameters
+            fall back to the run-wide ``initial_guess`` (and then adapter
+            defaults).
+        pass_index: Optional 1-based pass number; ``run_passes`` always stamps
+            the configured pass order onto each result.
     """
 
     name: str
     params: List[str]
     data_filter: Any = None
     fixed_params: Dict[str, Any] = field(default_factory=dict)
+    initial_guess: Dict[str, float] = field(default_factory=dict)
+    pass_index: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -62,19 +69,27 @@ def elastic_viscous_passes(elastic_params: List[str], viscous_params: List[str])
             params=list(elastic_params),
             data_filter="w0_min",
             fixed_params={p: 0.0 for p in viscous_params},
+            pass_index=1,
         ),
         PassSpec(
             name="Viscous",
             params=list(viscous_params),
             data_filter="w0_gt_0",
             fixed_params={},
+            pass_index=2,
         ),
     ]
 
 
 def single_pass(all_params: List[str]) -> List[PassSpec]:
     """Single pass over all parameters using all data."""
-    return [PassSpec(name="Single", params=list(all_params), data_filter=None, fixed_params={})]
+    return [PassSpec(
+        name="Single",
+        params=list(all_params),
+        data_filter=None,
+        fixed_params={},
+        pass_index=1,
+    )]
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +139,7 @@ def run_passes(
     pass_specs: List[PassSpec],
     initial_guess: Dict[str, float],
     ground_truth_int_params: Dict[str, Any],
+    live_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> List[InferenceResult]:
     """Run a list of passes sequentially and return one :class:`InferenceResult` per
     pass.
@@ -139,13 +155,15 @@ def run_passes(
         initial_guess: Starting values for all parameters to be inferred across
             passes. Only keys matching a pass's ``params`` are used for that pass.
         ground_truth_int_params: Full ground-truth internal-parameter dict.
+        live_callback: Optional callback receiving structured live updates
+            (pass start and optimizer evaluations) for GUI progress plots.
 
     Returns:
         List of :class:`InferenceResult`, one per pass.
     """
     results: List[InferenceResult] = []
 
-    for spec in pass_specs:
+    for configured_index, spec in enumerate(pass_specs, start=1):
         # A pass with nothing to infer (e.g. an elastic pass when only viscous
         # params are being inferred) is a no-op; skip it.
         if not spec.params:
@@ -163,11 +181,35 @@ def run_passes(
         ext_list = [e.ext_params for e in pass_entries]
         sim_list = [e.sim_params for e in pass_entries]
 
-        # Only infer this pass's params; use fixed values for the rest
-        pass_initial = {
-            k: v for k, v in initial_guess.items() if k in spec.params
-        }
+        # Only infer this pass's params; use fixed values for the rest.
+        # Per-pass overrides take precedence over the run-wide initial guess.
         pass_keys = list(spec.params)
+        pass_initial = {
+            k: initial_guess[k] for k in pass_keys if k in initial_guess
+        }
+        for key, value in (spec.initial_guess or {}).items():
+            if key in spec.params:
+                pass_initial[str(key)] = float(value)
+        pass_initial = {
+            k: float(pass_initial[k]) for k in pass_keys if k in pass_initial
+        }
+
+        pass_index = (
+            int(spec.pass_index)
+            if getattr(spec, "pass_index", 0) else configured_index
+        )
+        if live_callback is not None:
+            try:
+                live_callback({
+                    "type": "pass_start",
+                    "pass_index": pass_index,
+                    "pass_name": spec.name,
+                    "param_keys": list(pass_keys),
+                    "initial_guess": dict(pass_initial),
+                    "n_conditions": len(pass_entries),
+                })
+            except Exception:
+                pass
 
         # Temporarily configure the engine for this pass's data
         engine.ground_truths = gt_list
@@ -179,16 +221,29 @@ def run_passes(
         gt_for_pass = dict(ground_truth_int_params)
         gt_for_pass.update(spec.fixed_params)
 
+        pass_live_callback = None
+        if live_callback is not None:
+            def pass_live_callback(event, *, _spec=spec, _index=pass_index,
+                                   _keys=list(pass_keys)):
+                payload = dict(event or {})
+                payload.setdefault("pass_index", _index)
+                payload.setdefault("pass_name", _spec.name)
+                payload.setdefault("param_keys", list(_keys))
+                live_callback(payload)
+
         result = engine.run(
             initial_guess=pass_initial,
             ground_truth_int_params=gt_for_pass,
             param_keys_to_infer=pass_keys,
+            live_callback=pass_live_callback,
         )
         # Attach pass metadata so workflow callers can emit per-(int, pass)
         # result rows without having to re-match skipped passes. The ext/sim
         # lists are the pass-filtered subset actually used for joint inference.
         result.pass_name = spec.name
         result.pass_params = list(pass_keys)
+        result.pass_index = pass_index
+        result.initial_guess = dict(pass_initial)
         result.n_conditions = len(pass_entries)
         result.ext_params_list = [dict(e.ext_params) for e in pass_entries]
         result.sim_params_list = [dict(e.sim_params) for e in pass_entries]

@@ -509,3 +509,314 @@ def test_backend_and_remote_batch_filters_and_timeout_estimate():
         assert approx(one_to_one) == 2
         assert approx(cross) == 4
         assert approx(legacy_rows) == 2
+
+
+def test_backend_and_remote_build_passes_preserve_guesses_and_indices():
+    from inference.inverse_gui import remote_inference
+    from model_plugins.filament import backend
+
+    raw = [
+        {
+            "name": "Elastic",
+            "params": ["Sp4"],
+            "data_filter": "w0_min",
+            "fixed_params": {"tau_b": 0.0},
+            "initial_guess": {"Sp4": 0.25},
+        },
+        {
+            "name": "Viscous",
+            "params": ["tau_b"],
+            "data_filter": "w0_gt_0",
+        },
+    ]
+    for build in (backend._build_passes, remote_inference._build_passes):
+        assert build(None) is None
+        passes = build(raw)
+        assert [p.name for p in passes] == ["Elastic", "Viscous"]
+        assert [p.pass_index for p in passes] == [1, 2]
+        assert passes[0].initial_guess == {"Sp4": 0.25}
+        assert passes[1].initial_guess == {}
+        assert passes[0].fixed_params == {"tau_b": 0.0}
+        assert passes[0].data_filter == "w0_min"
+        assert passes[1].params == ["tau_b"]
+
+        for bad in (
+            [],
+            "not-a-list",
+            [{"name": "Empty", "params": []}],
+            [{"name": "P", "params": ["x"], "initial_guess": []}],
+            [{"name": "P", "params": ["x"], "initial_guess": {"x": "no"}}],
+            [{"name": "P", "params": ["x"], "fixed_params": {"y": "no"}}],
+        ):
+            with pytest.raises(ValueError):
+                build(bad)
+
+
+def test_infer_grid_per_pass_initial_guesses_metadata_and_live_events():
+    dataset = _toy_dataset()
+    live_events = []
+    table = infer_grid(
+        dataset,
+        pass_specs=[
+            PassSpec(
+                "All", ["int_params"], data_filter="all",
+                initial_guess={"int_params": 9.0}, pass_index=3,
+            ),
+            PassSpec(
+                "Elastic", ["int_params"], data_filter="w0_min",
+                pass_index=5,
+            ),
+        ],
+        engine_kwargs={
+            "optimizer": minimize,
+            "compute_hessian": False,
+        },
+        initial_guess={"int_params": 5.0},
+        model_adapter=_ToyInferAdapter(),
+        live_callback=live_events.append,
+    )
+    by_pass = {row.pass_name: row for row in table.rows}
+    assert set(by_pass) == {"All", "Elastic"}
+    # Per-pass initial guess overrides the run-wide guess; missing pass guess
+    # falls back to the run-wide guess.
+    assert by_pass["All"].initial_guess == pytest.approx(9.0)
+    assert by_pass["All"].pass_index == 3
+    assert by_pass["Elastic"].initial_guess == pytest.approx(5.0)
+    assert by_pass["Elastic"].pass_index == 5
+
+    starts = [e for e in live_events if e["type"] == "pass_start"]
+    assert starts == [
+        {
+            "type": "pass_start",
+            "int_idx": 0,
+            "pass_index": 3,
+            "pass_name": "All",
+            "param_keys": ["int_params"],
+            "initial_guess": {"int_params": 9.0},
+            "n_conditions": 2,
+        },
+        {
+            "type": "pass_start",
+            "int_idx": 0,
+            "pass_index": 5,
+            "pass_name": "Elastic",
+            "param_keys": ["int_params"],
+            "initial_guess": {"int_params": 5.0},
+            "n_conditions": 1,
+        },
+    ]
+    evaluations = [e for e in live_events if e["type"] == "evaluation"]
+    assert evaluations
+    assert {e["pass_index"] for e in evaluations} == {3, 5}
+    for event in evaluations:
+        assert event["int_idx"] == 0
+        assert event["pass_name"] in {"All", "Elastic"}
+        assert event["param_keys"] == ["int_params"]
+        assert len(event["x"]) == 1
+        assert np.isfinite(event["loss"])
+        assert event["step"] >= 1
+    for pass_index in (3, 5):
+        steps = [
+            e["step"] for e in evaluations
+            if e["pass_index"] == pass_index
+        ]
+        assert steps[0] == 1
+        assert steps == sorted(steps)
+
+    # Missing run-wide initial guesses fall back to adapter defaults.
+    class _PartialGuessAdapter(_ToyInferAdapter):
+        def default_initial_guess(self, param_keys):
+            return {"int_params": 7.0}
+
+    fallback = infer_grid(
+        dataset,
+        pass_specs=[PassSpec("All", ["int_params"], data_filter="all")],
+        engine_kwargs={
+            "optimizer": minimize,
+            "compute_hessian": False,
+        },
+        initial_guess={},
+        model_adapter=_PartialGuessAdapter(),
+    )
+    assert fallback.rows[0].initial_guess == pytest.approx(7.0)
+    assert fallback.rows[0].pass_index == 1
+
+
+def test_backend_run_inference_forwards_live_and_throttles_evaluations():
+    from unittest.mock import patch
+
+    from model_plugins.filament import backend
+
+    live_events = []
+    progress_lines = []
+    captured = {}
+
+    def fake_workflow(**kwargs):
+        captured.update(kwargs)
+        callback = kwargs["live_callback"]
+        callback({
+            "type": "pass_start",
+            "pass_index": 1,
+            "pass_name": "Elastic",
+            "param_keys": ["Sp4"],
+            "initial_guess": {"Sp4": 0.25},
+            "n_conditions": 1,
+        })
+        callback({
+            "type": "evaluation",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.1],
+            "loss": 4.0,
+            "step": 1,
+        })
+        callback({
+            "type": "evaluation",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.2],
+            "loss": 3.0,
+            "step": 2,
+        })
+        callback({
+            "type": "evaluation",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.3],
+            "loss": 2.0,
+            "step": 3,
+        })
+        return {
+            "results_summary": [{"pass_index": 1, "Sp4_true": 1.0}],
+            "int_param_ranges": {"Sp4": [1.0]},
+            "ext_param_ranges": {"A": [1e-3]},
+            "n_conditions": 1,
+            "passed": 1,
+            "failed": 0,
+        }
+
+    config = {
+        "passes": [{
+            "name": "Elastic",
+            "params": ["Sp4"],
+            "data_filter": "all",
+            "fixed_params": {},
+            "initial_guess": {"Sp4": 0.25},
+        }],
+        "int_param_ranges": {"Sp4": [1.0]},
+        "ext_batch_mode": "rows",
+        "ext_param_rows": [{"A": 1e-3, "w0": 0.0, "psi": 1.5}],
+        "sim_batch_mode": "product",
+        "sim_param_ranges": {
+            "T_min": [0.0],
+            "T_max": [10.0],
+            "N_T": [5],
+            "T_sim_max": [20.0],
+        },
+        "combine_mode": "one_to_one",
+        "optimizer": "basinhopping_optimizer",
+        "t_sim_max": 1.0,
+    }
+    with (
+        patch(
+            "model_plugins.filament.backend."
+            "workflow_elastic_viscous_general",
+            side_effect=fake_workflow,
+        ),
+        patch(
+            "model_plugins.filament.backend.time.monotonic",
+            side_effect=[10.0, 10.01, 10.06],
+        ) as monotonic,
+    ):
+        result = backend.run_inference(
+            config,
+            progress=progress_lines.append,
+            live=live_events.append,
+        )
+
+    assert monotonic.call_count == 3
+    assert captured["passes"][0].initial_guess == {"Sp4": 0.25}
+    assert captured["passes"][0].pass_index == 1
+    assert callable(captured["live_callback"])
+    # pass_start is immediate; evaluation #2 inside the 0.05s window is dropped.
+    assert [e["type"] for e in live_events] == [
+        "pass_start", "evaluation", "evaluation",
+    ]
+    assert live_events[0]["initial_guess"] == {"Sp4": 0.25}
+    assert [e["step"] for e in live_events[1:]] == [1, 3]
+    assert progress_lines[0] == "Starting inference request..."
+    assert progress_lines[-1] == (
+        "Inference finished: passed 1, failed 0."
+    )
+    assert result["results_summary"] == [
+        {"pass_index": 1, "Sp4_true": 1.0}
+    ]
+    assert result["int_param_ranges"] == {"Sp4": [1.0]}
+    assert result["ext_param_ranges"] == {"A": [1e-3]}
+    assert result["n_conditions"] == 1
+    assert result["passed"] == 1
+    assert result["failed"] == 0
+    assert result["inference_mode"] == "single_inference"
+
+
+def test_workflow_summary_records_pass_metadata_and_initial_guesses():
+    from inference.workflow import workflow_elastic_viscous_general
+
+    class _ToyCombinedAdapter(_ToyInferAdapter, _ToySimAdapter):
+        pass
+
+    live = []
+    out = workflow_elastic_viscous_general(
+        model_adapter=_ToyCombinedAdapter(),
+        int_param_ranges={"int_params": [2.0]},
+        ext_param_rows=[
+            {"value": 1.0, "w0": 0.0},
+            {"value": 2.0, "w0": 1.0},
+        ],
+        sim_param_rows=[
+            {"T_min": 0.0, "T_max": 10.0, "N_T": 5, "T_sim_max": 20.0},
+            {"T_min": 1.0, "T_max": 11.0, "N_T": 7, "T_sim_max": 30.0},
+        ],
+        ext_batch_mode="rows",
+        sim_batch_mode="rows",
+        combine_mode="one_to_one",
+        passes=[
+            PassSpec(
+                "First", ["int_params"], data_filter="all",
+                initial_guess={"int_params": 4.0}, pass_index=2,
+            ),
+            PassSpec(
+                "Second", ["int_params"], data_filter="w0_min",
+                pass_index=7,
+            ),
+        ],
+        optimizer=minimize,
+        compute_hessian=False,
+        initial_guess={"int_params": 5.0},
+        live_callback=live.append,
+    )
+    summary = out["results_summary"]
+    assert [entry["pass_index"] for entry in summary] == [2, 7]
+    assert [entry["pass_name"] for entry in summary] == [
+        "First", "Second"
+    ]
+    assert [entry["initial_guess"] for entry in summary] == [
+        {"int_params": 4.0}, {"int_params": 5.0}
+    ]
+    for entry in summary:
+        assert entry["int_params_initial_guess"] == (
+            entry["initial_guess"]["int_params"]
+        )
+        for suffix in ("_true", "_inferred", "_rel_error", "_sigma"):
+            assert f"int_params{suffix}" in entry
+        assert isinstance(entry["converged"], bool)
+        assert entry["converged"] is True
+    assert [entry["n_conditions"] for entry in summary] == [2, 1]
+
+    starts = [e for e in live if e["type"] == "pass_start"]
+    assert [(e["int_idx"], e["pass_index"]) for e in starts] == [
+        (0, 2), (0, 7)
+    ]
+    assert [e["initial_guess"] for e in starts] == [
+        {"int_params": 4.0}, {"int_params": 5.0}
+    ]

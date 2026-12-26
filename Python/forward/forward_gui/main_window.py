@@ -68,7 +68,6 @@ from .simulator import MAX_SIMULATION_SAMPLES
 from .trace_io import load_trace, save_trace
 from .theme import (
     AXIS_COLOR,
-    BLUE,
     BORDER,
     DARK_QSS,
     DISABLED,
@@ -90,6 +89,7 @@ from gui_common.plot_settings import (
     fallback_plot_range,
     make_plot_settings_button,
     padded_range as shared_padded_range,
+    prune_all_nan_scatters,
     series_bounds as shared_series_bounds,
     to_plot_range,
     visible_range,
@@ -475,11 +475,11 @@ class MainWindow(QMainWindow):
 
         # Secondary-plot items (used by Filament Tip and Spatial Fourier).
         self.tip_x_curve = self.ax_secondary.plot(
-            pen=pg.mkPen(BLUE, width=3),
+            pen=pg.mkPen(PURPLE, width=3),
             symbol="o",
             symbolSize=4,
-            symbolBrush=BLUE,
-            symbolPen=BLUE,
+            symbolBrush=PURPLE,
+            symbolPen=PURPLE,
         )
         self.tip_y_curve = self.ax_secondary.plot(
             pen=pg.mkPen(ORANGE, width=3),
@@ -906,11 +906,42 @@ class MainWindow(QMainWindow):
             y_arr = y_arr[indices]
         return x_arr, y_arr
 
+    @staticmethod
+    def _clear_curve(curve):
+        """Clear a PlotDataItem and any stale scatter data it kept hidden."""
+        try:
+            curve.setData([], [])
+        except Exception:
+            pass
+        scatter = getattr(curve, "scatter", None)
+        if scatter is not None:
+            try:
+                scatter.setData([], [])
+            except Exception:
+                pass
+
     def _set_curve_data(self, curve, x, y, *, color=None, symbol=None,
                         symbol_size: int = 4):
         x_arr, y_arr = self._downsample_xy(x, y)
+        # PlotDataItem maps values to log10 internally; zeros and negative
+        # values become NaN.  Drop them here so scatter items never receive
+        # an all-NaN dataset (which makes PyQtGraph warn in dataBounds) and
+        # so the displayed points match the log-aware autozoom bounds.
+        try:
+            log_mode = curve.opts.get("logMode", [False, False])
+            x_log, y_log = bool(log_mode[0]), bool(log_mode[1])
+        except Exception:
+            x_log = y_log = False
+        if x_log or y_log:
+            mask = np.ones(x_arr.shape, dtype=bool)
+            if x_log:
+                mask &= x_arr > 0.0
+            if y_log:
+                mask &= y_arr > 0.0
+            x_arr = x_arr[mask]
+            y_arr = y_arr[mask]
         if x_arr.size == 0:
-            curve.setData([], [])
+            self._clear_curve(curve)
             return
         kwargs = {"connect": "finite", "symbol": symbol}
         if symbol is not None:
@@ -1052,13 +1083,39 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _sync_geometry_aspect(self, key: str, state):
+        """Keep geometric aspect locking active only on linear shape views."""
+        target = self.plot_settings.target(key)
+        if target is None:
+            return
+        mode, role = self._split_target_key(key)
+        try:
+            if role != "main":
+                target.plot.setAspectLocked(False)
+                return
+            geometry = mode in ("Full filament", "Filament Tip", "PCA")
+            lock = bool(geometry) and not state.x_log and not state.y_log
+            target.plot.setAspectLocked(lock, ratio=1)
+        except Exception:
+            pass
+
+    def _refresh_log_sensitive_curves(self):
+        """Re-apply current data after log axes drop/restore invalid points."""
+        if self.trace is None:
+            return
+        self._refresh_tip_curves()
+        self._render()
+
     def _apply_forward_plot_settings(
         self, key, old_state, new_state, changed_fields, reason
     ):
         target = self.plot_settings.target(key)
         if target is None:
             return
+        self._sync_geometry_aspect(key, new_state)
         if reason == "prepare":
+            # Tip-coordinate curves are not re-rendered by _render().
+            self._refresh_tip_curves()
             if new_state.customized:
                 self._restore_forward_ranges(target.plot, new_state)
             return
@@ -1067,6 +1124,8 @@ class MainWindow(QMainWindow):
             return
         if reason == "reset":
             self._fit_plot_target(key, new_state)
+            if old_state.x_log != new_state.x_log or old_state.y_log != new_state.y_log:
+                self._refresh_log_sensitive_curves()
             return
         x_fields = {"x_log", "x_auto", "x_min", "x_max", "y_log"}
         y_fields = {"y_log", "y_auto", "y_min", "y_max", "x_log"}
@@ -1080,6 +1139,8 @@ class MainWindow(QMainWindow):
         self._fit_plot_target(
             key, new_state, update_x=True, update_y=True
         )
+        if old_state.x_log != new_state.x_log or old_state.y_log != new_state.y_log:
+            self._refresh_log_sensitive_curves()
 
     def _on_plot_settings_changed(
         self, key, old_state, new_state, changed_fields
@@ -1746,13 +1807,13 @@ class MainWindow(QMainWindow):
 
     def _refresh_tip_curves(self):
         if self.trace is None or self.tip is None:
-            self.tip_x_curve.setData([], [])
-            self.tip_y_curve.setData([], [])
+            self._clear_curve(self.tip_x_curve)
+            self._clear_curve(self.tip_y_curve)
             return
         symbol = None if self._trace_dense else "o"
         self._set_curve_data(
             self.tip_x_curve, self.trace.time, self.tip["tip_xy"][:, 0],
-            color=BLUE, symbol=symbol, symbol_size=4,
+            color=PURPLE, symbol=symbol, symbol_size=4,
         )
         self._set_curve_data(
             self.tip_y_curve, self.trace.time, self.tip["tip_xy"][:, 1],
@@ -2529,9 +2590,15 @@ class MainWindow(QMainWindow):
         mode, role = self._split_target_key(key)
         plot = target.plot
         vb = plot.vb
+        self._sync_geometry_aspect(key, state)
+        # Equal-aspect expansion is only meaningful in linear data units.
+        # Log axes use different coordinate scales, so enforcing pixel
+        # aspect there would stretch one axis over many decades.
         geometry = (
             role == "main"
             and mode in ("Full filament", "Filament Tip", "PCA")
+            and not state.x_log
+            and not state.y_log
         )
         fixed_y = None
         if (
@@ -2647,30 +2714,40 @@ class MainWindow(QMainWindow):
             )
         except Exception:
             return False
+        # View-range changes make PlotDataItems re-map their data; under log
+        # mode non-positive values can briefly become an all-NaN scatter
+        # dataset before the curves are refreshed below.
+        prune_all_nan_scatters(plot)
 
         # Remember the actually visible data-unit ranges (after any equal-
-        # aspect expansion) for view switching and pan/zoom persistence.
-        try:
-            actual_xr, actual_yr = visible_range(plot, state)
-            if all(math.isfinite(v) for v in (*actual_xr, *actual_yr)):
-                state.saved_x_range = (
-                    float(actual_xr[0]), float(actual_xr[1])
-                )
-                state.saved_y_range = (
-                    float(actual_yr[0]), float(actual_yr[1])
-                )
-        except Exception:
+        # aspect expansion) only for customised views.  Automatic/reset fits
+        # must not masquerade as saved custom ranges (for example when a
+        # resize or A-button refit immediately follows the click).
+        if state.customized:
             try:
-                state.saved_x_range = (
-                    (10.0 ** xr[0], 10.0 ** xr[1])
-                    if state.x_log else (float(xr[0]), float(xr[1]))
-                )
-                state.saved_y_range = (
-                    (10.0 ** yr[0], 10.0 ** yr[1])
-                    if state.y_log else (float(yr[0]), float(yr[1]))
-                )
+                actual_xr, actual_yr = visible_range(plot, state)
+                if all(math.isfinite(v) for v in (*actual_xr, *actual_yr)):
+                    state.saved_x_range = (
+                        float(actual_xr[0]), float(actual_xr[1])
+                    )
+                    state.saved_y_range = (
+                        float(actual_yr[0]), float(actual_yr[1])
+                    )
             except Exception:
-                pass
+                try:
+                    state.saved_x_range = (
+                        (10.0 ** xr[0], 10.0 ** xr[1])
+                        if state.x_log else (float(xr[0]), float(xr[1]))
+                    )
+                    state.saved_y_range = (
+                        (10.0 ** yr[0], 10.0 ** yr[1])
+                        if state.y_log else (float(yr[0]), float(yr[1]))
+                    )
+                except Exception:
+                    pass
+        else:
+            state.saved_x_range = None
+            state.saved_y_range = None
         return True
 
     def _fit_bounds_to_viewbox(
@@ -2891,7 +2968,7 @@ class MainWindow(QMainWindow):
                     nodes = pca_mode_shape(self.pca, frame, mode_number)
                     self._set_curve_data(
                         self.filament_curve, nodes[:, 0], nodes[:, 1],
-                        color=PURPLE, symbol="o", symbol_size=6,
+                        color=ORANGE, symbol="o", symbol_size=6,
                     )
                     self.tip_marker.setData(
                         [nodes[-1, 0]], [nodes[-1, 1]]

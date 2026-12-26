@@ -216,6 +216,39 @@ def fallback_plot_range():
     return FALLBACK_RANGE
 
 
+def prune_all_nan_scatters(plot: pg.PlotItem):
+    """Clear scatter datasets that became entirely invalid after log mapping.
+
+    ``PlotDataItem`` stores log-mapped coordinates in its child scatter item.
+    If every point has a NaN coordinate on an axis, PyQtGraph's
+    ``ScatterPlotItem.dataBounds`` emits ``RuntimeWarning: All-NaN slice``
+    during painting.  Empty scatter data is valid and warning-free.
+    """
+    try:
+        items = plot.listDataItems()
+    except Exception:
+        return
+    for item in items:
+        scatter = getattr(item, "scatter", None)
+        data = getattr(scatter, "data", None)
+        if scatter is None or data is None:
+            continue
+        try:
+            # ScatterPlotItem stores a structured array, while some code
+            # paths provide a plain mapping with ``x``/``y`` keys.
+            xs = np.asarray(data["x"], dtype=float).ravel()
+            ys = np.asarray(data["y"], dtype=float).ravel()
+        except Exception:
+            continue
+        if xs.size == 0 or ys.size == 0:
+            continue
+        if not (np.isfinite(xs).any() and np.isfinite(ys).any()):
+            try:
+                scatter.setData([], [])
+            except Exception:
+                pass
+
+
 def full_fit_ranges(plot: pg.PlotItem, state: PlotSettingsState):
     """Return log-aware auto-fit ranges for all visible plot data."""
     bounds = data_bounds(
@@ -457,6 +490,7 @@ class PlotSettingsController(QObject):
                 target.plot.setLogMode(x=bool(new.x_log), y=bool(new.y_log))
             except Exception:
                 pass
+            prune_all_nan_scatters(target.plot)
         apply_axis_style(target.plot, new, self.axis_color)
 
     def _dispatch(self, key: str, old: PlotSettingsState,

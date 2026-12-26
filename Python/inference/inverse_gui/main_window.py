@@ -44,6 +44,7 @@ from gui_common.plot_settings import (
     PlotSettingsController,
     autofit_plot,
     make_plot_settings_button,
+    prune_all_nan_scatters,
 )
 from .workers import InferenceController
 
@@ -973,7 +974,7 @@ class MainWindow(QMainWindow):
                         ys.append(val if np.isfinite(val) else np.nan)
                     except (TypeError, ValueError):
                         ys.append(np.nan)
-                self.ax.plot(
+                curve = self.ax.plot(
                     xs,
                     np.asarray(ys, dtype=float),
                     pen=pg.mkPen(color, width=2),
@@ -983,6 +984,11 @@ class MainWindow(QMainWindow):
                     symbolPen=color,
                     name=pk,
                 )
+                # Log-mapped non-positive values become NaN; disable the
+                # view-range re-mapping pass so panning does not recreate an
+                # all-NaN scatter dataset after it has been pruned.
+                curve.setDynamicRangeLimit(None)
+            prune_all_nan_scatters(self.ax)
             ticks = [[
                 (i, f"({r.get('int_idx')}, {r.get('ext_idx')})")
                 for i, r in enumerate(rs)
@@ -1045,7 +1051,7 @@ class MainWindow(QMainWindow):
         condition = f"({r.get('int_idx')}, {r.get('ext_idx')})"
         if F is not None and F.size > 0:
             xs = np.arange(F.size, dtype=float)
-            self.traj_ax.plot(
+            curve = self.traj_ax.plot(
                 xs,
                 F,
                 pen=pg.mkPen(ORANGE, width=2.4),
@@ -1054,6 +1060,8 @@ class MainWindow(QMainWindow):
                 symbolBrush=ORANGE,
                 symbolPen=ORANGE,
             )
+            curve.setDynamicRangeLimit(None)
+            prune_all_nan_scatters(self.traj_ax)
             self.traj_ax.setLabel("bottom", "global step")
             self.traj_ax.setLabel("left", "loss")
             self.traj_ax.setTitle(f"Loss vs global step — condition {condition}")

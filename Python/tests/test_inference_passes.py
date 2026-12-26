@@ -1,11 +1,24 @@
 """Tests for the new inference pass / hessian features."""
 import numpy as np
-from scipy.optimize import Bounds, minimize
+import pytest
+from scipy.optimize import Bounds, OptimizeResult, minimize
 
 from models.core import SimpleModel
-from inference.engine import InferenceEngine
-from inference.passes import PassSpec, elastic_viscous_passes, single_pass
-from inference.optimizers import identity_optimizer, basinhopping_optimizer
+from inference.engine import InferenceEngine, InferenceResult
+from inference.passes import (
+    PassSpec,
+    elastic_viscous_passes,
+    run_passes,
+    single_pass,
+)
+from inference.optimizers import (
+    basinhopping_optimizer,
+    identity_optimizer,
+    lbfgsb_optimizer,
+    nelder_mead_optimizer,
+    powell_optimizer,
+    slsqp_optimizer,
+)
 
 
 def _mse(predicted, ground_truth):
@@ -89,6 +102,88 @@ def test_passspec_fixed_params():
     print("OK passspec_fixed_params")
 
 
+
+class _RecordingEngine:
+    """Minimal engine double that records each pass's fixed context."""
+
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.calls = []
+        self.ground_truths = []
+        self.ext_params_list = []
+        self.sim_params_list = []
+
+    def run(self, initial_guess, ground_truth_int_params,
+            param_keys_to_infer, live_callback=None):
+        call_index = len(self.calls)
+        self.calls.append({
+            "initial_guess": dict(initial_guess),
+            "ground_truth_int_params": dict(ground_truth_int_params),
+            "param_keys_to_infer": list(param_keys_to_infer),
+            "ground_truths": list(self.ground_truths),
+            "ext_params_list": list(self.ext_params_list),
+            "sim_params_list": list(self.sim_params_list),
+        })
+        return InferenceResult(
+            params=dict(self.outputs[call_index]),
+            loss=0.0,
+            converged=True,
+            message="",
+        )
+
+
+def test_run_passes_chains_inferred_params_as_fixed_context():
+    from types import SimpleNamespace
+
+    entries = [SimpleNamespace(
+        ground_truth=np.array([1.0]),
+        ext_params={"w0": 0.0},
+        sim_params={},
+    )]
+    engine = _RecordingEngine([
+        {"a": 2.0},
+        {"c": 3.0},
+        {"a": 4.0},
+    ])
+    specs = [
+        PassSpec(
+            name="Elastic",
+            params=["a"],
+            fixed_params={"b": 0.0},
+        ),
+        PassSpec(
+            name="Coupled",
+            params=["c"],
+            fixed_params={"a": 9.0},
+        ),
+        PassSpec(name="Followup", params=["a"]),
+    ]
+    results = run_passes(
+        engine,
+        entries,
+        specs,
+        initial_guess={"a": 1.0, "c": 2.0},
+        ground_truth_int_params={"a": 0.0, "b": 5.0, "c": 7.0},
+    )
+
+    assert [r.params for r in results] == [
+        {"a": 2.0}, {"c": 3.0}, {"a": 4.0},
+    ]
+    # Pass 1 sees its own fixed override.
+    assert engine.calls[0]["ground_truth_int_params"] == {
+        "a": 0.0, "b": 0.0, "c": 7.0,
+    }
+    # Pass 2 inherits pass 1's inferred a, keeps original b (pass-1 fixed
+    # value did not leak), and applies its own explicit fixed override for a.
+    assert engine.calls[1]["ground_truth_int_params"] == {
+        "a": 9.0, "b": 5.0, "c": 7.0,
+    }
+    # Pass 3 sees pass 2's inferred c and pass 1's inferred a again; pass 2's
+    # explicit fixed a override stayed local to pass 2.
+    assert engine.calls[2]["ground_truth_int_params"] == {
+        "a": 2.0, "b": 5.0, "c": 3.0,
+    }
+
 def test_trajectory_basinhopping():
     gt = np.array([15.0])
     engine = InferenceEngine(
@@ -115,10 +210,191 @@ def test_trajectory_basinhopping():
     print("OK trajectory_basinhopping")
 
 
+def _plain_trajectory(value):
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, dict):
+        return {k: _plain_trajectory(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_trajectory(v) for v in value]
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+@pytest.mark.parametrize(
+    "optimizer",
+    [
+        lbfgsb_optimizer,
+        nelder_mead_optimizer,
+        powell_optimizer,
+        slsqp_optimizer,
+    ],
+)
+def test_local_optimizers_emit_cumulative_trajectory_matching_final(optimizer):
+    live = []
+    engine = InferenceEngine(
+        model_class=SimpleModel,
+        ground_truths=[np.array([15.0])],
+        loss_fn=_mse,
+        ext_params_list=[3],
+        sim_params_list=[None],
+        optimizer=optimizer,
+        optimizer_kwargs=None,
+        compute_hessian=False,
+    )
+    res = engine.run(
+        initial_guess={"int_params": 1.0},
+        ground_truth_int_params={"int_params": 15.0},
+        param_keys_to_infer=["int_params"],
+        live_callback=live.append,
+    )
+
+    assert res.converged
+    assert res.params["int_params"] == pytest.approx(5.0, abs=1e-3)
+    trajectory_events = [e for e in live if e["type"] == "trajectory"]
+    assert trajectory_events
+    assert all(e["param_keys"] == ["int_params"] for e in trajectory_events)
+    lengths = [
+        len(e["trajectory"]["X_local"]) for e in trajectory_events
+    ]
+    assert lengths == sorted(lengths)
+    assert res.trajectory is not None
+    assert res.trajectory["X_local"]
+    assert res.trajectory["F_local"]
+    assert len(res.trajectory["X_local"]) == lengths[-1]
+    # The final trajectory event is the authoritative engine result.
+    assert _plain_trajectory(
+        trajectory_events[-1]["trajectory"]
+    ) == _plain_trajectory(res.trajectory)
+
+
+def test_engine_fallback_trajectory_matches_live_evaluations():
+    live = []
+    engine = InferenceEngine(
+        model_class=SimpleModel,
+        ground_truths=[np.array([15.0])],
+        loss_fn=_mse,
+        ext_params_list=[3],
+        sim_params_list=[None],
+        optimizer=minimize,
+        optimizer_kwargs=None,
+        compute_hessian=False,
+    )
+    res = engine.run(
+        initial_guess={"int_params": 1.0},
+        ground_truth_int_params={"int_params": 15.0},
+        param_keys_to_infer=["int_params"],
+        live_callback=live.append,
+    )
+
+    assert res.converged
+    evaluations = [e for e in live if e["type"] == "evaluation"]
+    assert evaluations
+    # Plain scipy minimize does not accept trajectory_callback, so the final
+    # trajectory is built from the same evaluations streamed live.
+    assert res.trajectory == {
+        "X_global": [e["x"] for e in evaluations],
+        "F_global": [e["loss"] for e in evaluations],
+        "X_local": [],
+        "F_local": [],
+    }
+    trajectory_events = [e for e in live if e["type"] == "trajectory"]
+    assert len(trajectory_events) == 1
+    assert trajectory_events[0]["trajectory"] == res.trajectory
+
+
+def test_engine_does_not_inject_trajectory_callback_into_kwargs_only_optimizer():
+    received_kwargs = []
+
+    def kwargs_only_optimizer(objective, x0, **kwargs):
+        received_kwargs.append(dict(kwargs))
+        loss = objective(x0)
+        return OptimizeResult(
+            x=np.asarray(x0, dtype=float),
+            fun=float(loss),
+            success=True,
+            message="ok",
+            nit=1,
+        )
+
+    live = []
+    engine = InferenceEngine(
+        model_class=SimpleModel,
+        ground_truths=[np.array([15.0])],
+        loss_fn=_mse,
+        ext_params_list=[3],
+        sim_params_list=[None],
+        optimizer=kwargs_only_optimizer,
+        optimizer_kwargs=None,
+        compute_hessian=False,
+    )
+    res = engine.run(
+        initial_guess={"int_params": 1.0},
+        ground_truth_int_params={"int_params": 15.0},
+        param_keys_to_infer=["int_params"],
+        live_callback=live.append,
+    )
+
+    assert received_kwargs
+    assert "trajectory_callback" not in received_kwargs[0]
+    trajectory_events = [e for e in live if e["type"] == "trajectory"]
+    assert len(trajectory_events) == 1
+    assert trajectory_events[0]["trajectory"] == res.trajectory
+    assert res.trajectory["X_global"] == [[1.0]]
+
+
+def test_engine_ignores_empty_trajectory_snapshots():
+    def sparse_optimizer(
+        objective, x0, bounds=None, options=None, trajectory_callback=None
+    ):
+        loss = objective(x0)
+        if trajectory_callback is not None:
+            trajectory_callback({
+                "X_local": [],
+                "F_local": [],
+                "X_global": [],
+                "F_global": [],
+            })
+        return OptimizeResult(
+            x=np.asarray(x0, dtype=float),
+            fun=float(loss),
+            success=True,
+            message="ok",
+            nit=1,
+        )
+
+    live = []
+    engine = InferenceEngine(
+        model_class=SimpleModel,
+        ground_truths=[np.array([15.0])],
+        loss_fn=_mse,
+        ext_params_list=[3],
+        sim_params_list=[None],
+        optimizer=sparse_optimizer,
+        optimizer_kwargs=None,
+        compute_hessian=False,
+    )
+    res = engine.run(
+        initial_guess={"int_params": 1.0},
+        ground_truth_int_params={"int_params": 15.0},
+        param_keys_to_infer=["int_params"],
+        live_callback=live.append,
+    )
+
+    trajectory_events = [e for e in live if e["type"] == "trajectory"]
+    # The empty live snapshot is suppressed; only the fallback final trajectory
+    # event is forwarded.
+    assert len(trajectory_events) == 1
+    assert trajectory_events[0]["trajectory"] == res.trajectory
+    assert res.trajectory["X_global"] == [[1.0]]
+
+
 if __name__ == "__main__":
     test_single_pass_basic()
     test_compute_hessian_false()
     test_hessian_at()
     test_passspec_fixed_params()
+    test_run_passes_chains_inferred_params_as_fixed_context()
     test_trajectory_basinhopping()
     print("ALL INFERENCE PASS TESTS PASSED")

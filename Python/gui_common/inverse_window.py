@@ -2,7 +2,6 @@
 
 import json
 import math
-import pickle
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -65,43 +64,11 @@ _RUN_IDLE_STYLE = PRIMARY_ACTION_STYLE
 _RUN_BUSY_STYLE = STOP_ACTION_STYLE
 
 
-# ---------------------------------------------------------------------------
-# Ground-truth file parsing
-# ---------------------------------------------------------------------------
-def _parse_gt_file(path: str) -> dict:
-    """Parse a ground-truth file (.pkl / .npz / .json) into a dict of param values."""
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(f"File not found: {path}")
-    suffix = p.suffix.lower()
-    raw = None
-    if suffix == ".json":
-        with open(p) as f:
-            raw = json.load(f)
-    elif suffix == ".npz":
-        with np.load(p, allow_pickle=True) as data:
-            raw = {k: data[k] for k in data.files}
-    elif suffix == ".pkl":
-        with open(p, "rb") as f:
-            raw = pickle.load(f)
-    else:
-        raise ValueError(f"Unsupported ground-truth file type: {suffix}")
-
-    out = {}
-    if isinstance(raw, dict):
-        for k, v in raw.items():
-            arr = np.asarray(v).ravel()
-            if arr.size == 1:
-                out[k] = float(arr[0])
-            else:
-                out[k] = arr.tolist()
-    else:
-        raise ValueError("Ground-truth file must contain a dict of parameters.")
-    return out
-
-
 class InverseWindow(QMainWindow):
     """Reusable inverse-GUI shell for an :class:`InverseModelPlugin`."""
+
+    _PLOT_PARAM_KEY = "trajectory::parameters"
+    _PLOT_LOSS_KEY = "trajectory::loss"
 
     def __init__(self, plugin=None):
         super().__init__()
@@ -134,11 +101,11 @@ class InverseWindow(QMainWindow):
         self._active_result_index = -1
         self._render_legend = None
         self._active_plot_target = ""
-        self._param_views = {}
         self._param_order = []
-        self._param_plot_keys = {}
-        self._plot_tab_keys = []
         self._live_buffers = {}
+        self._plot_mode = "value"
+        self._live_mode = False
+        self._result_param_keys = []
 
         self.controller = BackendJobController(
             str(self.plugin.backend_entry), self
@@ -187,10 +154,10 @@ class InverseWindow(QMainWindow):
             self._pass_filter_options = [("all", "all data")]
 
         left = QWidget()
-        left.setMinimumWidth(360)
+        left.setMinimumWidth(340)
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(6, 6, 6, 6)
-        left_layout.setSpacing(6)
+        left_layout.setContentsMargins(4, 4, 4, 4)
+        left_layout.setSpacing(4)
 
         # ---------- Top Run / Stop action ----------
         self.run_button = QPushButton("Run inference")
@@ -209,28 +176,19 @@ class InverseWindow(QMainWindow):
         )
         self.left_content = QWidget()
         body = QVBoxLayout(self.left_content)
-        body.setContentsMargins(2, 2, 2, 2)
-        body.setSpacing(6)
+        body.setContentsMargins(1, 1, 1, 1)
+        body.setSpacing(4)
 
         # ---------- Ground truth ----------
         gt_box = QGroupBox("Ground truth")
         gt_layout = QVBoxLayout(gt_box)
-        gt_layout.setSpacing(6)
-        self.gt_mode_combo = QComboBox()
-        self.gt_mode_combo.addItems(
-            ["Synthetic (panel values)", "Load parameters file"]
-        )
-        self.gt_mode_combo.setToolTip(
-            "Synthetic uses the true-parameter panel below directly. "
-            "A parameter file populates that panel when parsed."
-        )
-        gt_layout.addWidget(_rich_label("**Ground-truth source:**", font_px=12))
-        gt_layout.addWidget(self.gt_mode_combo)
+        gt_layout.setContentsMargins(6, 4, 6, 4)
+        gt_layout.setSpacing(4)
 
         # Ground-truth batch presets (QToolButton + QMenu).
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
-        preset_row.addWidget(_rich_label("**Ground-truth preset:**", font_px=12))
+        preset_row.addWidget(_rich_label("**Ground-truth preset**", font_px=12))
         self.gt_preset_button = QToolButton()
         self.gt_preset_button.setText("Load preset")
         self.gt_preset_button.setMinimumHeight(26)
@@ -269,28 +227,8 @@ class InverseWindow(QMainWindow):
         preset_row.addWidget(self.gt_preset_button, 1)
         gt_layout.addLayout(preset_row)
 
-        # File controls are shown only when a parameters file is selected.
-        self.gt_file_row_widget = QWidget()
-        fr = QHBoxLayout(self.gt_file_row_widget)
-        fr.setContentsMargins(0, 0, 0, 0)
-        fr.setSpacing(4)
-        self.gt_file_edit = QLineEdit("")
-        self.gt_file_edit.setPlaceholderText(
-            "Path to .pkl, .npz or .json parameters"
-        )
-        self.gt_browse_btn = QPushButton("Browse...")
-        self.gt_parse_btn = QPushButton("Parse into panel")
-        self.gt_parse_btn.setEnabled(False)
-        self.gt_parse_btn.setToolTip(
-            "Read the parameter file and populate matching rows of the true panel"
-        )
-        fr.addWidget(self.gt_file_edit, 1)
-        fr.addWidget(self.gt_browse_btn)
-        fr.addWidget(self.gt_parse_btn)
-        gt_layout.addWidget(self.gt_file_row_widget)
-
         gt_layout.addWidget(_rich_label(
-            "**True parameters (synthetic ground truth):**", font_px=12
+            "**True Internal Parameters**", font_px=12
         ))
         factories_hook = getattr(self.plugin, "widget_factories", None)
         widget_factories = (
@@ -299,6 +237,7 @@ class InverseWindow(QMainWindow):
         self.true_panel = ParameterPanel(
             self.plugin.true_panel_schema,
             widget_factories=widget_factories,
+            compact=True,
         )
         configure_true_panel = getattr(
             self.plugin, "configure_true_panel", None
@@ -315,17 +254,13 @@ class InverseWindow(QMainWindow):
         )
         # No nested scroll area: the outer left scroll shows the full panel.
         gt_layout.addWidget(self.true_panel)
-
-        self.gt_hint = QLabel("")
-        self.gt_hint.setStyleSheet(f"color: {MUTED}; font-size: 10pt;")
-        self.gt_hint.setWordWrap(True)
-        gt_layout.addWidget(self.gt_hint)
         body.addWidget(gt_box, 0)
 
         # ---------- Experimental parameters ----------
         self.experimental_box = QGroupBox("Experimental Parameters")
         experimental_layout = QVBoxLayout(self.experimental_box)
-        experimental_layout.setSpacing(6)
+        experimental_layout.setContentsMargins(6, 4, 6, 4)
+        experimental_layout.setSpacing(4)
 
         # Batch external parameters
         self._ext_grid_specs = self._external_batch_specs()
@@ -345,10 +280,8 @@ class InverseWindow(QMainWindow):
         # External + simulation combination
         self.combine_box = QGroupBox("External-Simulation combination")
         combine_layout = QVBoxLayout(self.combine_box)
-        combine_layout.setSpacing(6)
-        combine_layout.addWidget(_rich_label(
-            "**Combination mode:**", font_px=12
-        ))
+        combine_layout.setContentsMargins(6, 4, 6, 4)
+        combine_layout.setSpacing(4)
         self.combine_toggle = SegmentedToggle(
             "Product",
             "1-to-1",
@@ -384,17 +317,18 @@ class InverseWindow(QMainWindow):
         # ---------- Inference parameters ----------
         self.inference_box = QGroupBox("Inference Parameters")
         inference_layout = QVBoxLayout(self.inference_box)
-        inference_layout.setSpacing(6)
+        inference_layout.setContentsMargins(3, 3, 3, 3)
+        inference_layout.setSpacing(4)
 
         # Passes
         self.pass_box = QGroupBox("Passes")
         pass_box = self.pass_box
         pass_layout = QVBoxLayout(pass_box)
-        pass_layout.setSpacing(6)
+        pass_layout.setContentsMargins(6, 4, 6, 4)
+        pass_layout.setSpacing(4)
 
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
-        preset_row.addWidget(_rich_label("**Load preset:**", font_px=12))
         self.pass_preset_combo = QComboBox()
         self.pass_preset_combo.setMinimumHeight(28)
         self.pass_preset_combo.addItem("Load preset...", None)
@@ -427,15 +361,26 @@ class InverseWindow(QMainWindow):
         self.pass_load_preset_combo = self.pass_preset_combo
         pass_layout.addLayout(preset_row)
 
-        self.passes_table = QTableWidget(0, 5)
-        self.passes_table.setHorizontalHeaderLabels([
-            "Pass name", "Params to infer", "Data subset",
-            "Initial guess", "Fixed params",
+        self.passes_table = QTableWidget(5, 0)
+        self.passes_table.setVerticalHeaderLabels([
+            "Name", "Infer", "Filter", "Guess", "Fixed",
         ])
+        self.passes_table.horizontalHeader().setVisible(False)
         self.passes_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self.passes_table.setMinimumHeight(170)
+        self.passes_table.verticalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Fixed
+        )
+        self.passes_table.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.passes_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectItems
+        )
+        self.passes_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
         pass_layout.addWidget(self.passes_table)
 
         mod_row = QHBoxLayout()
@@ -447,13 +392,26 @@ class InverseWindow(QMainWindow):
         mod_row.addWidget(self.btn_rem_pass)
         mod_row.addStretch(1)
         pass_layout.addLayout(mod_row)
+        self.pass_box.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self._fit_passes_table_height()
         inference_layout.addWidget(pass_box, 0)
 
         # Optimizer
         self.opt_box = QGroupBox("Optimizer")
         opt_box = self.opt_box
         opt_layout = QVBoxLayout(opt_box)
+        opt_layout.setContentsMargins(1, 2, 1, 2)
+        opt_layout.setSpacing(2)
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(4)
         self.opt_combo = QComboBox()
+        self.opt_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.opt_combo.setMinimumContentsLength(10)
+        self.opt_combo.setStyleSheet("font-size: 11px;")
         optimizer_hook = getattr(self.plugin, "optimizer_options", None)
         if callable(optimizer_hook):
             optimizer_options = [str(o) for o in optimizer_hook()]
@@ -473,11 +431,10 @@ class InverseWindow(QMainWindow):
             if self.opt_combo.findText(configured_optimizer) < 0:
                 self.opt_combo.addItem(configured_optimizer)
             self.opt_combo.setCurrentText(configured_optimizer)
-        opt_layout.addWidget(self.opt_combo)
+        self._fit_optimizer_combo()
 
-        self.compute_hess_cb = QCheckBox(
-            "Compute numerical Hessian (uncertainties)"
-        )
+        self.compute_hess_cb = QCheckBox("Compute final hessian")
+        self.compute_hess_cb.setStyleSheet("font-size: 11px;")
         self.compute_hess_cb.setChecked(
             bool(getattr(self.config, "compute_hessian", True))
         )
@@ -486,7 +443,10 @@ class InverseWindow(QMainWindow):
             "(quasi-Newton). When on, a numerical Hessian is computed at the "
             "final optimum."
         )
-        opt_layout.addWidget(self.compute_hess_cb)
+        opt_row.addWidget(self.opt_combo)
+        opt_row.addWidget(self.compute_hess_cb)
+        opt_row.addStretch(1)
+        opt_layout.addLayout(opt_row)
         inference_layout.addWidget(opt_box, 0)
 
         body.addWidget(self.inference_box, 0)
@@ -509,7 +469,7 @@ class InverseWindow(QMainWindow):
             button.setMinimumHeight(28)
             actions_row.addWidget(button, 1)
         self.reset_button.setToolTip(md_latex(
-            "Reset parameter values, ground-truth mode, initial condition, "
+            "Reset parameter values, initial condition, "
             "passes, batch settings and optimizer settings to model "
             "defaults. Current result plots are kept.",
             font_px=13,
@@ -535,12 +495,55 @@ class InverseWindow(QMainWindow):
         plot_container_layout.setContentsMargins(0, 0, 0, 0)
         plot_container_layout.setSpacing(4)
 
-        self.plot_tabs = QTabWidget()
-        plot_container_layout.addWidget(self.plot_tabs, 1)
+        plot_controls = QHBoxLayout()
+        plot_controls.setContentsMargins(0, 0, 0, 0)
+        plot_controls.setSpacing(6)
+        self.plot_mode_toggle = SegmentedToggle(
+            "Inferred value",
+            "Relative error",
+            left_value="value",
+            right_value="error",
+        )
+        self.plot_mode_toggle.set_left_tooltip(
+            "Show inferred parameter values along optimizer steps."
+        )
+        self.plot_mode_toggle.set_right_tooltip(
+            "Show stepwise relative error against the true values."
+        )
+        self.plot_mode_toggle.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        plot_controls.addWidget(self.plot_mode_toggle)
+        plot_controls.addStretch(1)
+        plot_container_layout.addLayout(plot_controls)
+
+        self.plot_widget = pg.GraphicsLayoutWidget()
+        self.plot_widget.setBackground(PLOT_BG)
+        self.value_plot = self.plot_widget.addPlot(row=0, col=0)
+        self.loss_plot = self.plot_widget.addPlot(row=1, col=0)
+        self.loss_plot.setXLink(self.value_plot)
+        for plot in (self.value_plot, self.loss_plot):
+            plot.setTitle("")
+        self.value_plot.getAxis("bottom").setStyle(showValues=False)
+        self.value_plot.setLabel("bottom", "")
+        self.loss_plot.setLabel("bottom", "optimizer step")
+        self.loss_plot.setLabel("left", "loss")
+        self._set_value_plot_label("value")
+        self.ax = self.value_plot
+        self.traj_ax = self.loss_plot
+        plot_container_layout.addWidget(self.plot_widget, 1)
+
+        self.shared_legend_label = QLabel("")
+        self.shared_legend_label.setTextFormat(Qt.TextFormat.RichText)
+        self.shared_legend_label.setWordWrap(True)
+        self.shared_legend_label.setStyleSheet(
+            f"color: {TEXT}; font-size: 10pt;"
+        )
+        plot_container_layout.addWidget(self.shared_legend_label)
 
         step_row = QHBoxLayout()
         step_row.setContentsMargins(0, 0, 0, 0)
-        step_row.addWidget(_rich_label("**Step:**", font_px=13))
+        step_row.addWidget(_rich_label("**Step**", font_px=13))
         self.step_slider = QSlider(Qt.Orientation.Horizontal)
         self.step_slider.setRange(0, 0)
         step_row.addWidget(self.step_slider, 1)
@@ -577,31 +580,35 @@ class InverseWindow(QMainWindow):
         self.right_splitter.setStretchFactor(1, 2)
         self.right_splitter.setSizes([540, 300])
         right_layout.addWidget(self.right_splitter, 1)
-        # Compatibility alias for code that previously reached the tab widget
-        # through ``window.tabs``; it now contains the parameter plot tabs.
-        self.tabs = self.plot_tabs
-
         self.plot_settings = PlotSettingsController(
             self,
             axis_color=AXIS_COLOR,
             dialog_title="Plot settings",
         )
-        self._result_plot_by_key = {}
-        self._result_view_keys = []
-        self._main_target_key = None
-        self._trajectory_target_key = None
-        self.ax = None
-        self.traj_ax = None
-        self._active_plot_target = ""
+        self._result_view_keys = [
+            self._PLOT_PARAM_KEY, self._PLOT_LOSS_KEY,
+        ]
+        self._main_target_key = self._PLOT_PARAM_KEY
+        self._trajectory_target_key = self._PLOT_LOSS_KEY
+        self._active_plot_target = self._PLOT_PARAM_KEY
         self.plot_settings_button = make_plot_settings_button(
-            self.plot_tabs, color=TEXT
+            plot_container, color=TEXT
         )
         self.plot_settings_button.clicked.connect(
             self._open_plot_settings
         )
-        self.plot_tabs.setCornerWidget(
-            self.plot_settings_button, Qt.Corner.TopRightCorner
-        )
+        plot_controls.addWidget(self.plot_settings_button)
+        for key, label, plot in (
+            (
+                self._PLOT_PARAM_KEY,
+                "Inferred parameters",
+                self.value_plot,
+            ),
+            (self._PLOT_LOSS_KEY, "Loss", self.loss_plot),
+        ):
+            self.plot_settings.register_target(key, label, plot)
+            self.plot_settings.prepare(key)
+            self._wire_auto_button(plot, key)
 
         right.setMinimumWidth(480)
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -610,7 +617,7 @@ class InverseWindow(QMainWindow):
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([460, 1040])
+        splitter.setSizes([428, 1072])
         self.setCentralWidget(splitter)
         self.setStatusBar(QStatusBar(self))
         self.status_label = QLabel()
@@ -619,9 +626,6 @@ class InverseWindow(QMainWindow):
 
     def _connect_controls(self):
         self.run_button.clicked.connect(self._on_run_clicked)
-        self.gt_browse_btn.clicked.connect(self._browse_gt)
-        self.gt_mode_combo.currentIndexChanged.connect(self._on_gt_mode_changed)
-        self.gt_parse_btn.clicked.connect(self._parse_gt)
         self.btn_add_pass.clicked.connect(self._add_pass_row)
         self.btn_rem_pass.clicked.connect(self._remove_pass_row)
         self.step_slider.valueChanged.connect(self._on_step_changed)
@@ -631,7 +635,6 @@ class InverseWindow(QMainWindow):
         self.reset_button.clicked.connect(self._reset_all)
         self.btn_save_preset.clicked.connect(self._save_preset)
         self.btn_load_preset.clicked.connect(self._load_preset)
-        self.gt_file_edit.textChanged.connect(self._on_gt_file_changed)
         self.true_panel.valueChanged.connect(self._on_panel_values_changed)
         if getattr(self, "pass_preset_combo", None) is not None:
             self.pass_preset_combo.currentIndexChanged.connect(
@@ -641,13 +644,7 @@ class InverseWindow(QMainWindow):
             self.combine_toggle.changed.connect(
                 self._on_combine_mode_changed
             )
-        self.plot_tabs.currentChanged.connect(self._on_tab_changed)
-
-    def _on_gt_file_changed(self, *_args):
-        is_file = self.gt_mode_combo.currentIndex() == 1
-        self.gt_parse_btn.setEnabled(
-            is_file and bool(self.gt_file_edit.text().strip())
-        )
+        self.plot_mode_toggle.changed.connect(self._on_plot_mode_changed)
 
     # ------------------------------------------------------- batch editors
     def _batch_specs_from_plugin(self, hook_name, group_name):
@@ -775,7 +772,6 @@ class InverseWindow(QMainWindow):
         box.setVisible(bool(specs))
         layout = QVBoxLayout(box)
         layout.setSpacing(6)
-        layout.addWidget(_rich_label("**Batch mode:**", font_px=12))
         toggle = SegmentedToggle(
             "Product",
             "Rows",
@@ -809,7 +805,7 @@ class InverseWindow(QMainWindow):
         product_layout.setContentsMargins(0, 0, 0, 0)
         product_layout.setSpacing(4)
         product_layout.addWidget(_rich_label(
-            "**Per-parameter value lists** (comma separated):",
+            "Parameter lists (comma-separated)",
             font_px=11,
         ))
         grid = QGridLayout()
@@ -848,7 +844,7 @@ class InverseWindow(QMainWindow):
         rows_layout.setContentsMargins(0, 0, 0, 0)
         rows_layout.setSpacing(4)
         rows_layout.addWidget(_rich_label(
-            "**Rows** (one full parameter condition per row):",
+            "Rows (one condition per row)",
             font_px=11,
         ))
         rows_table = QTableWidget(0, len(specs))
@@ -869,11 +865,11 @@ class InverseWindow(QMainWindow):
         rows_layout.addWidget(rows_table)
         row_buttons = QHBoxLayout()
         row_buttons.setSpacing(6)
-        add_btn = QPushButton("Add row")
-        remove_btn = QPushButton("Remove row")
+        add_btn = QPushButton("Add")
+        remove_btn = QPushButton("Remove")
         row_buttons.addWidget(add_btn)
-        row_buttons.addStretch(1)
         row_buttons.addWidget(remove_btn)
+        row_buttons.addStretch(1)
         rows_layout.addLayout(row_buttons)
         layout.addWidget(rows_widget)
 
@@ -1345,14 +1341,14 @@ class InverseWindow(QMainWindow):
                     )
                 else:
                     text = (
-                        f"**{n_ext} condition(s)** \u2014 {n_ext} external "
-                        f"paired 1-to-1 with {n_sim} simulation"
+                        f"**{n_ext} condition(s)** \u2014 "
+                        "1 external - 1 simulation"
                     )
             else:
                 count = n_ext * n_sim
                 text = (
                     f"**{count} condition(s)** \u2014 {n_ext} external "
-                    f"\u00d7 {n_sim} simulation (product)"
+                    f"\u00d7 {n_sim} simulation"
                 )
         summary.setText(md_latex(text, color=TEXT, font_px=12))
 
@@ -1451,8 +1447,40 @@ class InverseWindow(QMainWindow):
         )
 
     # ------------------------------------------------------------------ passes table
+    def _fit_passes_table_height(self):
+        table = getattr(self, "passes_table", None)
+        if table is None:
+            return
+        if table.rowCount() != 5:
+            table.setRowCount(5)
+        row_heights = []
+        for row in range(5):
+            needed = 28
+            for col in range(table.columnCount()):
+                widget = table.cellWidget(row, col)
+                if widget is not None:
+                    needed = max(needed, widget.sizeHint().height() + 2)
+            row_heights.append(needed)
+            table.setRowHeight(row, needed)
+        height = table.frameWidth() * 2 + sum(row_heights)
+        table.setFixedHeight(height)
+        pass_box = getattr(self, "pass_box", None)
+        if pass_box is not None and pass_box.layout() is not None:
+            pass_box.layout().activate()
+            pass_box.setFixedHeight(pass_box.sizeHint().height())
+
+    def _fit_optimizer_combo(self):
+        combo = getattr(self, "opt_combo", None)
+        if combo is None:
+            return
+        fm = combo.fontMetrics()
+        texts = [combo.itemText(i) for i in range(combo.count())]
+        text_width = max([fm.horizontalAdvance(t) for t in texts] or [0])
+        combo.setFixedWidth(int(text_width + 36))
+
     def _clear_table(self):
-        self.passes_table.setRowCount(0)
+        self.passes_table.setColumnCount(0)
+        self._fit_passes_table_height()
 
     def _plugin_default_initial_guess(self, params):
         hook = getattr(self.plugin, "default_initial_guess", None)
@@ -1534,8 +1562,8 @@ class InverseWindow(QMainWindow):
 
     def _add_row(self, name, params, data_subset, fixed,
                  initial_guess=None):
-        r = self.passes_table.rowCount()
-        self.passes_table.insertRow(r)
+        c = self.passes_table.columnCount()
+        self.passes_table.insertColumn(c)
         param_names = [
             part.strip() for part in str(params or "").split(",")
             if part.strip()
@@ -1566,12 +1594,14 @@ class InverseWindow(QMainWindow):
             font_px=12,
         ))
         w_fixed = QLineEdit(fixed)
-        self.passes_table.setCellWidget(r, 0, w_name)
-        self.passes_table.setCellWidget(r, 1, w_params)
-        self.passes_table.setCellWidget(r, 2, w_subset)
-        self.passes_table.setCellWidget(r, 3, w_guess)
-        self.passes_table.setCellWidget(r, 4, w_fixed)
+        self.passes_table.setCellWidget(0, c, w_name)
+        self.passes_table.setCellWidget(1, c, w_params)
+        self.passes_table.setCellWidget(2, c, w_subset)
+        self.passes_table.setCellWidget(3, c, w_guess)
+        self.passes_table.setCellWidget(4, c, w_fixed)
         w_subset.currentTextChanged.connect(self._on_passes_ui_changed)
+        self.passes_table.setCurrentCell(0, c)
+        self._fit_passes_table_height()
 
     def _subset_to_filter(self, text):
         text = str(text or "").strip()
@@ -1682,32 +1712,45 @@ class InverseWindow(QMainWindow):
         self._on_passes_ui_changed()
 
     def _remove_pass_row(self):
-        row = self.passes_table.currentRow()
-        if row >= 0:
-            self.passes_table.removeRow(row)
+        col = self.passes_table.currentColumn()
+        if col < 0 and self.passes_table.columnCount():
+            col = self.passes_table.columnCount() - 1
+        if col >= 0:
+            self.passes_table.removeColumn(col)
+            self._fit_passes_table_height()
             self._on_passes_ui_changed()
 
     def _table_to_passes(self):
         passes = []
-        for r in range(self.passes_table.rowCount()):
+        for c in range(self.passes_table.columnCount()):
+            name_widget = self.passes_table.cellWidget(0, c)
+            params_widget = self.passes_table.cellWidget(1, c)
+            subset_widget = self.passes_table.cellWidget(2, c)
+            guess_widget = self.passes_table.cellWidget(3, c)
+            fixed_widget = self.passes_table.cellWidget(4, c)
             name = (
-                self.passes_table.cellWidget(r, 0).text().strip()
-                or f"Pass {r+1}"
-            )
+                name_widget.text().strip()
+                if name_widget is not None else ""
+            ) or f"Pass {c+1}"
             params = [
                 x.strip()
-                for x in self.passes_table.cellWidget(r, 1).text().split(",")
+                for x in (
+                    params_widget.text()
+                    if params_widget is not None else ""
+                ).split(",")
                 if x.strip()
             ]
-            subset = self.passes_table.cellWidget(r, 2).currentText()
-            guess_widget = self.passes_table.cellWidget(r, 3)
+            subset = (
+                subset_widget.currentText()
+                if subset_widget is not None else "all data"
+            )
             initial_guess = self._parse_guess_text(
                 guess_widget.text() if guess_widget is not None else "",
                 params=params,
                 label=f"Pass '{name}'",
             )
             fixed = self._text_to_fixed(
-                self.passes_table.cellWidget(r, 4).text()
+                fixed_widget.text() if fixed_widget is not None else ""
             )
             passes.append({
                 "name": name,
@@ -1717,69 +1760,6 @@ class InverseWindow(QMainWindow):
                 "fixed_params": fixed,
             })
         return passes
-
-    # ------------------------------------------------------------------ ground truth
-    def _on_gt_mode_changed(self, *_args):
-        is_file = self.gt_mode_combo.currentIndex() == 1
-        self.gt_file_row_widget.setVisible(is_file)
-        self.gt_file_edit.setEnabled(is_file)
-        self.gt_browse_btn.setEnabled(is_file)
-        self._on_gt_file_changed()
-        if is_file:
-            self.gt_hint.setText(
-                "Choose a parameter file (.pkl/.npz/.json) and press "
-                "Parse into panel. Parsed values are written into the true "
-                "panel, which remains the single ground-truth source."
-            )
-            self.gt_hint.setStyleSheet(f"color: {MUTED}; font-size: 10pt;")
-        else:
-            self.gt_hint.setText(
-                "Panel values below define the synthetic ground truth "
-                "(internal, external and simulation parameters)."
-            )
-            self.gt_hint.setStyleSheet(f"color: {MUTED}; font-size: 10pt;")
-
-    def _browse_gt(self):
-        fn, _ = QFileDialog.getOpenFileName(
-            self, "Load parameters file", "",
-            "Parameter files (*.pkl *.npz *.json);;All (*)"
-        )
-        if fn:
-            self.gt_file_edit.setText(fn)
-            self._on_gt_file_changed()
-
-    def _parse_gt(self):
-        try:
-            params = _parse_gt_file(self.gt_file_edit.text())
-        except Exception as exc:
-            QMessageBox.critical(
-                self, "Parse error",
-                f"Could not parse parameters file:\n{exc}",
-            )
-            return
-        panel_specs = getattr(self.true_panel, "specs", [])
-        panel_vals = {
-            spec.key: params[spec.key]
-            for spec in panel_specs
-            if spec.key in params
-        }
-        if not panel_vals:
-            QMessageBox.warning(
-                self, "Parse error",
-                "The file did not contain any recognized parameter names.",
-            )
-            self._show_status("Parameters file had no recognized parameters.")
-            return
-        self.true_panel.set_values(panel_vals, emit=False)
-        self._on_panel_values_changed()
-        self.gt_hint.setText(
-            f"Loaded {len(panel_vals)} parameter(s) into the true panel from "
-            f"{Path(self.gt_file_edit.text()).name}."
-        )
-        self.gt_hint.setStyleSheet(f"color: {TEXT}; font-size: 10pt;")
-        self._show_status(
-            f"Loaded {len(panel_vals)} parameter(s) into the true panel."
-        )
 
     # ------------------------------------------------------------------ config
     def _batch_spec_defaults(self, kind):
@@ -1809,11 +1789,8 @@ class InverseWindow(QMainWindow):
             "checkpoint_str": (
                 self._checkpoint_str.strip() or self._default_checkpoint
             ),
-            "ground_truth_mode": (
-                "synthetic" if self.gt_mode_combo.currentIndex() == 0
-                else "file"
-            ),
-            "ground_truth_file": self.gt_file_edit.text().strip(),
+            "ground_truth_mode": "synthetic",
+            "ground_truth_file": "",
             "ext_batch_mode": batch["ext_batch_mode"],
             "ext_param_ranges": batch["ext_param_ranges"],
             "ext_param_rows": batch["ext_param_rows"],
@@ -1929,15 +1906,6 @@ class InverseWindow(QMainWindow):
         return self._load_preset()
 
     def _apply_config_to_ui(self, cfg):
-        mode = str(getattr(cfg, "ground_truth_mode", "synthetic")).lower()
-        idx = 1 if mode in (
-            "file", "load file", "load parameters file", "parameters file"
-        ) else 0
-        self.gt_mode_combo.setCurrentIndex(idx)
-        self.gt_file_edit.setText(str(
-            getattr(cfg, "ground_truth_file", "") or ""
-        ))
-
         values_hook = getattr(self.plugin, "config_to_panel_values", None)
         if callable(values_hook):
             panel_vals = dict(values_hook(cfg) or {})
@@ -1961,6 +1929,7 @@ class InverseWindow(QMainWindow):
             self.opt_combo.addItem(optimizer)
         if optimizer:
             self.opt_combo.setCurrentText(optimizer)
+        self._fit_optimizer_combo()
         self.compute_hess_cb.setChecked(
             bool(getattr(cfg, "compute_hessian", True))
         )
@@ -2001,17 +1970,14 @@ class InverseWindow(QMainWindow):
         if getattr(self, "combine_toggle", None) is not None:
             self.combine_toggle.set_value(combine, emit=False)
         self._refresh_batch_summaries()
-        self._on_gt_mode_changed()
-        self._on_gt_file_changed()
-        if hasattr(self, "_sync_parameter_tabs"):
-            self._sync_parameter_tabs(self._pass_table_param_keys())
+        self._sync_parameter_tabs(self._pass_table_param_keys())
 
     def _pass_table_param_keys(self):
         keys = []
         if not hasattr(self, "passes_table"):
             return keys
-        for r in range(self.passes_table.rowCount()):
-            widget = self.passes_table.cellWidget(r, 1)
+        for c in range(self.passes_table.columnCount()):
+            widget = self.passes_table.cellWidget(1, c)
             text = widget.text() if widget is not None else ""
             for part in str(text).split(","):
                 key = part.strip()
@@ -2211,49 +2177,32 @@ class InverseWindow(QMainWindow):
             label += f" · {n_cond} cond."
         return label
 
-    # ------------------------------------------------------------ plot tabs
-    @staticmethod
-    def _plot_keys_for_param(param):
-        prefix = f"param::{param}"
-        return (
-            f"{prefix}::value",
-            f"{prefix}::error",
-            f"{prefix}::loss",
-        )
+    # ---------------------------------------------------------------- plots
+    _RUN_PEN_STYLES = (
+        Qt.PenStyle.SolidLine,
+        Qt.PenStyle.DashLine,
+        Qt.PenStyle.DotLine,
+        Qt.PenStyle.DashDotLine,
+        Qt.PenStyle.DashDotDotLine,
+    )
 
-    def _ensure_plot_legend(self, plot):
-        if plot is None:
-            return None
-        legend = getattr(plot, "legend", None)
-        if legend is None:
-            legend = plot.addLegend(
-                offset=(10, 10),
-                brush=pg.mkBrush(SURFACE),
-                pen=pg.mkPen(BORDER),
-                labelTextColor=TEXT,
-            )
+    def _set_value_plot_label(self, mode):
+        label = "relative error" if mode == "error" else "inferred value"
+        self.value_plot.setLabel("left", label)
+
+    def _on_plot_mode_changed(self, mode):
+        self._plot_mode = "error" if str(mode) == "error" else "value"
+        self._set_value_plot_label(self._plot_mode)
+        if self._live_mode:
+            self._render_live_views()
         else:
-            try:
-                legend.clear()
-            except Exception:
-                pass
-        try:
-            legend.setVisible(True)
-        except Exception:
-            pass
-        return legend
+            self._render_result_plots()
 
     @staticmethod
     def _clear_plot(plot):
         if plot is None:
             return
         plot.clear()
-        legend = getattr(plot, "legend", None)
-        if legend is not None:
-            try:
-                legend.clear()
-            except Exception:
-                pass
         try:
             plot.getAxis("bottom").setTicks([])
         except Exception:
@@ -2279,116 +2228,7 @@ class InverseWindow(QMainWindow):
             text = str(key or "").strip()
             if text and text not in keys:
                 keys.append(text)
-        if keys == list(getattr(self, "_param_order", [])) and all(
-            key in getattr(self, "_param_views", {}) for key in keys
-        ):
-            return
-        current_param = None
-        if getattr(self, "_param_order", None):
-            idx = self.plot_tabs.currentIndex()
-            if 0 <= idx < len(self._param_order):
-                current_param = self._param_order[idx]
-
-        # Remove old plot-settings targets for parameters that disappear.
-        for old_param, (_v, e_key, l_key) in (
-            getattr(self, "_param_plot_keys", {}) or {}
-        ).items():
-            for key in self._plot_keys_for_param(old_param):
-                try:
-                    self.plot_settings.unregister_target(key)
-                except Exception:
-                    pass
-                self._result_plot_by_key.pop(key, None)
-                if key in self._result_view_keys:
-                    self._result_view_keys.remove(key)
-
-        self.plot_tabs.blockSignals(True)
-        try:
-            while self.plot_tabs.count():
-                widget = self.plot_tabs.widget(0)
-                self.plot_tabs.removeTab(0)
-                if widget is not None:
-                    widget.deleteLater()
-        finally:
-            self.plot_tabs.blockSignals(False)
-
-        self._param_views = {}
-        self._param_order = list(keys)
-        self._param_plot_keys = {}
-        self._plot_tab_keys = []
-
-        for param in keys:
-            tab = QWidget()
-            layout = QVBoxLayout(tab)
-            layout.setContentsMargins(2, 2, 2, 2)
-            layout.setSpacing(2)
-            glw = pg.GraphicsLayoutWidget()
-            glw.setBackground(PLOT_BG)
-            value_plot = glw.addPlot(row=0, col=0)
-            error_plot = glw.addPlot(row=1, col=0)
-            loss_plot = glw.addPlot(row=2, col=0)
-            for plot, title, xlabel, ylabel in (
-                (value_plot, f"{param} trajectory", "optimizer step", param),
-                (error_plot, f"{param} relative error", "inference pass", "relative error"),
-                (loss_plot, "Loss trajectory", "global step", "loss"),
-            ):
-                plot.setTitle(title)
-                plot.setLabel("bottom", xlabel)
-                plot.setLabel("left", ylabel)
-            layout.addWidget(glw)
-            self.plot_tabs.addTab(tab, param)
-
-            v_key, e_key, l_key = self._plot_keys_for_param(param)
-            self._param_plot_keys[param] = (v_key, e_key, l_key)
-            self._param_views[param] = {
-                "tab": tab,
-                "plot_widget": glw,
-                "value": value_plot,
-                "error": error_plot,
-                "loss": loss_plot,
-            }
-            self._plot_tab_keys.append(e_key)
-            for key, label, plot in (
-                (v_key, f"{param} value trajectory", value_plot),
-                (e_key, f"{param} relative error", error_plot),
-                (l_key, f"{param} loss trajectory", loss_plot),
-            ):
-                self._result_plot_by_key[key] = plot
-                self._result_view_keys.append(key)
-                self.plot_settings.register_target(key, label, plot)
-                self.plot_settings.prepare(key)
-                self._wire_auto_button(plot, key)
-
-        target_index = 0
-        if current_param in self._param_order:
-            target_index = self._param_order.index(current_param)
-        if self._param_order:
-            self.plot_tabs.setCurrentIndex(target_index)
-            self._on_tab_changed(target_index)
-        else:
-            self.ax = None
-            self.traj_ax = None
-            self._active_plot_target = ""
-
-    def _on_tab_changed(self, index):
-        if not (0 <= index < len(self._param_order)):
-            return
-        param = self._param_order[index]
-        view = self._param_views.get(param)
-        if view is None:
-            return
-        self.ax = view["error"]
-        self.traj_ax = view["loss"]
-        keys = self._param_plot_keys.get(param)
-        if not keys:
-            return
-        key = keys[1]
-        self._active_plot_target = key
-        if hasattr(self, "plot_settings"):
-            self.plot_settings.prepare(key)
-            dialog = self.plot_settings.dialog
-            if dialog is not None and dialog.isVisible():
-                dialog.refresh()
+        self._param_order = keys
 
     def _open_plot_settings(self, *_args):
         keys = list(getattr(self, "_result_view_keys", []) or [])
@@ -2488,48 +2328,238 @@ class InverseWindow(QMainWindow):
         _walk(value)
         return out
 
-    def _trajectory_for_param(self, entry, param):
-        traj = entry.get("trajectory")
-        if not isinstance(traj, dict):
-            return np.array([], dtype=float), np.array([], dtype=float), np.array([], dtype=float)
-        param_keys = list(entry.get("param_keys") or [])
-        if param in param_keys:
-            idx = param_keys.index(param)
-        else:
-            idx = 0
-        for x_key, f_key in (
-            ("X_global", "F_global"),
-            ("X_local", "F_local"),
-        ):
-            vectors = self._flatten_vector_items(traj.get(x_key))
-            if not vectors:
-                continue
-            vals = []
-            for vector in vectors:
-                if idx < vector.size:
-                    vals.append(float(vector[idx]))
-            if not vals:
-                continue
-            losses = self._flatten_scalar_items(traj.get(f_key))
-            if len(losses) != len(vals):
-                losses = losses[: len(vals)] if len(losses) > len(vals) else []
-            steps = np.arange(len(vals), dtype=float)
-            return (
-                steps,
-                np.asarray(vals, dtype=float),
-                np.asarray(losses, dtype=float),
-            )
-        return np.array([], dtype=float), np.array([], dtype=float), np.array([], dtype=float)
+    @staticmethod
+    def _is_nested_vector_sequence(raw):
+        if not isinstance(raw, (list, tuple)) or not raw:
+            return False
+        first = raw[0]
+        if isinstance(first, np.ndarray):
+            return first.ndim >= 2
+        if isinstance(first, (list, tuple)) and first:
+            return not np.isscalar(first[0])
+        return False
 
-    def _loss_series_for_entry(self, entry):
-        traj = entry.get("trajectory")
-        if not isinstance(traj, dict):
-            return np.array([], dtype=float)
-        for f_key in ("F_global", "F_local"):
-            values = self._flatten_scalar_items(traj.get(f_key))
-            if values:
-                return np.asarray(values, dtype=float)
-        return np.array([], dtype=float)
+    @staticmethod
+    def _is_nested_scalar_sequence(raw):
+        if not isinstance(raw, (list, tuple)) or not raw:
+            return False
+        first = raw[0]
+        if isinstance(first, (list, tuple, np.ndarray)):
+            try:
+                return np.asarray(first, dtype=float).ndim >= 1
+            except (TypeError, ValueError):
+                return True
+        return False
+
+    @classmethod
+    def _local_trajectory_segments(cls, trajectory):
+        x_raw = trajectory.get("X_local")
+        f_raw = trajectory.get("F_local")
+        x_flat = cls._flatten_vector_items(x_raw)
+        if not x_flat:
+            return False, []
+
+        if not cls._is_nested_vector_sequence(x_raw):
+            losses = cls._flatten_scalar_items(f_raw)
+            return False, [{"vectors": list(x_flat), "losses": losses}]
+
+        groups = []
+        if isinstance(x_raw, (list, tuple)):
+            for group in x_raw:
+                vectors = cls._flatten_vector_items(group)
+                if vectors:
+                    groups.append(vectors)
+        else:
+            groups.append(x_flat)
+        if not groups:
+            groups = [x_flat]
+
+        if cls._is_nested_scalar_sequence(f_raw) and isinstance(
+            f_raw, (list, tuple)
+        ):
+            f_groups = [cls._flatten_scalar_items(group) for group in f_raw]
+        else:
+            f_all = cls._flatten_scalar_items(f_raw)
+            f_groups = []
+            offset = 0
+            for vectors in groups:
+                n = len(vectors)
+                f_groups.append(f_all[offset:offset + n])
+                offset += n
+
+        segments = []
+        for idx, vectors in enumerate(groups):
+            losses = list(f_groups[idx]) if idx < len(f_groups) else []
+            segments.append({"vectors": list(vectors), "losses": losses})
+        return True, segments
+
+    @staticmethod
+    def _make_trajectory_segment(vectors, losses, endpoint_index=None):
+        vectors = list(vectors or [])
+        n = len(vectors)
+        if n == 0:
+            return None
+        loss_list = list(losses or [])
+        if len(loss_list) < n:
+            loss_list.extend([np.nan] * (n - len(loss_list)))
+        elif len(loss_list) > n:
+            loss_list = loss_list[:n]
+        return {
+            "steps": np.arange(n, dtype=float),
+            "vectors": vectors,
+            "losses": np.asarray(loss_list, dtype=float),
+            "endpoint_index": endpoint_index,
+        }
+
+    @classmethod
+    def _trajectory_segments(cls, trajectory):
+        if not isinstance(trajectory, dict):
+            return []
+        global_vectors = cls._flatten_vector_items(
+            trajectory.get("X_global")
+        )
+        global_losses = cls._flatten_scalar_items(
+            trajectory.get("F_global")
+        )
+        if len(global_losses) < len(global_vectors):
+            global_losses.extend(
+                [np.nan] * (len(global_vectors) - len(global_losses))
+            )
+
+        local_nested, local_segments = cls._local_trajectory_segments(
+            trajectory
+        )
+        segments = []
+        if local_nested and local_segments:
+            for idx, local in enumerate(local_segments):
+                vectors = list(local.get("vectors") or [])
+                losses = list(local.get("losses") or [])
+                endpoint = None
+                if idx < len(global_vectors):
+                    global_vector = global_vectors[idx]
+                    global_loss = (
+                        global_losses[idx]
+                        if idx < len(global_losses) else np.nan
+                    )
+                    same = False
+                    if vectors:
+                        try:
+                            same = (
+                                vectors[-1].shape == global_vector.shape
+                                and np.allclose(
+                                    vectors[-1],
+                                    global_vector,
+                                    rtol=1e-10,
+                                    atol=1e-12,
+                                    equal_nan=True,
+                                )
+                            )
+                        except Exception:
+                            same = False
+                    if same:
+                        vectors[-1] = global_vector
+                        if losses:
+                            if np.isfinite(global_loss) or not np.isfinite(
+                                losses[-1]
+                            ):
+                                losses[-1] = global_loss
+                        else:
+                            losses.append(global_loss)
+                    else:
+                        vectors.append(global_vector)
+                        losses.append(global_loss)
+                    endpoint = len(vectors) - 1
+                segment = cls._make_trajectory_segment(
+                    vectors, losses, endpoint
+                )
+                if segment is not None:
+                    segments.append(segment)
+            if len(global_vectors) > len(local_segments):
+                extra_vectors = global_vectors[len(local_segments):]
+                extra_losses = global_losses[len(local_segments):]
+                segment = cls._make_trajectory_segment(
+                    extra_vectors, extra_losses, None
+                )
+                if segment is not None:
+                    segments.append(segment)
+            return segments
+
+        if global_vectors:
+            segment = cls._make_trajectory_segment(
+                global_vectors, global_losses, None
+            )
+            return [segment] if segment is not None else []
+
+        if local_segments:
+            if local_nested:
+                for local in local_segments:
+                    segment = cls._make_trajectory_segment(
+                        local.get("vectors") or [],
+                        local.get("losses") or [],
+                        None,
+                    )
+                    if segment is not None:
+                        segments.append(segment)
+            else:
+                local = local_segments[0]
+                segment = cls._make_trajectory_segment(
+                    local.get("vectors") or [],
+                    local.get("losses") or [],
+                    None,
+                )
+                if segment is not None:
+                    segments.append(segment)
+        return segments
+
+    def _run_styles(self):
+        return self._RUN_PEN_STYLES
+
+    def _run_style_for(self, run_idx):
+        styles = self._run_styles()
+        return styles[int(run_idx) % len(styles)]
+
+    def _param_color(self, param):
+        colors = list(PALETTE)
+        try:
+            idx = self._param_order.index(param)
+        except ValueError:
+            idx = 0
+        return colors[idx % len(colors)]
+
+    @staticmethod
+    def _entry_param_names(entry, param_keys):
+        entry_keys = entry.get("param_keys")
+        if isinstance(entry_keys, (list, tuple)) and entry_keys:
+            return [str(p) for p in entry_keys if str(p)]
+        return [
+            str(p) for p in (param_keys or [])
+            if InverseWindow._entry_has_param(entry, p, param_keys)
+        ]
+
+    @staticmethod
+    def _entry_param_index(entry, param, param_keys=None):
+        keys = entry.get("param_keys")
+        if not isinstance(keys, (list, tuple)) or not keys:
+            keys = param_keys or []
+        try:
+            return list(keys).index(param)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _entry_true_value(entry, param):
+        candidates = [entry.get(f"{param}_true")]
+        truth = entry.get("true")
+        if isinstance(truth, dict):
+            candidates.append(truth.get(param))
+        for candidate in candidates:
+            try:
+                value = float(candidate)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(value):
+                return value
+        return None
 
     @staticmethod
     def _entry_has_param(entry, param, param_keys):
@@ -2544,6 +2574,331 @@ class InverseWindow(QMainWindow):
                 f"{param}_sigma",
             )
         )
+
+    @staticmethod
+    def _run_label_for(entry, run_idx=0):
+        pass_index = entry.get("pass_index")
+        try:
+            pass_index = int(pass_index) if pass_index is not None else 1
+        except (TypeError, ValueError):
+            pass_index = 1
+        pass_name = str(
+            entry.get("pass_name") or entry.get("pass") or ""
+        ).strip()
+        label = pass_name or f"Pass {pass_index}"
+        try:
+            int_idx = int(entry.get("int_idx", 0) or 0)
+        except (TypeError, ValueError):
+            int_idx = 0
+        if int_idx > 0:
+            label += f" \u00b7 int {int_idx}"
+        return label
+
+    def _relative_error_array(self, values, true_value):
+        values = np.asarray(values, dtype=float)
+        if true_value is None:
+            return np.full(values.shape, np.nan, dtype=float)
+        if abs(float(true_value)) <= 1e-300:
+            return np.zeros(values.shape, dtype=float)
+        return np.abs(values - float(true_value)) / abs(float(true_value))
+
+    def _plot_curve(self, plot, x, y, color, style, line_width,
+                    marker_size, name, endpoint_index=None):
+        x = np.asarray(x, dtype=float)
+        y = np.asarray(y, dtype=float)
+        if x.size == 0 or y.size == 0:
+            return None
+        n = min(x.size, y.size)
+        x = x[:n]
+        y = y[:n]
+        if not np.any(np.isfinite(y)):
+            return None
+        curve = plot.plot(
+            x,
+            y,
+            pen=pg.mkPen(color, width=line_width, style=style),
+            symbol="o" if n <= 300 else None,
+            symbolSize=marker_size,
+            symbolBrush=color,
+            symbolPen=color,
+            name=name,
+        )
+        curve._trace_role = "standard"
+        curve.setDynamicRangeLimit(None)
+        if endpoint_index is not None and 0 <= int(endpoint_index) < n:
+            idx = int(endpoint_index)
+            marker = plot.plot(
+                [x[idx]],
+                [y[idx]],
+                pen=None,
+                symbol="d",
+                symbolSize=max(8.0, marker_size),
+                symbolBrush=color,
+                symbolPen=color,
+                name=f"{name} \u00b7 global endpoint",
+            )
+            marker._trace_role = "standard"
+            marker.setDynamicRangeLimit(None)
+        return curve
+
+    def _render_shared_legend(self, entries):
+        self._plot_legend_entries = list(entries or [])
+        label = getattr(self, "shared_legend_label", None)
+        if label is None:
+            return
+        if not entries:
+            label.setText("")
+            return
+        chunks = []
+        for entry in entries:
+            color = str(entry.get("color") or TEXT)
+            text = str(entry.get("label") or "")
+            marker = str(entry.get("marker") or "\u25ac")
+            escaped = (
+                text.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+            )
+            chunks.append(
+                f"<span style='color:{color}; font-weight:bold;'>"
+                f"{marker}</span>&nbsp;{escaped}"
+            )
+        label.setText("&nbsp;&nbsp;&nbsp; ".join(chunks))
+
+    def _schedule_plot_styles(self):
+        for key, plot in (
+            (self._PLOT_PARAM_KEY, self.value_plot),
+            (self._PLOT_LOSS_KEY, self.loss_plot),
+        ):
+            state = self.plot_settings.state(key)
+            apply_plot_trace_style(plot, state)
+            prune_all_nan_scatters(plot)
+            self.plot_settings.prepare(key)
+
+    # ---------------------------------------------------------- draw results
+    @staticmethod
+    def _entry_initial_value(entry, param):
+        candidates = []
+        guess = entry.get("initial_guess")
+        if isinstance(guess, dict):
+            candidates.append(guess.get(param))
+        candidates.append(entry.get(f"{param}_initial_guess"))
+        for candidate in candidates:
+            try:
+                value = float(candidate)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(value):
+                return value
+        return None
+
+    @staticmethod
+    def _fallback_trajectory_from_points(points):
+        vectors = []
+        losses = []
+        for point in points or []:
+            if not isinstance(point, dict):
+                continue
+            raw_x = point.get("x")
+            if isinstance(raw_x, (list, tuple, np.ndarray)):
+                vector = [
+                    float(v) for v in np.asarray(raw_x, dtype=float).ravel()
+                ]
+            else:
+                vector = []
+            vectors.append(vector)
+            try:
+                loss = (
+                    float(point.get("loss"))
+                    if point.get("loss") is not None else np.nan
+                )
+            except (TypeError, ValueError):
+                loss = np.nan
+            losses.append(loss)
+        if not vectors:
+            return None
+        return {
+            "X_global": vectors,
+            "F_global": losses,
+            "X_local": [],
+            "F_local": [],
+        }
+
+    def _render_trajectory_entries(self, entries, param_keys):
+        """Render aggregate parameter and loss curves from trajectory data.
+
+        Live previews and final results are normalized to the same entry shape
+        and rendered through this single function so the plots correspond
+        exactly once inference completes.
+        """
+        if not hasattr(self, "value_plot"):
+            return
+        self._clear_plot(self.value_plot)
+        self._clear_plot(self.loss_plot)
+        self._set_value_plot_label(self._plot_mode)
+        self.loss_plot.setLabel("bottom", "optimizer step")
+        self.loss_plot.setLabel("left", "loss")
+
+        entries = [
+            entry for entry in (entries or []) if isinstance(entry, dict)
+        ]
+        param_keys = list(param_keys or [])
+        for entry in entries:
+            for param in self._entry_param_names(entry, param_keys):
+                if param not in self._param_order:
+                    self._param_order.append(param)
+        param_keys = list(self._param_order)
+
+        top_key = self._PLOT_PARAM_KEY
+        loss_key = self._PLOT_LOSS_KEY
+        top_state = self.plot_settings.state(top_key)
+        loss_state = self.plot_settings.state(loss_key)
+        top_lw = trace_line_width(top_state, "standard")
+        loss_lw = trace_line_width(loss_state, "standard")
+        top_marker = trace_marker_size(top_state)
+        loss_marker = trace_marker_size(loss_state)
+        colors = list(PALETTE)
+        legend_entries = []
+        seen_legend = set()
+        true_refs = []
+        top_has_data = False
+
+        for run_idx, entry in enumerate(entries):
+            param_names = self._entry_param_names(entry, param_keys)
+            segments = self._trajectory_segments(entry.get("trajectory"))
+            has_initial = any(
+                self._entry_initial_value(entry, param) is not None
+                for param in param_names
+            )
+            if not segments and not has_initial:
+                continue
+            run_label = self._run_label_for(entry, run_idx)
+            run_color = colors[run_idx % len(colors)]
+            run_style = self._run_style_for(run_idx)
+            run_key = ("run", run_label, run_idx)
+            if run_key not in seen_legend:
+                seen_legend.add(run_key)
+                legend_entries.append({
+                    "label": f"{run_label} (loss)",
+                    "color": run_color,
+                    "marker": "\u25ac",
+                })
+
+            for param in param_names:
+                pcolor = self._param_color(param)
+                if ("param", param) not in seen_legend:
+                    seen_legend.add(("param", param))
+                    legend_entries.append({
+                        "label": param,
+                        "color": pcolor,
+                        "marker": "\u25cf",
+                    })
+                p_idx = self._entry_param_index(
+                    entry, param, param_keys
+                )
+                true_value = self._entry_true_value(entry, param)
+                if true_value is not None:
+                    ref_key = (param, round(float(true_value), 12))
+                    if ref_key not in true_refs:
+                        true_refs.append(ref_key)
+                if p_idx is not None:
+                    for segment in segments:
+                        vectors = segment["vectors"]
+                        values = []
+                        for vector in vectors:
+                            vector = np.asarray(vector, dtype=float).ravel()
+                            values.append(
+                                float(vector[p_idx])
+                                if p_idx < vector.size else np.nan
+                            )
+                        values = np.asarray(values, dtype=float)
+                        if self._plot_mode == "error":
+                            y = self._relative_error_array(
+                                values, true_value
+                            )
+                        else:
+                            y = values
+                        self._plot_curve(
+                            self.value_plot,
+                            segment["steps"],
+                            y,
+                            pcolor,
+                            run_style,
+                            top_lw,
+                            top_marker,
+                            f"{param} \u00b7 {run_label}",
+                            endpoint_index=segment.get("endpoint_index"),
+                        )
+                        if np.any(np.isfinite(y)):
+                            top_has_data = True
+                initial_value = self._entry_initial_value(entry, param)
+                if initial_value is not None:
+                    if self._plot_mode == "error":
+                        init_y = self._relative_error_array(
+                            np.asarray([initial_value], dtype=float),
+                            true_value,
+                        )[0]
+                    else:
+                        init_y = initial_value
+                    marker = self._plot_marker(
+                        self.value_plot,
+                        0.0,
+                        init_y,
+                        pcolor,
+                        "t1",
+                        top_marker,
+                        f"{param} \u00b7 {run_label} \u00b7 initial guess",
+                    )
+                    if marker is not None and np.isfinite(init_y):
+                        top_has_data = True
+
+            for segment in segments:
+                self._plot_curve(
+                    self.loss_plot,
+                    segment["steps"],
+                    segment["losses"],
+                    run_color,
+                    run_style,
+                    loss_lw,
+                    loss_marker,
+                    f"{run_label} \u00b7 loss",
+                    endpoint_index=segment.get("endpoint_index"),
+                )
+
+        if self._plot_mode == "value":
+            for _param, true_value in true_refs:
+                line = pg.InfiniteLine(
+                    pos=float(true_value),
+                    angle=0,
+                    pen=pg.mkPen(
+                        MUTED,
+                        width=max(0.8, top_lw * 0.65),
+                        style=Qt.PenStyle.DashLine,
+                    ),
+                )
+                line._trace_role = "reference"
+                self.value_plot.addItem(line)
+        elif top_has_data:
+            line = pg.InfiniteLine(
+                pos=0.0,
+                angle=0,
+                pen=pg.mkPen(
+                    MUTED,
+                    width=max(0.8, top_lw * 0.65),
+                    style=Qt.PenStyle.DashLine,
+                ),
+            )
+            line._trace_role = "reference"
+            self.value_plot.addItem(line)
+
+        self._schedule_plot_styles()
+        self._render_shared_legend(legend_entries)
+        self._active_plot_target = top_key
+
+    def _render_result_plots(self):
+        entries = list(getattr(self, "_result_entries", []) or [])
+        param_keys = list(getattr(self, "_result_param_keys", []) or [])
+        self._render_trajectory_entries(entries, param_keys)
 
     def _flat_rows_from_entries(self, entries, param_keys):
         flat = []
@@ -2592,243 +2947,24 @@ class InverseWindow(QMainWindow):
                 flat.append(row)
         return flat
 
-    # ---------------------------------------------------------- draw results
     def _populate_parameter_views(self, rows, param_keys):
-        entries = list(rows or [])
-        self._sync_parameter_tabs(param_keys)
-        for param in param_keys:
-            view = self._param_views.get(param)
-            if view is None:
-                continue
-            value_plot = view["value"]
-            error_plot = view["error"]
-            loss_plot = view["loss"]
-            for plot in (value_plot, error_plot, loss_plot):
-                self._clear_plot(plot)
-
-            matching = [
-                entry for entry in entries
-                if self._entry_has_param(entry, param, param_keys)
-            ]
-            value_key, error_key, loss_key = self._param_plot_keys[param]
-            value_state = self.plot_settings.state(value_key)
-            error_state = self.plot_settings.state(error_key)
-
-            self._clear_plot(value_plot)
-            self._clear_plot(error_plot)
-            loss_plot.setTitle("Loss trajectory")
-            loss_plot.setLabel("bottom", "global step")
-            loss_plot.setLabel("left", "loss")
-
-            if not matching:
-                value_plot.setTitle(f"{param} trajectory")
-                value_plot.setLabel("bottom", "optimizer step")
-                value_plot.setLabel("left", param)
-                error_plot.setTitle(f"{param} relative error")
-                error_plot.setLabel("bottom", "inference pass")
-                error_plot.setLabel("left", "relative error")
-                continue
-
-            self._ensure_plot_legend(value_plot)
-            self._ensure_plot_legend(error_plot)
-            value_lw = trace_line_width(value_state, "standard")
-            error_lw = trace_line_width(error_state, "standard")
-            marker_size = trace_marker_size(value_state)
-            colors = list(PALETTE)
-
-            x_max = 1.0
-            x_min = -0.5
-            true_value = None
-            for entry in matching:
-                pass_index = int(entry.get("pass_index") or 1)
-                pass_name = str(
-                    entry.get("pass_name") or entry.get("pass") or ""
-                )
-                color = colors[(pass_index - 1) % len(colors)]
-                pass_tag = f"Pass {pass_index}"
-                if pass_name:
-                    pass_tag += f" ({pass_name})"
-                steps, vals, _losses = self._trajectory_for_param(entry, param)
-                guess_map = entry.get("initial_guess")
-                initial = (
-                    guess_map.get(param)
-                    if isinstance(guess_map, dict)
-                    else entry.get(f"{param}_initial_guess")
-                )
-                if initial is not None:
-                    try:
-                        initial = float(initial)
-                    except (TypeError, ValueError):
-                        initial = None
-                inferred = entry.get(f"{param}_inferred")
-                try:
-                    inferred = float(inferred) if inferred is not None else None
-                except (TypeError, ValueError):
-                    inferred = None
-                if vals.size:
-                    curve = value_plot.plot(
-                        steps,
-                        vals,
-                        pen=pg.mkPen(color, width=value_lw),
-                        symbol="o" if vals.size <= 300 else None,
-                        symbolSize=marker_size,
-                        symbolBrush=color,
-                        symbolPen=color,
-                        name=f"{pass_tag}: evolution",
-                    )
-                    curve._trace_role = "standard"
-                    curve.setDynamicRangeLimit(None)
-                    x_max = max(x_max, float(steps[-1]))
-                if initial is not None:
-                    x_init = -0.5 if vals.size else 0.0
-                    marker = value_plot.plot(
-                        [x_init],
-                        [initial],
-                        pen=None,
-                        symbol="t1",
-                        symbolSize=max(6.0, marker_size),
-                        symbolBrush=color,
-                        symbolPen=color,
-                        name=f"{pass_tag}: initial guess",
-                    )
-                    marker.setDynamicRangeLimit(None)
-                final_value = inferred if inferred is not None else (
-                    float(vals[-1]) if vals.size else None
-                )
-                if final_value is not None:
-                    x_final = float(steps[-1]) if vals.size else max(1.0, x_max)
-                    marker = value_plot.plot(
-                        [x_final],
-                        [final_value],
-                        pen=None,
-                        symbol="star",
-                        symbolSize=max(7.0, marker_size),
-                        symbolBrush=color,
-                        symbolPen=color,
-                        name=f"{pass_tag}: final inferred",
-                    )
-                    marker.setDynamicRangeLimit(None)
-                    x_max = max(x_max, x_final)
-
-                true_candidate = entry.get(f"{param}_true")
-                try:
-                    if true_candidate is not None:
-                        candidate_float = float(true_candidate)
-                        if np.isfinite(candidate_float):
-                            true_value = candidate_float
-                except (TypeError, ValueError):
-                    pass
-
-            if true_value is not None:
-                curve = value_plot.plot(
-                    [x_min, x_max],
-                    [true_value, true_value],
-                    pen=pg.mkPen(MUTED, width=value_lw, style=Qt.PenStyle.DashLine),
-                    name="True reference",
-                )
-                curve._trace_role = "reference"
-                curve.setDynamicRangeLimit(None)
-            value_plot.setTitle(f"{param}: value vs optimizer step")
-            value_plot.setLabel("bottom", "optimizer step / pseudo-time")
-            value_plot.setLabel("left", param)
-            apply_plot_trace_style(value_plot, value_state)
-            prune_all_nan_scatters(value_plot)
-
-            # Relative error across inference passes.
-            self._ensure_plot_legend(error_plot)
-            xs = np.arange(len(matching), dtype=float)
-            ys = []
-            for entry in matching:
-                raw = entry.get(f"{param}_rel_error")
-                try:
-                    val = float(raw)
-                    ys.append(val if np.isfinite(val) else np.nan)
-                except (TypeError, ValueError):
-                    ys.append(np.nan)
-            for idx, entry in enumerate(matching):
-                pass_index = int(entry.get("pass_index") or idx + 1)
-                pass_name = str(
-                    entry.get("pass_name") or entry.get("pass") or ""
-                )
-                color = colors[(pass_index - 1) % len(colors)]
-                pass_tag = f"Pass {pass_index}"
-                if pass_name:
-                    pass_tag += f" ({pass_name})"
-                curve = error_plot.plot(
-                    [xs[idx]],
-                    [ys[idx]],
-                    pen=pg.mkPen(color, width=error_lw),
-                    symbol="o",
-                    symbolSize=marker_size,
-                    symbolBrush=color,
-                    symbolPen=color,
-                    name=pass_tag,
-                )
-                curve._trace_role = "standard"
-                curve.setDynamicRangeLimit(None)
-            ticks = [[
-                (i, self._result_row_label(entry))
-                for i, entry in enumerate(matching)
-            ]]
-            error_plot.getAxis("bottom").setTicks(ticks)
-            error_plot.setLabel(
-                "bottom", "inference pass / condition"
-            )
-            error_plot.setLabel("left", "relative error")
-            error_plot.setTitle(f"{param}: relative error")
-            if matching:
-                error_plot.setXRange(
-                    -0.5, len(matching) - 0.5, padding=0.0
-                )
-            apply_plot_trace_style(error_plot, error_state)
-            prune_all_nan_scatters(error_plot)
+        self._result_entries = list(rows or [])
+        self._result_param_keys = list(param_keys or [])
+        self._sync_parameter_tabs(self._result_param_keys)
+        self._live_mode = False
+        self._render_result_plots()
 
     def _render_selected_result(self, row):
         entry = row.get("_entry") if isinstance(row, dict) else None
         if not isinstance(entry, dict):
             entry = dict(row or {})
-        pass_index = int(
-            row.get("pass_index") or entry.get("pass_index") or 1
-        )
-        pass_name = str(
-            row.get("pass_name") or entry.get("pass_name")
-            or entry.get("pass") or ""
-        )
-        pass_tag = f"Pass {pass_index}"
-        if pass_name:
-            pass_tag += f" ({pass_name})"
-        losses = self._loss_series_for_entry(entry)
-        for param, view in self._param_views.items():
-            loss_plot = view["loss"]
-            self._clear_plot(loss_plot)
-            _v, _e, loss_key = self._param_plot_keys[param]
-            state = self.plot_settings.state(loss_key)
-            if losses.size:
-                self._ensure_plot_legend(loss_plot)
-                steps = np.arange(losses.size, dtype=float)
-                curve = loss_plot.plot(
-                    steps,
-                    losses,
-                    pen=pg.mkPen(
-                        ORANGE,
-                        width=trace_line_width(state, "standard"),
-                    ),
-                    symbol="o" if losses.size <= 300 else None,
-                    symbolSize=trace_marker_size(state),
-                    symbolBrush=ORANGE,
-                    symbolPen=ORANGE,
-                    name=f"{pass_tag}: loss",
+        segments = self._trajectory_segments(entry.get("trajectory"))
+        max_step = 0
+        for segment in segments:
+            if segment["steps"].size:
+                max_step = max(
+                    max_step, int(segment["steps"][-1])
                 )
-                curve._trace_role = "standard"
-                curve.setDynamicRangeLimit(None)
-                loss_plot.setTitle(f"Loss trajectory — {pass_tag}")
-            else:
-                loss_plot.setTitle(f"No loss trajectory — {pass_tag}")
-            loss_plot.setLabel("bottom", "global step")
-            loss_plot.setLabel("left", "loss")
-            apply_plot_trace_style(loss_plot, state)
-            prune_all_nan_scatters(loss_plot)
-        max_step = max(0, losses.size - 1)
         self.step_slider.blockSignals(True)
         self.step_slider.setRange(0, max_step)
         self.step_slider.setValue(0)
@@ -2872,16 +3008,10 @@ class InverseWindow(QMainWindow):
                     )
                 except (TypeError, ValueError):
                     err_text = "—"
-            pass_index = r.get("pass_index")
-            pass_name = str(r.get("pass_name") or "")
-            if pass_index is not None and pass_name:
-                pass_text = f"Pass {pass_index} · {pass_name}"
-            elif pass_index is not None:
-                pass_text = f"Pass {pass_index}"
-            elif pass_name:
-                pass_text = pass_name
-            else:
-                pass_text = "—"
+            pass_name = str(
+                r.get("pass_name") or r.get("pass") or ""
+            ).strip()
+            pass_text = pass_name or "—"
             converged = r.get("converged")
             values = [
                 str(r.get("param", "—")),
@@ -2896,6 +3026,7 @@ class InverseWindow(QMainWindow):
                 self.results_table.setItem(
                     i, col, QTableWidgetItem(value)
                 )
+        self._fit_results_table_columns(cols)
         if flat:
             self.results_table.selectRow(0)
         self.results_table.blockSignals(False)
@@ -2915,6 +3046,26 @@ class InverseWindow(QMainWindow):
         else:
             self._reset_trajectory_empty()
 
+    def _fit_results_table_columns(self, headers):
+        table = self.results_table
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setStretchLastSection(False)
+        header_fm = header.fontMetrics()
+        cell_fm = table.fontMetrics()
+        for col in range(table.columnCount()):
+            header_item = table.horizontalHeaderItem(col)
+            header_text = (
+                header_item.text() if header_item is not None
+                else (headers[col] if col < len(headers) else "")
+            )
+            width = header_fm.horizontalAdvance(header_text)
+            for row in range(table.rowCount()):
+                item = table.item(row, col)
+                text = item.text() if item is not None else ""
+                width = max(width, cell_fm.horizontalAdvance(text))
+            table.setColumnWidth(col, int(width + 24))
+
     def _on_result_selection_changed(self):
         selection = self.results_table.selectionModel()
         rows = selection.selectedRows() if selection is not None else []
@@ -2926,13 +3077,16 @@ class InverseWindow(QMainWindow):
             self._set_active_result(row)
 
     def _reset_trajectory_empty(self):
-        for param, view in self._param_views.items():
-            self._clear_plot(view["loss"])
-            view["loss"].setTitle("Loss trajectory")
-            view["loss"].setLabel("bottom", "global step")
-            view["loss"].setLabel("left", "loss")
-            _v, _e, loss_key = self._param_plot_keys[param]
-            self.plot_settings.prepare(loss_key)
+        self._result_entries = []
+        self._result_param_keys = []
+        self._live_mode = False
+        self._clear_plot(self.value_plot)
+        self._clear_plot(self.loss_plot)
+        self._set_value_plot_label(self._plot_mode)
+        self.loss_plot.setLabel("bottom", "optimizer step")
+        self.loss_plot.setLabel("left", "loss")
+        self._render_shared_legend([])
+        self._schedule_plot_styles()
         self.step_slider.blockSignals(True)
         self.step_slider.setRange(0, 0)
         self.step_slider.setValue(0)
@@ -2946,11 +3100,6 @@ class InverseWindow(QMainWindow):
         index = min(max(int(index), 0), len(rows) - 1)
         self._active_result_index = index
         row = rows[index]
-        param = row.get("_param")
-        if param in self._param_views:
-            tab_index = self._param_order.index(param)
-            if self.plot_tabs.currentIndex() != tab_index:
-                self.plot_tabs.setCurrentIndex(tab_index)
         render_hook = getattr(
             self.plugin, "render_selected_result", None
         )
@@ -3025,6 +3174,7 @@ class InverseWindow(QMainWindow):
                 "points": [],
             }
         self._sync_parameter_tabs(param_keys)
+        self._live_mode = True
         self._render_live_views()
 
     def _on_live(self, event):
@@ -3059,8 +3209,10 @@ class InverseWindow(QMainWindow):
                 "initial_guess": dict(
                     event.get("initial_guess") or {}
                 ),
+                "points": [],
+                "trajectory": None,
             })
-        elif event_type == "evaluation":
+        elif event_type in ("evaluation", "trajectory"):
             buf = self._live_buffers.get(key)
             if buf is None:
                 params = [
@@ -3071,29 +3223,40 @@ class InverseWindow(QMainWindow):
                 buf = {
                     "int_idx": int_idx,
                     "pass_index": pass_index,
-                    "pass_name": f"Pass {pass_index}",
+                    "pass_name": (
+                        str(event.get("pass_name"))
+                        if event.get("pass_name")
+                        else f"Pass {pass_index}"
+                    ),
                     "param_keys": params,
                     "initial_guess": {},
                     "true": {},
                     "points": [],
+                    "trajectory": None,
                 }
                 self._live_buffers[key] = buf
-            try:
-                x_vals = [float(v) for v in (event.get("x") or [])]
-            except (TypeError, ValueError):
-                return
-            try:
-                loss_val = (
-                    float(event.get("loss"))
-                    if event.get("loss") is not None else None
-                )
-            except (TypeError, ValueError):
-                loss_val = None
-            buf["points"].append({
-                "step": len(buf["points"]),
-                "x": x_vals,
-                "loss": loss_val,
-            })
+            if event_type == "trajectory":
+                trajectory = event.get("trajectory")
+                if not isinstance(trajectory, dict):
+                    return
+                buf["trajectory"] = trajectory
+            else:
+                try:
+                    x_vals = [float(v) for v in (event.get("x") or [])]
+                except (TypeError, ValueError):
+                    return
+                try:
+                    loss_val = (
+                        float(event.get("loss"))
+                        if event.get("loss") is not None else None
+                    )
+                except (TypeError, ValueError):
+                    loss_val = None
+                buf["points"].append({
+                    "step": len(buf["points"]),
+                    "x": x_vals,
+                    "loss": loss_val,
+                })
         else:
             return
 
@@ -3104,158 +3267,104 @@ class InverseWindow(QMainWindow):
                     param_keys.append(param)
         if param_keys:
             self._sync_parameter_tabs(param_keys)
+            self._live_mode = True
             self._render_live_views()
 
-    def _render_live_views(self):
-        if not self._param_order:
-            return
-        colors = list(PALETTE)
-        for param in self._param_order:
-            view = self._param_views.get(param)
-            if view is None:
+    @staticmethod
+    def _live_true_value(buf, param):
+        true_map = buf.get("true") or {}
+        if not isinstance(true_map, dict):
+            true_map = {}
+        candidates = [
+            true_map.get(param),
+            true_map.get(f"{param}_true"),
+            buf.get(f"{param}_true"),
+        ]
+        for candidate in candidates:
+            try:
+                value = float(candidate)
+            except (TypeError, ValueError):
                 continue
-            value_plot = view["value"]
-            error_plot = view["error"]
-            loss_plot = view["loss"]
-            for plot in (value_plot, error_plot, loss_plot):
-                self._clear_plot(plot)
-            value_key, error_key, loss_key = self._param_plot_keys[param]
-            value_state = self.plot_settings.state(value_key)
-            error_state = self.plot_settings.state(error_key)
-            loss_state = self.plot_settings.state(loss_key)
-            self._ensure_plot_legend(value_plot)
-            self._ensure_plot_legend(loss_plot)
-            value_lw = trace_line_width(value_state, "standard")
-            loss_lw = trace_line_width(loss_state, "standard")
-            marker_size = trace_marker_size(value_state)
-            matching = [
-                buf for buf in self._live_buffers.values()
-                if param in (buf.get("param_keys") or [])
-            ]
-            matching.sort(key=lambda b: (
-                int(b.get("int_idx", 0)), int(b.get("pass_index", 0))
-            ))
-            x_max = 1.0
-            true_value = None
-            for buf in matching:
-                pass_index = int(buf.get("pass_index") or 1)
-                pass_name = str(buf.get("pass_name") or "")
-                color = colors[(pass_index - 1) % len(colors)]
-                pass_tag = f"Pass {pass_index}"
-                if pass_name:
-                    pass_tag += f" ({pass_name})"
-                params = list(buf.get("param_keys") or [])
-                if param not in params:
-                    continue
-                p_idx = params.index(param)
-                initial = (buf.get("initial_guess") or {}).get(param)
-                if initial is None:
-                    initial = (buf.get("true") or {}).get(
-                        f"{param}_initial_guess"
-                    )
-                try:
-                    initial = float(initial) if initial is not None else None
-                except (TypeError, ValueError):
-                    initial = None
-                points = list(buf.get("points") or [])
-                xs = []
-                ys = []
-                loss_x = []
-                loss_y = []
-                for point in points:
-                    x_vec = point.get("x") or []
-                    if p_idx < len(x_vec):
-                        xs.append(float(point.get("step", len(xs))))
-                        ys.append(float(x_vec[p_idx]))
-                    if point.get("loss") is not None:
-                        loss_x.append(float(point.get("step", len(loss_x))))
-                        loss_y.append(float(point["loss"]))
-                if ys:
-                    curve = value_plot.plot(
-                        xs,
-                        ys,
-                        pen=pg.mkPen(color, width=value_lw),
-                        symbol="o" if len(xs) <= 300 else None,
-                        symbolSize=marker_size,
-                        symbolBrush=color,
-                        symbolPen=color,
-                        name=f"{pass_tag}: evolution",
-                    )
-                    curve._trace_role = "standard"
-                    curve.setDynamicRangeLimit(None)
-                    x_max = max(x_max, max(xs))
-                    final_marker = value_plot.plot(
-                        [xs[-1]],
-                        [ys[-1]],
-                        pen=None,
-                        symbol="star",
-                        symbolSize=max(7.0, marker_size),
-                        symbolBrush=color,
-                        symbolPen=color,
-                        name=f"{pass_tag}: current",
-                    )
-                    final_marker.setDynamicRangeLimit(None)
-                if initial is not None:
-                    x_init = -0.5 if ys else 0.0
-                    marker = value_plot.plot(
-                        [x_init],
-                        [initial],
-                        pen=None,
-                        symbol="t1",
-                        symbolSize=max(6.0, marker_size),
-                        symbolBrush=color,
-                        symbolPen=color,
-                        name=f"{pass_tag}: initial guess",
-                    )
-                    marker.setDynamicRangeLimit(None)
-                true_candidate = (buf.get("true") or {}).get(param)
-                try:
-                    if true_candidate is not None:
-                        cand = float(true_candidate)
-                        if np.isfinite(cand):
-                            true_value = cand
-                except (TypeError, ValueError):
-                    pass
-                if loss_y:
-                    lcurve = loss_plot.plot(
-                        loss_x,
-                        loss_y,
-                        pen=pg.mkPen(color, width=loss_lw),
-                        symbol="o" if len(loss_x) <= 300 else None,
-                        symbolSize=marker_size,
-                        symbolBrush=color,
-                        symbolPen=color,
-                        name=f"{pass_tag}: loss",
-                    )
-                    lcurve._trace_role = "standard"
-                    lcurve.setDynamicRangeLimit(None)
-            if true_value is not None:
-                curve = value_plot.plot(
-                    [-0.5, x_max],
-                    [true_value, true_value],
-                    pen=pg.mkPen(
-                        MUTED, width=value_lw, style=Qt.PenStyle.DashLine
-                    ),
-                    name="True reference",
+            if np.isfinite(value):
+                return value
+        return None
+
+    @staticmethod
+    def _live_initial_value(buf, param):
+        initial = (buf.get("initial_guess") or {}).get(param)
+        true_map = buf.get("true") or {}
+        if initial is None and isinstance(true_map, dict):
+            initial = true_map.get(f"{param}_initial_guess")
+        try:
+            value = float(initial)
+        except (TypeError, ValueError):
+            return None
+        return value if np.isfinite(value) else None
+
+    def _plot_marker(self, plot, x, y, color, symbol, marker_size, name):
+        try:
+            x = float(x)
+            y = float(y)
+        except (TypeError, ValueError):
+            return None
+        if not (np.isfinite(x) and np.isfinite(y)):
+            return None
+        marker = plot.plot(
+            [x],
+            [y],
+            pen=None,
+            symbol=symbol,
+            symbolSize=max(7.0, marker_size),
+            symbolBrush=color,
+            symbolPen=color,
+            name=name,
+        )
+        marker._trace_role = "standard"
+        marker.setDynamicRangeLimit(None)
+        return marker
+
+    def _live_entries(self):
+        buffers = [
+            buf for buf in self._live_buffers.values()
+            if isinstance(buf, dict)
+        ]
+        buffers.sort(key=lambda b: (
+            int(b.get("int_idx", 0) or 0),
+            int(b.get("pass_index", 0) or 0),
+        ))
+        entries = []
+        for buf in buffers:
+            trajectory = buf.get("trajectory")
+            if not isinstance(trajectory, dict):
+                trajectory = self._fallback_trajectory_from_points(
+                    buf.get("points")
                 )
-                curve._trace_role = "reference"
-                curve.setDynamicRangeLimit(None)
-            value_plot.setTitle(f"{param}: value vs optimizer step")
-            value_plot.setLabel("bottom", "optimizer step / pseudo-time")
-            value_plot.setLabel("left", param)
-            apply_plot_trace_style(value_plot, value_state)
-            prune_all_nan_scatters(value_plot)
+            entries.append({
+                "int_idx": buf.get("int_idx", 0),
+                "pass_index": buf.get("pass_index", 1),
+                "pass_name": buf.get("pass_name"),
+                "param_keys": list(buf.get("param_keys") or []),
+                "initial_guess": dict(buf.get("initial_guess") or {}),
+                "true": dict(buf.get("true") or {}),
+                "trajectory": trajectory,
+            })
+        return entries
 
-            error_plot.setTitle(f"{param}: relative error")
-            error_plot.setLabel("bottom", "inference pass / condition")
-            error_plot.setLabel("left", "relative error")
-            apply_plot_trace_style(error_plot, error_state)
-
-            loss_plot.setTitle("Loss trajectory (live)")
-            loss_plot.setLabel("bottom", "global step")
-            loss_plot.setLabel("left", "loss")
-            apply_plot_trace_style(loss_plot, loss_state)
-            prune_all_nan_scatters(loss_plot)
+    def _render_live_views(self):
+        if not hasattr(self, "value_plot"):
+            return
+        entries = self._live_entries()
+        param_keys = list(getattr(self, "_param_order", []) or [])
+        for entry in entries:
+            for key in entry.get("param_keys") or []:
+                key = str(key).strip()
+                if key and key not in param_keys:
+                    param_keys.append(key)
+        if param_keys:
+            self._sync_parameter_tabs(param_keys)
+        self._render_trajectory_entries(
+            entries, list(getattr(self, "_param_order", []) or [])
+        )
 
     # ------------------------------------------------------------------ step slider
     def _on_step_changed(self, value):

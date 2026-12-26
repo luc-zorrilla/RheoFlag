@@ -1,6 +1,6 @@
 """Compatibility entry point for the filament inverse GUI window."""
 
-from gui_common.inverse_window import InverseWindow, _parse_gt_file
+from gui_common.inverse_window import InverseWindow
 
 
 class MainWindow(InverseWindow):
@@ -16,4 +16,4 @@ class MainWindow(InverseWindow):
         self._apply_pass_preset("single_pass")
 
 
-__all__ = ["MainWindow", "_parse_gt_file"]
+__all__ = ["MainWindow"]

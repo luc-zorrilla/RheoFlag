@@ -12,6 +12,7 @@ import json
 import pickle
 import signal
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -24,6 +25,10 @@ from inference.optimizers import (
     dual_annealing_optimizer,
     dual_annealing_optimizer_three_pass,
     identity_optimizer,
+    lbfgsb_optimizer,
+    nelder_mead_optimizer,
+    powell_optimizer,
+    slsqp_optimizer,
 )
 from inference.passes import PassSpec
 from inference.workflow import workflow_elastic_viscous_general
@@ -64,6 +69,10 @@ _OPTIMIZERS = {
     "basinhopping_optimizer": basinhopping_optimizer,
     "dual_annealing_optimizer": dual_annealing_optimizer,
     "dual_annealing_optimizer_three_pass": dual_annealing_optimizer_three_pass,
+    "lbfgsb_optimizer": lbfgsb_optimizer,
+    "nelder_mead_optimizer": nelder_mead_optimizer,
+    "powell_optimizer": powell_optimizer,
+    "slsqp_optimizer": slsqp_optimizer,
 }
 
 
@@ -225,6 +234,25 @@ def main():
         # limits are enforced inside the model via sim_params["T_sim_max"].
         timeout = max(60.0, t_sim_max * n_tasks * n_passes * 2.0)
 
+        live_states = {
+            "evaluation": {"last": 0.0, "count": 0},
+            "trajectory": {"last": 0.0, "count": 0},
+        }
+
+        def emit_live_throttled(event):
+            payload = dict(event or {})
+            state = live_states.get(payload.get("type"))
+            if state is not None:
+                state["count"] += 1
+                now = time.monotonic()
+                if (
+                    state["count"] > 1
+                    and now - state["last"] < 0.05
+                ):
+                    return
+                state["last"] = now
+            _emit_live(payload)
+
         captured = io.StringIO()
         old_handler = None
         if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
@@ -254,7 +282,7 @@ def main():
                     sim_time_params=sim_time_params,
                     t_sim_max=t_sim_max,
                     progress_callback=_emit_progress,
-                    live_callback=_emit_live,
+                    live_callback=emit_live_throttled,
                     ext_batch_mode=config.get("ext_batch_mode", None),
                     ext_param_rows=config.get("ext_param_rows", None),
                     sim_batch_mode=config.get("sim_batch_mode", None),

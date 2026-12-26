@@ -800,6 +800,185 @@ def basinhopping(func, x0, niter=100, T=1.0, stepsize=0.5,
     return res
 ### Optimization schemes
 
+def _trajectory_snapshot(
+    X_local,
+    F_local,
+    X_global,
+    F_global,
+    context_global=None,
+    accept_global=None,
+):
+    """Return a deep-copied trajectory dict compatible with final results."""
+    snapshot = {
+        "X_local": copy.deepcopy(list(X_local)),
+        "F_local": copy.deepcopy(list(F_local)),
+        "X_global": copy.deepcopy(list(X_global)),
+        "F_global": copy.deepcopy(list(F_global)),
+    }
+    if context_global is not None:
+        snapshot["context_global"] = copy.deepcopy(list(context_global))
+    if accept_global is not None:
+        snapshot["accept_global"] = copy.deepcopy(list(accept_global))
+    return snapshot
+
+
+def _emit_trajectory(trajectory_callback, *args, **kwargs):
+    if not callable(trajectory_callback):
+        return
+    try:
+        trajectory_callback(_trajectory_snapshot(*args, **kwargs))
+    except Exception:
+        pass
+
+
+def _scipy_local_optimizer(
+    objective,
+    x0,
+    bounds=None,
+    method="L-BFGS-B",
+    jac=None,
+    options=None,
+    trajectory_callback=None,
+):
+    """Shared wrapper for bound-compatible SciPy local minimizers."""
+    X_local = []
+    F_local = []
+    X_global = []
+    F_global = []
+    context_global = []
+
+    def capture(intermediate_result):
+        try:
+            x_value = np.asarray(intermediate_result.x, dtype=float)
+            f_value = float(intermediate_result.fun)
+        except AttributeError:
+            x_value = np.asarray(intermediate_result, dtype=float)
+            try:
+                f_value = float(objective(x_value))
+            except Exception:
+                f_value = np.nan
+        X_local.append(copy.deepcopy(x_value))
+        F_local.append(f_value)
+        _emit_trajectory(
+            trajectory_callback,
+            X_local, F_local, X_global, F_global, context_global,
+        )
+
+    result = minimize(
+        fun=objective,
+        x0=np.asarray(x0, dtype=float),
+        method=method,
+        jac=jac,
+        bounds=bounds,
+        callback=capture,
+        options=dict(options or {}),
+    )
+
+    # Ensure at least the final optimum is present even when no iteration
+    # callback fired (for example, when the initial point is already optimal).
+    final_x = np.asarray(result.x, dtype=float)
+    if not X_local or not np.allclose(
+        X_local[-1], final_x, rtol=1e-12, atol=1e-15, equal_nan=True
+    ):
+        X_local.append(copy.deepcopy(final_x))
+        F_local.append(float(getattr(result, "fun", np.nan)))
+
+    result.X_local = X_local
+    result.F_local = F_local
+    result.X_global = X_global
+    result.F_global = F_global
+    result.context_global = context_global
+    _emit_trajectory(
+        trajectory_callback,
+        X_local, F_local, X_global, F_global, context_global,
+    )
+    return result
+
+
+def lbfgsb_optimizer(
+    objective,
+    x0,
+    bounds=None,
+    options=None,
+    trajectory_callback=None,
+):
+    """Local L-BFGS-B minimization with bounded finite-difference gradients."""
+    defaults = {"maxiter": 2000, "ftol": 1e-8, "gtol": 1e-4}
+    defaults.update(options or {})
+    return _scipy_local_optimizer(
+        objective,
+        x0,
+        bounds=bounds,
+        method="L-BFGS-B",
+        jac="3-point",
+        options=defaults,
+        trajectory_callback=trajectory_callback,
+    )
+
+
+def nelder_mead_optimizer(
+    objective,
+    x0,
+    bounds=None,
+    options=None,
+    trajectory_callback=None,
+):
+    """Local derivative-free Nelder-Mead minimization."""
+    defaults = {"maxiter": 4000, "xatol": 1e-6, "fatol": 1e-8}
+    defaults.update(options or {})
+    return _scipy_local_optimizer(
+        objective,
+        x0,
+        bounds=bounds,
+        method="Nelder-Mead",
+        jac=None,
+        options=defaults,
+        trajectory_callback=trajectory_callback,
+    )
+
+
+def powell_optimizer(
+    objective,
+    x0,
+    bounds=None,
+    options=None,
+    trajectory_callback=None,
+):
+    """Local derivative-free Powell minimization."""
+    defaults = {"maxiter": 2000, "xtol": 1e-6, "ftol": 1e-8}
+    defaults.update(options or {})
+    return _scipy_local_optimizer(
+        objective,
+        x0,
+        bounds=bounds,
+        method="Powell",
+        jac=None,
+        options=defaults,
+        trajectory_callback=trajectory_callback,
+    )
+
+
+def slsqp_optimizer(
+    objective,
+    x0,
+    bounds=None,
+    options=None,
+    trajectory_callback=None,
+):
+    """Local SLSQP minimization respecting parameter bounds."""
+    defaults = {"maxiter": 500, "ftol": 1e-8}
+    defaults.update(options or {})
+    return _scipy_local_optimizer(
+        objective,
+        x0,
+        bounds=bounds,
+        method="SLSQP",
+        jac=None,
+        options=defaults,
+        trajectory_callback=trajectory_callback,
+    )
+
+
 def identity_optimizer(
     objective,
     x0,
@@ -846,6 +1025,7 @@ def basinhopping_optimizer(
     bounds=None,
     local_minimizer_kwargs: Dict[str, Any] = None,
     global_minimizer_kwargs: Dict[str, Any] = None,
+    trajectory_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ):
     """
     Basin-hopping with local minimization (L-BFGS-B by default).
@@ -946,6 +1126,10 @@ def basinhopping_optimizer(
         f = fun(x)
         X_local.append([x])
         F_local.append([f])
+        _emit_trajectory(
+            trajectory_callback,
+            X_local, F_local, X_global, F_global, None, accept_global,
+        )
         
         result_minimize = minimize(
             fun, x0, args=args, method=method, jac=jac, hess=hess, hessp=hessp,
@@ -963,6 +1147,10 @@ def basinhopping_optimizer(
         f_loc = copy.deepcopy(intermediate_result.fun)
         X_local[-1].append(x_loc)
         F_local[-1].append(f_loc)
+        _emit_trajectory(
+            trajectory_callback,
+            X_local, F_local, X_global, F_global, None, accept_global,
+        )
     
     # --- Callback for global minimizer (basin-hopping) ---
     def global_callback_function(x, f, accept):
@@ -970,6 +1158,10 @@ def basinhopping_optimizer(
         X_global.append(copy.deepcopy(x))
         F_global.append(copy.deepcopy(f))
         accept_global.append(accept)
+        _emit_trajectory(
+            trajectory_callback,
+            X_local, F_local, X_global, F_global, None, accept_global,
+        )
         
         # Early stopping if tolerance reached
         if f < tol:
@@ -1014,6 +1206,10 @@ def basinhopping_optimizer(
     ret.X_global = X_global
     ret.F_global = F_global
     ret.accept_global = accept_global
+    _emit_trajectory(
+        trajectory_callback,
+        X_local, F_local, X_global, F_global, None, accept_global,
+    )
     
     return ret
 
@@ -1100,6 +1296,7 @@ def dual_annealing_optimizer(
     local_minimizer_kwargs: Dict[str, Any] = None,
     global_minimizer_kwargs: Dict[str, Any] = None,
     use_log10_bounded_transform: bool = True,
+    trajectory_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ):
     """
     Dual annealing with optional post-optimization local minimization (L-BFGS-B by default).
@@ -1233,12 +1430,16 @@ def dual_annealing_optimizer(
 
         print(f"{context_dict[context]}, x = {format_array(x_original)}, f = {f:.1e}")
         if context == 1:  # Local search detected minimum
-            X_local.append(copy.deepcopy(x))
+            X_local.append(copy.deepcopy(x_original))
             F_local.append(copy.deepcopy(f))
         else: # context == 0 or 2 (annealing or dual annealing process)
-            X_global.append(copy.deepcopy(x))
+            X_global.append(copy.deepcopy(x_original))
             F_global.append(copy.deepcopy(f))
             context_global.append(context)
+        _emit_trajectory(
+            trajectory_callback,
+            X_local, F_local, X_global, F_global, context_global,
+        )
         
         # Early stopping if tolerance reached
         if f < tol:
@@ -1312,6 +1513,10 @@ def dual_annealing_optimizer(
     ret.F_local = F_local
     ret.context_global = context_global
     ret.transform_info = transform_info
+    _emit_trajectory(
+        trajectory_callback,
+        X_local, F_local, X_global, F_global, context_global,
+    )
 
     # --- Success if early stop ---
     if early_stop['flag']:
@@ -1453,6 +1658,7 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
     seed: int = None,        
     early_stop_ftol: float = 1e-14,
     pass2_reduction_factor: float = 1,  # NEW: log10 order-of-magnitude reduction
+    trajectory_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ):
     """
     Three-pass optimization strategy with early stopping and reduced Pass 2 bounds:
@@ -1521,6 +1727,14 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
     print(f"  Best loss: {f_best_pass1:.2e}")
     print(f"  Best x: {format_array(x_best_pass1)}")
     print(f"  Best start ID: {result_pass1.best_start_id}")
+    _emit_trajectory(
+        trajectory_callback,
+        getattr(result_pass1, 'X_local', []),
+        getattr(result_pass1, 'F_local', []),
+        getattr(result_pass1, 'X_global', []),
+        getattr(result_pass1, 'F_global', []),
+        getattr(result_pass1, 'context_global', []),
+    )
 
     early_stop_triggered = False
     result_pass2 = None
@@ -1585,6 +1799,44 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
 
         x_best_for_pass3 = x_best_pass2
 
+    # Snapshot cumulative trajectory after passes 1 and 2 before refinement.
+    base_X_global = []
+    base_F_global = []
+    base_X_local = []
+    base_F_local = []
+    base_context_global = []
+    for pass_result in (result_pass1, result_pass2):
+        if pass_result is None:
+            continue
+        if hasattr(pass_result, 'X_global') and pass_result.X_global:
+            base_X_global.extend(pass_result.X_global)
+            base_F_global.extend(pass_result.F_global)
+            if hasattr(pass_result, 'context_global'):
+                base_context_global.extend(pass_result.context_global)
+        if hasattr(pass_result, 'X_local') and pass_result.X_local:
+            base_X_local.extend(pass_result.X_local)
+            base_F_local.extend(pass_result.F_local)
+    _emit_trajectory(
+        trajectory_callback,
+        base_X_local, base_F_local,
+        base_X_global, base_F_global,
+        base_context_global,
+    )
+
+    def pass3_trajectory_callback(snapshot):
+        if not callable(trajectory_callback):
+            return
+        extra_local = list(snapshot.get('X_local') or [])
+        extra_f_local = list(snapshot.get('F_local') or [])
+        _emit_trajectory(
+            trajectory_callback,
+            list(base_X_local) + extra_local,
+            list(base_F_local) + extra_f_local,
+            base_X_global,
+            base_F_global,
+            base_context_global,
+        )
+
     print("\n" + "-"*70)
     print("PASS 3: Local optimization (L-BFGS-B) - Final refinement")
     if early_stop_triggered:
@@ -1597,6 +1849,7 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
         objective=objective,
         x0=x_best_for_pass3,
         bounds=bounds,  # Use ORIGINAL bounds for Pass 3
+        trajectory_callback=pass3_trajectory_callback,
     )
 
     x_best_pass3 = result_pass3.x
@@ -1674,6 +1927,12 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
         context_global=context_global_all,
         transform_info=result_pass2.transform_info if (result_pass2 is not None and hasattr(result_pass2, 'transform_info')) else {'enabled': False},
     )
+    _emit_trajectory(
+        trajectory_callback,
+        X_local_all, F_local_all,
+        X_global_all, F_global_all,
+        context_global_all,
+    )
 
     # Attach three-pass specific data
     final_result.result_pass1 = result_pass1
@@ -1738,6 +1997,7 @@ def _refine_with_lbfgsb_tight(
     objective,
     x0,
     bounds,
+    trajectory_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ):
     """
     Refine a solution using L-BFGS-B with tight tolerances (Pass 3).
@@ -1765,10 +2025,20 @@ def _refine_with_lbfgsb_tight(
     X_local = []
     F_local = []
 
-    def callback_lbfgsb(xk):
+    def callback_lbfgsb(intermediate_result):
         """Callback to track iterations"""
+        try:
+            xk = np.asarray(intermediate_result.x, dtype=float)
+            fk = float(intermediate_result.fun)
+        except AttributeError:
+            xk = np.asarray(intermediate_result, dtype=float)
+            fk = float(objective(xk))
         X_local.append(copy.deepcopy(xk))
-        F_local.append(objective(xk))
+        F_local.append(fk)
+        _emit_trajectory(
+            trajectory_callback,
+            X_local, F_local, [], [], [],
+        )
 
     result = minimize(
         fun=objective,
@@ -1792,13 +2062,24 @@ def _refine_with_lbfgsb_tight(
     print(f"  Iterations: {result.nit}")
     print(f"  Function evaluations: {result.nfev}")
 
-    # Attach trajectory info
+    # Attach trajectory info (include the final optimum even if no callback
+    # fired, e.g. when the starting point is already optimal).
+    final_x = np.asarray(result.x, dtype=float)
+    if not X_local or not np.allclose(
+        X_local[-1], final_x, rtol=1e-12, atol=1e-15, equal_nan=True
+    ):
+        X_local.append(copy.deepcopy(final_x))
+        F_local.append(float(getattr(result, 'fun', np.nan)))
     result.X_local = X_local
     result.F_local = F_local
     result.X_global = []  # L-BFGS-B is local only
     result.F_global = []
     result.context_global = []
     result.transform_info = {'enabled': False}
+    _emit_trajectory(
+        trajectory_callback,
+        X_local, F_local, [], [], [],
+    )
 
     return result
 

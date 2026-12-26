@@ -12,8 +12,10 @@ can also be requested on-demand at any parameter vector via
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from functools import partial
+import inspect
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -112,6 +114,8 @@ class InferenceEngine:
         reduced_model = self._make_reduced_model(ground_truth_int_params, param_keys)
 
         eval_count = 0
+        evaluation_history = []
+        latest_trajectory = {"value": None}
 
         def objective(param_vector: np.ndarray) -> float:
             nonlocal eval_count
@@ -125,22 +129,60 @@ class InferenceEngine:
                 losses.append(self.loss_fn(predicted, gt))
             valid = [l for l in losses if np.isfinite(l)]
             loss = float(sum(valid)) if valid else np.inf
+            x_values = [
+                float(np.asarray(param_vector, dtype=float)[i])
+                for i in range(len(param_keys))
+            ]
+            eval_count += 1
+            evaluation_history.append({
+                "x": list(x_values),
+                "loss": loss,
+            })
             if live_callback is not None:
-                eval_count += 1
                 try:
                     live_callback({
                         "type": "evaluation",
                         "step": eval_count,
                         "param_keys": list(param_keys),
-                        "x": [
-                            float(np.asarray(param_vector, dtype=float)[i])
-                            for i in range(len(param_keys))
-                        ],
+                        "x": x_values,
                         "loss": loss,
                     })
                 except Exception:
                     pass
             return loss
+
+        # Wire structured optimizer trajectory snapshots when the optimizer
+        # explicitly accepts ``trajectory_callback``.  The check is based on
+        # the callable signature so arbitrary plugin optimizers stay generic.
+        supports_trajectory = _supports_trajectory_callback(self.optimizer)
+        if supports_trajectory:
+            user_trajectory_callback = optimizer_kwargs.get(
+                "trajectory_callback"
+            )
+
+            def trajectory_bridge(snapshot):
+                if callable(user_trajectory_callback):
+                    try:
+                        user_trajectory_callback(snapshot)
+                    except Exception:
+                        pass
+                if not isinstance(snapshot, dict):
+                    return
+                if not _trajectory_has_points(snapshot):
+                    return
+                snapshot_copy = copy.deepcopy(snapshot)
+                latest_trajectory["value"] = snapshot_copy
+                if live_callback is not None:
+                    try:
+                        live_callback({
+                            "type": "trajectory",
+                            "param_keys": list(param_keys),
+                            "trajectory": copy.deepcopy(snapshot_copy),
+                        })
+                    except Exception:
+                        pass
+
+            optimizer_kwargs["trajectory_callback"] = trajectory_bridge
 
         # Run optimization
         opt_result = self.optimizer(objective, x0, **optimizer_kwargs)
@@ -149,7 +191,12 @@ class InferenceEngine:
         message = str(getattr(opt_result, "message", ""))
         n_iter = int(getattr(opt_result, "nit", 0) or 0)
         x_opt = np.asarray(getattr(opt_result, "x", x0), dtype=float)
-        fun_opt = float(getattr(opt_result, "fun", objective(x0)))
+        fun_attr = getattr(opt_result, "fun", None)
+        fun_opt = (
+            float(fun_attr)
+            if fun_attr is not None
+            else float(objective(x0))
+        )
 
         # Build inferred params dict
         inferred_params = {key: float(x_opt[i]) for i, key in enumerate(param_keys)}
@@ -177,6 +224,27 @@ class InferenceEngine:
 
         # ---- Trajectory ----
         trajectory = self._extract_trajectory(opt_result)
+        if not _trajectory_has_points(trajectory):
+            trajectory = latest_trajectory["value"]
+        if not _trajectory_has_points(trajectory) and evaluation_history:
+            # Fallback for optimizers without trajectory callbacks: the
+            # evaluation history is also what live evaluation events emit, so
+            # final and live plots stay consistent.
+            trajectory = {
+                "X_global": [item["x"] for item in evaluation_history],
+                "F_global": [item["loss"] for item in evaluation_history],
+                "X_local": [],
+                "F_local": [],
+            }
+        if _trajectory_has_points(trajectory) and live_callback is not None:
+            try:
+                live_callback({
+                    "type": "trajectory",
+                    "param_keys": list(param_keys),
+                    "trajectory": copy.deepcopy(trajectory),
+                })
+            except Exception:
+                pass
 
         return InferenceResult(
             params=inferred_params,
@@ -347,6 +415,43 @@ class _VectorizeFunctional:
         return np.atleast_1d(np.asarray(self.func(x), dtype=float)).reshape(self.m)
 
 
+def _trajectory_has_points(trajectory) -> bool:
+    """True when a trajectory dict contains at least one parameter vector."""
+    if not isinstance(trajectory, dict):
+        return False
+
+    def _has_vector(value) -> bool:
+        if isinstance(value, np.ndarray):
+            return value.ndim >= 1 and value.size > 0
+        if isinstance(value, (list, tuple)):
+            if not value:
+                return False
+            if all(isinstance(v, (int, float, np.number)) for v in value):
+                return True
+            return any(_has_vector(v) for v in value)
+        return False
+
+    return any(
+        _has_vector(trajectory.get(key))
+        for key in ("X_global", "X_local")
+    )
+
+
+def _supports_trajectory_callback(optimizer) -> bool:
+    """Return True when ``optimizer`` explicitly accepts trajectory_callback."""
+    try:
+        signature = inspect.signature(optimizer)
+    except (TypeError, ValueError):
+        return False
+    parameter = signature.parameters.get("trajectory_callback")
+    if parameter is None:
+        return False
+    return parameter.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
 def _default_optimizer_kwargs(optimizer, bounds_builder=None) -> Dict[str, Any]:
     """Build default optimizer kwargs for known optimizers (mirrors the old
     ``make_optimizer_kwargs``). Bounds use a 1-element placeholder; callers
@@ -382,6 +487,26 @@ def _default_optimizer_kwargs(optimizer, bounds_builder=None) -> Dict[str, Any]:
         return {"bounds": _placeholder(),
                 "local_minimizer_kwargs": local,
                 "global_minimizer_kwargs": dual_annealing_kwargs}
+    if name == "lbfgsb_optimizer":
+        return {
+            "bounds": _placeholder(),
+            "options": {"maxiter": 2000, "ftol": 1e-8, "gtol": 1e-4},
+        }
+    if name == "nelder_mead_optimizer":
+        return {
+            "bounds": _placeholder(),
+            "options": {"maxiter": 4000, "xatol": 1e-6, "fatol": 1e-8},
+        }
+    if name == "powell_optimizer":
+        return {
+            "bounds": _placeholder(),
+            "options": {"maxiter": 2000, "xtol": 1e-6, "ftol": 1e-8},
+        }
+    if name == "slsqp_optimizer":
+        return {
+            "bounds": _placeholder(),
+            "options": {"maxiter": 500, "ftol": 1e-8},
+        }
     # Plain scipy minimize-style: pass bounds + a couple of options
     return {"bounds": _placeholder(), "options": {"maxiter": 200}}
 

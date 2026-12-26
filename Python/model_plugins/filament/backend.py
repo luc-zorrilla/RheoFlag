@@ -22,6 +22,10 @@ from inference.optimizers import (
     dual_annealing_optimizer,
     dual_annealing_optimizer_three_pass,
     identity_optimizer,
+    lbfgsb_optimizer,
+    nelder_mead_optimizer,
+    powell_optimizer,
+    slsqp_optimizer,
 )
 from inference.passes import PassSpec
 from inference.workflow import workflow_elastic_viscous_general
@@ -32,6 +36,10 @@ _OPTIMIZERS = {
     "basinhopping_optimizer": basinhopping_optimizer,
     "dual_annealing_optimizer": dual_annealing_optimizer,
     "dual_annealing_optimizer_three_pass": dual_annealing_optimizer_three_pass,
+    "lbfgsb_optimizer": lbfgsb_optimizer,
+    "nelder_mead_optimizer": nelder_mead_optimizer,
+    "powell_optimizer": powell_optimizer,
+    "slsqp_optimizer": slsqp_optimizer,
 }
 
 
@@ -252,22 +260,27 @@ def run_inference(
         if progress is not None:
             progress(text)
 
-    live_state = {"last": 0.0, "count": 0}
+    live_states = {
+        "evaluation": {"last": 0.0, "count": 0},
+        "trajectory": {"last": 0.0, "count": 0},
+    }
 
     def emit_live(event):
         if live is None:
             return
         try:
             payload = dict(event or {})
-            if payload.get("type") == "evaluation":
-                live_state["count"] += 1
+            kind = payload.get("type")
+            state = live_states.get(kind)
+            if state is not None:
+                state["count"] += 1
                 now = time.monotonic()
                 if (
-                    live_state["count"] > 1
-                    and now - live_state["last"] < 0.05
+                    state["count"] > 1
+                    and now - state["last"] < 0.05
                 ):
                     return
-                live_state["last"] = now
+                state["last"] = now
             live(payload)
         except Exception:
             pass

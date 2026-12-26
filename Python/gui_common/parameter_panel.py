@@ -31,6 +31,10 @@ LABEL_WIDTH = 168
 EDITOR_WIDTH = 80
 ROW_HEIGHT = 22
 
+COMPACT_LABEL_WIDTH = 158
+COMPACT_EDITOR_WIDTH = 68
+COMPACT_ROW_HEIGHT = 20
+
 
 def format_value(value: float) -> str:
     if value == 0:
@@ -41,7 +45,8 @@ def format_value(value: float) -> str:
 class ParameterPanel(QWidget):
     valueChanged = Signal(dict)
 
-    def __init__(self, schema=None, parent=None, *, widget_factories=None):
+    def __init__(self, schema=None, parent=None, *, widget_factories=None,
+                 compact=False):
         super().__init__(parent)
         if schema is None:
             schema = ParameterSchema()
@@ -52,6 +57,17 @@ class ParameterPanel(QWidget):
         self._spec_by_key = {spec.key: spec for spec in self.specs}
         self._widget_factories = dict(widget_factories or {})
         self._links = list(schema.links)
+        self._compact = bool(compact)
+        self._label_width = (
+            COMPACT_LABEL_WIDTH if self._compact else LABEL_WIDTH
+        )
+        self._editor_width = (
+            COMPACT_EDITOR_WIDTH if self._compact else EDITOR_WIDTH
+        )
+        self._row_height = (
+            COMPACT_ROW_HEIGHT if self._compact else ROW_HEIGHT
+        )
+        self._label_font_px = 12 if self._compact else 14
         self._rows = {}
         self._values = {}
         self._group_boxes = {}
@@ -164,14 +180,22 @@ class ParameterPanel(QWidget):
     # ---- UI construction ---------------------------------------------------
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(4, 4, 4, 4)
-        root.setSpacing(6)
+        if self._compact:
+            root.setContentsMargins(1, 1, 1, 1)
+            root.setSpacing(3)
+        else:
+            root.setContentsMargins(4, 4, 4, 4)
+            root.setSpacing(6)
 
         for group in self.schema.groups:
             box = QGroupBox(group.label)
             layout = QVBoxLayout(box)
-            layout.setContentsMargins(2, 8, 2, 3)
-            layout.setSpacing(3)
+            if self._compact:
+                layout.setContentsMargins(1, 4, 1, 1)
+                layout.setSpacing(2)
+            else:
+                layout.setContentsMargins(2, 8, 2, 3)
+                layout.setSpacing(3)
             root.addWidget(box)
             self._group_boxes[group.key] = box
             self._group_layouts[group.key] = layout
@@ -191,13 +215,17 @@ class ParameterPanel(QWidget):
         frame = QFrame()
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(3 if self._compact else 4)
 
         label = QLabel()
         label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText(md_latex(spec.label, color=TEXT, font_px=14))
-        label.setFixedWidth(LABEL_WIDTH)
-        label.setMinimumHeight(ROW_HEIGHT)
+        label.setText(md_latex(
+            spec.label, color=TEXT, font_px=self._label_font_px
+        ))
+        label.setFixedWidth(self._label_width)
+        label.setMinimumHeight(self._row_height)
+        if self._compact:
+            label.setStyleSheet("font-size: 12px;")
         tooltip = spec.tooltip or f"**`{spec.key}`**"
         label.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
         layout.addWidget(label)
@@ -227,13 +255,17 @@ class ParameterPanel(QWidget):
         frame = QFrame()
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(3 if self._compact else 4)
 
         label = QLabel()
         label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText(md_latex(spec.label, color=TEXT, font_px=14))
-        label.setFixedWidth(LABEL_WIDTH)
-        label.setMinimumHeight(ROW_HEIGHT)
+        label.setText(md_latex(
+            spec.label, color=TEXT, font_px=self._label_font_px
+        ))
+        label.setFixedWidth(self._label_width)
+        label.setMinimumHeight(self._row_height)
+        if self._compact:
+            label.setStyleSheet("font-size: 12px;")
         if spec.periodic:
             range_text = (
                 f"[{format_value(spec.lo)}, {format_value(spec.hi)})"
@@ -287,7 +319,7 @@ class ParameterPanel(QWidget):
         control.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
 
         editor = QLineEdit()
-        editor.setFixedWidth(EDITOR_WIDTH)
+        editor.setFixedWidth(self._editor_width)
         editor.setAlignment(Qt.AlignmentFlag.AlignRight)
         editor.setText(format_value(spec.default / spec.display_scale))
         editor.setToolTip(md_latex(

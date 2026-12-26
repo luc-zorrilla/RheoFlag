@@ -820,3 +820,310 @@ def test_workflow_summary_records_pass_metadata_and_initial_guesses():
     assert [e["initial_guess"] for e in starts] == [
         {"int_params": 4.0}, {"int_params": 5.0}
     ]
+
+
+def test_backend_and_remote_optimizer_maps_include_local_optimizers():
+    from inference import optimizers
+    from inference.inverse_gui import remote_inference
+    from model_plugins.filament import backend
+    from model_plugins.filament.plugin import FilamentInversePlugin
+
+    expected = {
+        "identity_optimizer",
+        "basinhopping_optimizer",
+        "dual_annealing_optimizer",
+        "dual_annealing_optimizer_three_pass",
+        "lbfgsb_optimizer",
+        "nelder_mead_optimizer",
+        "powell_optimizer",
+        "slsqp_optimizer",
+    }
+    for mapping in (backend._OPTIMIZERS, remote_inference._OPTIMIZERS):
+        assert expected <= set(mapping)
+        for name in expected:
+            assert mapping[name] is getattr(optimizers, name)
+    plugin_options = set(FilamentInversePlugin().optimizer_options())
+    assert {
+        "lbfgsb_optimizer",
+        "nelder_mead_optimizer",
+        "powell_optimizer",
+        "slsqp_optimizer",
+    } <= plugin_options
+    assert plugin_options <= set(backend._OPTIMIZERS)
+    assert plugin_options <= set(remote_inference._OPTIMIZERS)
+
+
+def test_backend_run_inference_throttles_trajectory_independently():
+    from unittest.mock import patch
+
+    from model_plugins.filament import backend
+
+    live_events = []
+    captured = {}
+
+    def fake_workflow(**kwargs):
+        captured.update(kwargs)
+        callback = kwargs["live_callback"]
+        callback({
+            "type": "pass_start",
+            "pass_index": 1,
+            "pass_name": "Sp4",
+            "param_keys": ["Sp4"],
+            "initial_guess": {"Sp4": 0.25},
+            "n_conditions": 1,
+        })
+        callback({
+            "type": "evaluation",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.1],
+            "loss": 4.0,
+            "step": 1,
+        })
+        callback({
+            "type": "evaluation",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.2],
+            "loss": 3.0,
+            "step": 2,
+        })
+        callback({
+            "type": "trajectory",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "trajectory": {"X_local": [[0.1]]},
+        })
+        callback({
+            "type": "evaluation",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "x": [0.3],
+            "loss": 2.0,
+            "step": 3,
+        })
+        callback({
+            "type": "trajectory",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "trajectory": {"X_local": [[0.1], [0.2]]},
+        })
+        callback({
+            "type": "trajectory",
+            "pass_index": 1,
+            "param_keys": ["Sp4"],
+            "trajectory": {"X_local": [[0.1], [0.2], [0.3]]},
+        })
+        return {
+            "results_summary": [{"pass_index": 1, "Sp4_true": 1.0}],
+            "int_param_ranges": {"Sp4": [1.0]},
+            "ext_param_ranges": {"A": [1e-3]},
+            "n_conditions": 1,
+            "passed": 1,
+            "failed": 0,
+        }
+
+    config = {
+        "passes": [{
+            "name": "Sp4",
+            "params": ["Sp4"],
+            "data_filter": "all",
+            "fixed_params": {},
+            "initial_guess": {"Sp4": 0.25},
+        }],
+        "int_param_ranges": {"Sp4": [1.0]},
+        "ext_batch_mode": "rows",
+        "ext_param_rows": [{"A": 1e-3, "w0": 0.0, "psi": 1.5}],
+        "sim_batch_mode": "product",
+        "sim_param_ranges": {
+            "T_min": [0.0],
+            "T_max": [10.0],
+            "N_T": [5],
+            "T_sim_max": [20.0],
+        },
+        "combine_mode": "one_to_one",
+        "optimizer": "lbfgsb_optimizer",
+        "t_sim_max": 1.0,
+    }
+    with (
+        patch(
+            "model_plugins.filament.backend."
+            "workflow_elastic_viscous_general",
+            side_effect=fake_workflow,
+        ),
+        patch(
+            "model_plugins.filament.backend.time.monotonic",
+            side_effect=[10.0, 10.01, 10.02, 10.06, 10.03, 10.08],
+        ) as monotonic,
+    ):
+        result = backend.run_inference(
+            config,
+            live=live_events.append,
+        )
+
+    assert monotonic.call_count == 6
+    assert captured["optimizer"].__name__ == "lbfgsb_optimizer"
+    assert [e["type"] for e in live_events] == [
+        "pass_start",
+        "evaluation",
+        "trajectory",
+        "evaluation",
+        "trajectory",
+    ]
+    assert [
+        e["x"] for e in live_events if e["type"] == "evaluation"
+    ] == [[0.1], [0.3]]
+    assert [
+        e["trajectory"]["X_local"]
+        for e in live_events if e["type"] == "trajectory"
+    ] == [
+        [[0.1]],
+        [[0.1], [0.2], [0.3]],
+    ]
+    assert result["passed"] == 1
+
+
+def test_remote_inference_main_throttles_live_trajectory_and_evaluation():
+    import base64
+    import io
+    import json
+    import pickle
+    from unittest.mock import patch
+
+    from inference.inverse_gui import remote_inference
+
+    fake_stdout = io.StringIO()
+    fake_stderr = io.StringIO()
+    captured = {}
+
+    def fake_workflow(**kwargs):
+        captured.update(kwargs)
+        callback = kwargs["live_callback"]
+        callback({
+            "type": "pass_start",
+            "pass_index": 1,
+            "pass_name": "Sp4",
+            "param_keys": ["Sp4"],
+            "initial_guess": {"Sp4": 0.25},
+            "n_conditions": 1,
+        })
+        callback({
+            "type": "evaluation",
+            "x": [0.1],
+            "loss": 4.0,
+            "step": 1,
+        })
+        callback({
+            "type": "evaluation",
+            "x": [0.2],
+            "loss": 3.0,
+            "step": 2,
+        })
+        callback({
+            "type": "trajectory",
+            "trajectory": {"X_local": [[0.1]]},
+        })
+        callback({
+            "type": "evaluation",
+            "x": [0.3],
+            "loss": 2.0,
+            "step": 3,
+        })
+        callback({
+            "type": "trajectory",
+            "trajectory": {"X_local": [[0.1], [0.2]]},
+        })
+        callback({
+            "type": "trajectory",
+            "trajectory": {"X_local": [[0.1], [0.2], [0.3]]},
+        })
+        return {
+            "results_summary": [{"pass_index": 1}],
+            "int_param_ranges": {"Sp4": [1.0]},
+            "ext_param_ranges": {"A": [1e-3]},
+            "n_conditions": 1,
+            "passed": 1,
+            "failed": 0,
+        }
+
+    payload = {
+        "config": {
+            "passes": [{
+                "name": "Sp4",
+                "params": ["Sp4"],
+                "data_filter": "all",
+                "fixed_params": {},
+                "initial_guess": {"Sp4": 0.25},
+            }],
+            "int_param_ranges": {"Sp4": [1.0]},
+            "ext_batch_mode": "rows",
+            "ext_param_rows": [{"A": 1e-3, "w0": 0.0, "psi": 1.5}],
+            "sim_batch_mode": "product",
+            "sim_param_ranges": {
+                "T_min": [0.0],
+                "T_max": [10.0],
+                "N_T": [5],
+                "T_sim_max": [20.0],
+            },
+            "combine_mode": "one_to_one",
+            "optimizer": "slsqp_optimizer",
+            "t_sim_max": 1.0,
+        }
+    }
+    with (
+        patch(
+            "inference.inverse_gui.remote_inference."
+            "workflow_elastic_viscous_general",
+            side_effect=fake_workflow,
+        ),
+        patch.object(remote_inference, "_REAL_STDOUT", fake_stdout),
+        patch.object(remote_inference, "_REAL_STDERR", fake_stderr),
+        patch(
+            "inference.inverse_gui.remote_inference.time.monotonic",
+            side_effect=[10.0, 10.01, 10.02, 10.06, 10.03, 10.08],
+        ) as monotonic,
+        patch(
+            "inference.inverse_gui.remote_inference.sys.stdin",
+            io.StringIO(json.dumps(payload)),
+        ),
+    ):
+        rc = remote_inference.main()
+
+    assert rc == 0
+    assert fake_stderr.getvalue() == ""
+    assert monotonic.call_count == 6
+    assert captured["optimizer"].__name__ == "slsqp_optimizer"
+
+    stdout_lines = fake_stdout.getvalue().splitlines()
+    live = [
+        pickle.loads(base64.b64decode(line[len("__LIVE__"):]))
+        for line in stdout_lines
+        if line.startswith("__LIVE__")
+    ]
+    assert [e["type"] for e in live] == [
+        "pass_start",
+        "evaluation",
+        "trajectory",
+        "evaluation",
+        "trajectory",
+    ]
+    assert [
+        e["x"] for e in live if e["type"] == "evaluation"
+    ] == [[0.1], [0.3]]
+    assert [
+        e["trajectory"]["X_local"]
+        for e in live if e["type"] == "trajectory"
+    ] == [
+        [[0.1]],
+        [[0.1], [0.2], [0.3]],
+    ]
+
+    result_lines = [
+        line for line in stdout_lines if line.startswith("__RESULT__")
+    ]
+    assert len(result_lines) == 1
+    result = pickle.loads(
+        base64.b64decode(result_lines[0][len("__RESULT__"):])
+    )
+    assert result["passed"] == 1
+    assert result["inference_mode"] == "single_inference"

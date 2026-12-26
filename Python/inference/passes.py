@@ -162,6 +162,10 @@ def run_passes(
         List of :class:`InferenceResult`, one per pass.
     """
     results: List[InferenceResult] = []
+    # Carry inferred parameters from earlier passes into later passes as part
+    # of the working internal-parameter state.  Fixed overrides remain local
+    # to the pass in which they are declared.
+    working_int_params = dict(ground_truth_int_params)
 
     for configured_index, spec in enumerate(pass_specs, start=1):
         # A pass with nothing to infer (e.g. an elastic pass when only viscous
@@ -216,9 +220,10 @@ def run_passes(
         engine.ext_params_list = ext_list
         engine.sim_params_list = sim_list
 
-        # Apply this pass's fixed parameters on top of the ground truth so that
-        # e.g. the elastic pass forces viscous params to zero.
-        gt_for_pass = dict(ground_truth_int_params)
+        # Apply this pass's fixed parameters on top of the working state so
+        # that e.g. the elastic pass forces viscous params to zero while a
+        # later viscous pass sees the elastic parameters inferred earlier.
+        gt_for_pass = dict(working_int_params)
         gt_for_pass.update(spec.fixed_params)
 
         pass_live_callback = None
@@ -247,6 +252,11 @@ def run_passes(
         result.n_conditions = len(pass_entries)
         result.ext_params_list = [dict(e.ext_params) for e in pass_entries]
         result.sim_params_list = [dict(e.sim_params) for e in pass_entries]
+        # Infer parameters for subsequent passes.  Only keys actually inferred
+        # in this pass are carried forward; fixed overrides stay per-pass.
+        for key in pass_keys:
+            if key in result.params:
+                working_int_params[key] = result.params[key]
         results.append(result)
 
     return results

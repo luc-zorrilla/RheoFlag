@@ -1216,7 +1216,7 @@ class FilamentInversePlugin:
         return InferenceConfig(
             true_params=true_vals,
             initial_kind=str(true_vals.get("initial_kind", "Straight")),
-            passes=[dict(p) for p in self.pass_presets()["two_pass"]],
+            passes=[dict(p) for p in self.pass_presets()["single_sp4"]],
             ext_batch_mode=preset["ext_batch_mode"],
             ext_param_ranges={
                 key: list(values)
@@ -1325,6 +1325,10 @@ class FilamentInversePlugin:
             "basinhopping_optimizer",
             "dual_annealing_optimizer",
             "dual_annealing_optimizer_three_pass",
+            "lbfgsb_optimizer",
+            "nelder_mead_optimizer",
+            "powell_optimizer",
+            "slsqp_optimizer",
         ]
 
     def default_initial_guess(self, param_keys):
@@ -1345,6 +1349,14 @@ class FilamentInversePlugin:
 
     def pass_presets(self):
         return {
+            "single_sp4": [
+                {
+                    "name": "Sp4",
+                    "params": ["Sp4"],
+                    "data_filter": "all",
+                    "fixed_params": {},
+                },
+            ],
             "two_pass": [
                 {
                     "name": "Elastic",
@@ -1371,6 +1383,7 @@ class FilamentInversePlugin:
 
     def pass_preset_options(self):
         return [
+            ("Single pass (Sp4)", "single_sp4"),
             ("Two-pass (elastic + viscous)", "two_pass"),
             ("Single pass (all parameters)", "single_pass"),
         ]

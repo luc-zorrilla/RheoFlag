@@ -373,7 +373,7 @@ def test_generic_inverse_shell_uses_fake_plugin():
         window.close()
 
 
-def test_log_series_bounds_ignore_relative_numerical_dust():
+def test_log_series_bounds_include_small_positive_values():
     series = [
         (
             np.array([0.0, 1.0e-13, 0.25, 4.0]),
@@ -384,18 +384,18 @@ def test_log_series_bounds_ignore_relative_numerical_dust():
             np.array([5.0, 2.0e-13, 0.08]),
         ),
     ]
-    # Linear bounds still include every finite point, including tiny values.
+    # Linear bounds include every finite point, including tiny values.
     assert series_bounds(series) == pytest.approx((0.0, 4.0, -1.0, 8.0))
     assert series_bounds([(
         np.array([1.0e-13, 1.0]),
         np.array([3.0e-15, 2.0]),
     )]) == pytest.approx((1.0e-13, 1.0, 3.0e-15, 2.0))
 
-    # Log bounds drop positive dust more than 12 decades below the maximum
-    # independently on each axis, while non-positive data stays excluded.
+    # Log bounds use the exact minimum positive finite value on each axis
+    # while continuing to exclude non-positive values.
     assert series_bounds(
         series, log_x=True, log_y=True
-    ) == pytest.approx((0.25, 4.0, 0.004, 8.0))
+    ) == pytest.approx((1.0e-13, 4.0, 2.0e-13, 8.0))
     assert series_bounds(
         [([0.0, -1.0], [1.0, 2.0])], log_x=True
     ) is None
@@ -425,10 +425,8 @@ def test_forward_log_autoscale_default_static_and_aspect_lock():
 
         raw_nodes = np.asarray(trace.nodes[0], dtype=float)
         positive_y = raw_nodes[:, 1][raw_nodes[:, 1] > 0.0]
-        y_max = float(positive_y.max())
-        assert float(positive_y.min()) < y_max * 1.0e-12
-        filtered_y = positive_y[positive_y > y_max * 1.0e-12]
-        expected_y_lo = float(filtered_y.min())
+        expected_y_lo = float(positive_y.min())
+        expected_y_hi = float(positive_y.max())
 
         for mode in window._available_view_modes():
             window._set_view_key(mode)
@@ -468,9 +466,13 @@ def test_forward_log_autoscale_default_static_and_aspect_lock():
                     padded_range(bounds[2], bounds[3], log_y)
                 )
                 assert not bool(plot.vb.state.get("aspectLocked"))
-                if mode == "Full filament" and log_x and log_y:
+                if mode == "Full filament" and log_y:
                     assert bounds[2] == pytest.approx(expected_y_lo)
-                    assert bounds[2] > float(positive_y.min())
+                    assert bounds[3] == pytest.approx(expected_y_hi)
+                    assert bounds[2] == pytest.approx(
+                        float(positive_y.min())
+                    )
+                    assert bounds[2] < 1.0e-12
 
             for key in keys:
                 window.plot_settings.reset_state(key)

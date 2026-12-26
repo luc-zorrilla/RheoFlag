@@ -43,7 +43,6 @@ _TRACE_ROLE_SCALES = {
     "reference": 0.65,
 }
 FALLBACK_RANGE = (-1.0, 1.0)
-_LOG_AUTOSCALE_RELATIVE_FLOOR = 1e-12
 
 _X_FIELDS = frozenset({"x_log", "x_auto", "x_min", "x_max"})
 _Y_FIELDS = frozenset({"y_log", "y_auto", "y_min", "y_max"})
@@ -178,21 +177,12 @@ def series_bounds(series, log_x: bool = False, log_y: bool = False):
         return None
     x_all = np.concatenate(xs)
     y_all = np.concatenate(ys)
-    x_lo = float(x_all.min())
-    x_hi = float(x_all.max())
-    y_lo = float(y_all.min())
-    y_hi = float(y_all.max())
-    if log_x:
-        floor = x_hi * _LOG_AUTOSCALE_RELATIVE_FLOOR
-        kept = x_all[x_all > floor]
-        if kept.size:
-            x_lo = float(kept.min())
-    if log_y:
-        floor = y_hi * _LOG_AUTOSCALE_RELATIVE_FLOOR
-        kept = y_all[y_all > floor]
-        if kept.size:
-            y_lo = float(kept.min())
-    return x_lo, x_hi, y_lo, y_hi
+    return (
+        float(x_all.min()),
+        float(x_all.max()),
+        float(y_all.min()),
+        float(y_all.max()),
+    )
 
 
 def data_bounds(items, log_x: bool = False, log_y: bool = False):

@@ -51,8 +51,10 @@ from .schema import (
     DEFAULT_DYNAMIC_SOLVER,
     DEFAULT_STATIC_SOLVER,
     DYNAMIC_SOLVER_METHODS,
+    DYNAMIC_SOLVER_OPTION_KEYS,
     FORWARD_PARAM_SPECS,
     STATIC_SOLVER_METHODS,
+    STATIC_SOLVER_OPTION_KEYS,
 )
 from .script_registry import (
     copy_script_to_project,
@@ -296,8 +298,7 @@ class MainWindow(QMainWindow):
         self.panel_scroll.setMinimumWidth(280)
         left_layout.addWidget(self.panel_scroll, 1)
 
-        # Bottom-left actions: Reset, Save, Load on one row, then the
-        # frame-as-initial-position action on its own row.
+        # Bottom-left actions: Reset, Save and Load on one row.
         bottom_actions = QHBoxLayout()
         bottom_actions.setSpacing(6)
         self.reset_button = QPushButton("Reset")
@@ -327,18 +328,6 @@ class MainWindow(QMainWindow):
         bottom_actions.addWidget(self.save_preset_button, 1)
         bottom_actions.addWidget(self.load_preset_button, 1)
         left_layout.addLayout(bottom_actions)
-
-        self.use_frame_button = QPushButton(
-            "Use current frame as initial position"
-        )
-        self.use_frame_button.setMinimumHeight(28)
-        self.use_frame_button.setToolTip(md_latex(
-            "Copy the current trace frame's canonical state vector into the "
-            "pending initial position (the plotted initial shape updates after "
-            "the next simulation or trace import)",
-            font_px=13,
-        ))
-        left_layout.addWidget(self.use_frame_button)
 
         # Right plot area
         right = QWidget()
@@ -643,9 +632,11 @@ class MainWindow(QMainWindow):
         self.panel.valueChanged.connect(self._on_params_changed)
         self.mode_control.changed.connect(self._on_simulation_mode_changed)
         self.initial_control.changed.connect(self._on_initial_changed)
+        self.initial_control.current_frame_requested.connect(
+            self._use_current_frame_as_initial
+        )
         self.simulate_button.clicked.connect(self._on_simulate_clicked)
         self.reset_button.clicked.connect(self._reset_all)
-        self.use_frame_button.clicked.connect(self._use_current_frame_as_initial)
         self.play_button.clicked.connect(self._toggle_play)
         self.frame_slider.valueChanged.connect(self._on_scrub)
         self.view_mode.currentIndexChanged.connect(self._on_view_changed)
@@ -671,9 +662,15 @@ class MainWindow(QMainWindow):
 
     def _update_static_controls(self, *_args):
         dynamic = self.mode_control.is_dynamic()
-        self.panel.set_keys_enabled(
-            ("w0", "T_min", "T_max", "N_T", "dT"), dynamic
-        )
+        time_keys = ("T_min", "T_max", "N_T", "dT")
+        self.panel.set_keys_visible(time_keys, dynamic)
+        self.panel.set_keys_enabled(time_keys, dynamic)
+        # w0 remains visible for context but is ignored by static equilibria.
+        self.panel.set_row_enabled("w0", dynamic)
+        self.panel.set_keys_visible(STATIC_SOLVER_OPTION_KEYS, not dynamic)
+        self.panel.set_keys_enabled(STATIC_SOLVER_OPTION_KEYS, not dynamic)
+        self.panel.set_keys_visible(DYNAMIC_SOLVER_OPTION_KEYS, dynamic)
+        self.panel.set_keys_enabled(DYNAMIC_SOLVER_OPTION_KEYS, dynamic)
 
     def _solver_mode_key(self) -> str:
         return "dynamic" if self.mode_control.is_dynamic() else "static"
@@ -799,9 +796,9 @@ class MainWindow(QMainWindow):
         for button in (
             self.export_trace_button,
             self.export_plot_button,
-            self.use_frame_button,
         ):
             button.setEnabled(has_trace)
+        self.initial_control.set_current_frame_enabled(has_trace)
 
     # ------------------------------------------------------------ helpers
     def _update_banner_visibility(self):
@@ -912,9 +909,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------- button helpers
     def _set_simulate_idle(self):
         self.simulate_button.setStyleSheet(_SIM_IDLE_STYLE)
-        self.simulate_button.setText(
-            self._simulate_verbose_text or "Simulate"
-        )
+        self.simulate_button.setText("Simulate")
         self.simulate_button.setEnabled(True)
         if self._simulate_verbose_text:
             self.simulate_button.setToolTip(md_latex(
@@ -1403,12 +1398,14 @@ class MainWindow(QMainWindow):
         self.controller.cancel()
 
     def _on_started(self, seq):
+        self._simulate_verbose_text = ""
         self._set_simulate_running()
         self._show_status(
             f"Simulating request #{seq}...  (previous result kept on screen)"
         )
 
     def _on_cancelled(self, seq):
+        self._simulate_verbose_text = ""
         self._set_simulate_idle()
         self._show_status(
             f"Simulation #{seq} **cancelled** — previous result kept on screen.",
@@ -1416,11 +1413,12 @@ class MainWindow(QMainWindow):
         )
 
     def _on_failed(self, seq, message):
+        self._simulate_verbose_text = ""
         self._set_simulate_idle()
         last_line = message.strip().splitlines()[-1] if message.strip() else "unknown error"
         safe_line = last_line.replace("`", "'")
         self._show_status(
-            f"Simulation #{seq} **failed:** `{safe_line}`", 8000
+            f"Simulation #{seq} **failed:** `{safe_line}`", 0
         )
 
     def _on_finished(self, seq, trace):
@@ -2115,36 +2113,17 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-    def _active_view_items(self, mode: str):
-        if mode == "Full filament":
-            return [self.initial_curve, self.filament_curve]
-        if mode == "Filament Tip":
-            return [self.tip_trail, self.tip_marker]
-        if mode == "PCA":
-            return [self.filament_curve, self.tip_marker]
-        if mode == "Spatial Fourier":
-            return [self.fourier_curve]
-        if mode in self._transform_entries:
-            return [
-                curve for curve in self.custom_curves if curve.isVisible()
-            ]
-        return [self.filament_curve]
-
     @staticmethod
-    def _data_bounds(items):
+    def _bounds_from_series(series):
+        """Return (x_lo, x_hi, y_lo, y_hi) for full finite xy arrays."""
         xs = []
         ys = []
-        for item in items:
-            if not item.isVisible():
-                continue
+        for x_data, y_data in series:
             try:
-                x_data, y_data = item.getData()
-            except Exception:
+                x_arr = np.asarray(x_data, dtype=float).ravel()
+                y_arr = np.asarray(y_data, dtype=float).ravel()
+            except (TypeError, ValueError):
                 continue
-            if x_data is None or y_data is None:
-                continue
-            x_arr = np.asarray(x_data, dtype=float).ravel()
-            y_arr = np.asarray(y_data, dtype=float).ravel()
             n = min(x_arr.size, y_arr.size)
             if n == 0:
                 continue
@@ -2166,11 +2145,132 @@ class MainWindow(QMainWindow):
             float(y_all.max()),
         )
 
-    def _fit_items_to_viewbox(
-        self, vb, items, *, geometry: bool = False, fixed_y=None,
+    @classmethod
+    def _data_bounds(cls, items):
+        series = []
+        for item in items:
+            if not item.isVisible():
+                continue
+            try:
+                x_data, y_data = item.getData()
+            except Exception:
+                continue
+            if x_data is not None and y_data is not None:
+                series.append((x_data, y_data))
+        return cls._bounds_from_series(series)
+
+    def _full_view_bounds(self, mode: str):
+        """Bounds for every visible plot from the whole trace, not one frame."""
+        trace = self.trace
+        if trace is None:
+            return None, None
+        nodes = np.asarray(trace.nodes, dtype=float)
+        if mode == "Full filament":
+            points = nodes.reshape(-1, 2)
+            series = [(points[:, 0], points[:, 1])]
+            if self._displayed_initial_x0 is not None:
+                try:
+                    n_nodes = int(nodes.shape[1] - 1)
+                    init_nodes = x0_to_nodes(self._displayed_initial_x0, n_nodes)
+                    series.append((init_nodes[:, 0], init_nodes[:, 1]))
+                except Exception:
+                    pass
+            return self._bounds_from_series(series), None
+
+        if mode == "Filament Tip":
+            if self.tip is None:
+                return None, None
+            tip_xy = np.asarray(self.tip["tip_xy"], dtype=float)
+            if tip_xy.ndim != 2 or tip_xy.shape[0] == 0:
+                return None, None
+            main = self._bounds_from_series(
+                [(tip_xy[:, 0], tip_xy[:, 1])]
+            )
+            time_arr = np.asarray(trace.time, dtype=float).ravel()
+            secondary = self._bounds_from_series([
+                (time_arr, tip_xy[:, 0]),
+                (time_arr, tip_xy[:, 1]),
+            ])
+            return main, secondary
+
+        if mode == "PCA":
+            main = None
+            if self.pca is not None and not trace.static:
+                available = int(self.pca.get("n_modes_available", 0))
+                mode_number = int(self.pca_modes.value())
+                mode_number = min(max(0, mode_number), available)
+                if mode_number == 0:
+                    shape = np.asarray(self.pca["mean"], dtype=float)
+                    if shape.ndim == 2 and shape.shape[0] > 0:
+                        main = self._bounds_from_series(
+                            [(shape[:, 0], shape[:, 1])]
+                        )
+                else:
+                    j = mode_number - 1
+                    modes = np.asarray(self.pca["modes"], dtype=float)
+                    scores = np.asarray(self.pca["scores"], dtype=float)
+                    if (
+                        modes.ndim == 3
+                        and 0 <= j < modes.shape[0]
+                        and scores.ndim == 2
+                        and j < scores.shape[1]
+                    ):
+                        score_col = scores[:, j]
+                        finite = score_col[np.isfinite(score_col)]
+                        if finite.size:
+                            s_lo = float(finite.min())
+                            s_hi = float(finite.max())
+                            shape = modes[j]
+                            # The mode shape is linear in its score, so the
+                            # bounding box over all frames occurs at the two
+                            # score extrema.
+                            endpoints = np.stack(
+                                [s_lo * shape, s_hi * shape], axis=0
+                            )
+                            points = endpoints.reshape(-1, 2)
+                            main = self._bounds_from_series(
+                                [(points[:, 0], points[:, 1])]
+                            )
+            if main is None:
+                points = nodes.reshape(-1, 2)
+                main = self._bounds_from_series(
+                    [(points[:, 0], points[:, 1])]
+                )
+            return main, None
+
+        if mode == "Spatial Fourier":
+            if self.fourier is None:
+                return None, None
+            modes = np.asarray(self.fourier["modes"], dtype=float).ravel()
+            amplitudes = np.asarray(
+                self.fourier["amplitudes"], dtype=float
+            )
+            phases = np.asarray(self.fourier["phases"], dtype=float)
+            if modes.size == 0:
+                return None, None
+            frames = max(1, int(amplitudes.shape[0])) if amplitudes.ndim >= 2 else 1
+            mode_grid = np.tile(modes, frames)
+            amp_flat = amplitudes.ravel()
+            main = self._bounds_from_series([(mode_grid, amp_flat)])
+            phase_frames = max(1, int(phases.shape[0])) if phases.ndim >= 2 else 1
+            phase_grid = np.tile(modes, phase_frames)
+            secondary = self._bounds_from_series([
+                (phase_grid, phases.ravel())
+            ])
+            return main, secondary
+
+        if mode in self._transform_entries:
+            items = [
+                curve for curve in self.custom_curves
+                if curve.isVisible()
+            ]
+            return self._data_bounds(items), None
+        return None, None
+
+    def _fit_bounds_to_viewbox(
+        self, vb, bounds, *, geometry: bool = False, fixed_y=None,
         fallback_unit: bool = False,
     ) -> bool:
-        bounds = self._data_bounds(items)
         if bounds is None:
             if not fallback_unit:
                 return False
@@ -2224,27 +2324,40 @@ class MainWindow(QMainWindow):
         )
         return True
 
+    def _fit_items_to_viewbox(
+        self, vb, items, *, geometry: bool = False, fixed_y=None,
+        fallback_unit: bool = False,
+    ) -> bool:
+        return self._fit_bounds_to_viewbox(
+            vb,
+            self._data_bounds(items),
+            geometry=geometry,
+            fixed_y=fixed_y,
+            fallback_unit=fallback_unit,
+        )
+
     def _fit_view(self):
-        """Fit the active view's main (and secondary, if shown) data."""
+        """Fit every visible plot to the whole trace (or full script output)."""
         try:
             mode = self._current_view_key()
             geometry = mode in ("Full filament", "Filament Tip", "PCA")
-            self._fit_items_to_viewbox(
+            main_bounds, secondary_bounds = self._full_view_bounds(mode)
+            self._fit_bounds_to_viewbox(
                 self.ax_main.vb,
-                self._active_view_items(mode),
+                main_bounds,
                 geometry=geometry,
                 fallback_unit=True,
             )
             if self.ax_secondary.isVisible():
                 if mode == "Filament Tip":
-                    self._fit_items_to_viewbox(
+                    self._fit_bounds_to_viewbox(
                         self.ax_secondary.vb,
-                        [self.tip_x_curve, self.tip_y_curve],
+                        secondary_bounds,
                     )
                 elif mode == "Spatial Fourier":
-                    self._fit_items_to_viewbox(
+                    self._fit_bounds_to_viewbox(
                         self.ax_secondary.vb,
-                        [self.fourier_phase_curve],
+                        secondary_bounds,
                         fixed_y=(-math.pi, math.pi),
                     )
         finally:

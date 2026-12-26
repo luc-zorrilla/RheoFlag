@@ -73,6 +73,46 @@ def states_to_geometry(states: np.ndarray, N: int):
     return nodes, angles
 
 
+def _positive_float_option(params: dict, key: str, label: str):
+    """Return a positive numeric option, or None when omitted/unset."""
+    if key not in params or params[key] is None:
+        return None
+    try:
+        value = float(params[key])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a number.") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{label} must be greater than zero.")
+    return value
+
+
+def _nonnegative_step_option(params: dict, key: str, label: str):
+    """Return a positive step size; zero means automatic/unbounded."""
+    if key not in params or params[key] is None:
+        return None
+    try:
+        value = float(params[key])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a number.") from exc
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{label} must be zero or greater.")
+    return value if value > 0.0 else None
+
+
+def _work_limit_option(params: dict) -> int:
+    raw = params.get("solver_work_limit", 0)
+    if raw is None:
+        return 0
+    try:
+        value = float(raw)
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError
+        work = int(round(value))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Solver work limit must be a non-negative integer.") from exc
+    return work
+
+
 def run_simulation(
     params: dict,
     initial_kind: str = "Proximal bend",
@@ -122,11 +162,33 @@ def run_simulation(
         if t_max <= t_min:
             raise ValueError("T_max must be greater than T_min.")
         t_eval = np.linspace(t_min, t_max, n_t)
+        solver_options = {}
+        rtol = _positive_float_option(
+            params, "solver_rtol", "Relative tolerance"
+        )
+        atol = _positive_float_option(
+            params, "solver_atol", "Absolute tolerance"
+        )
+        max_step = _nonnegative_step_option(
+            params, "solver_max_step", "Maximum solver step"
+        )
+        first_step = _nonnegative_step_option(
+            params, "solver_first_step", "Initial solver step"
+        )
+        if rtol is not None:
+            solver_options["rtol"] = rtol
+        if atol is not None:
+            solver_options["atol"] = atol
+        if max_step is not None:
+            solver_options["max_step"] = max_step
+        if first_step is not None:
+            solver_options["first_step"] = first_step
         sim_params = {
             "T_span": (t_min, t_max),
             "T_eval": t_eval,
             "method": method,
             "T_sim_max": t_sim_max,
+            "solver_options": solver_options,
         }
         w0 = float(params["w0"])
         effective_t = {
@@ -146,12 +208,25 @@ def run_simulation(
         # single zero evaluation time makes the flow time-independent and the
         # model uses its root solver instead of integrating in time.
         t_eval = np.array([0.0], dtype=float)
+        solver_tol = _positive_float_option(
+            params, "solver_tol", "Solver tolerance"
+        )
+        work_limit = _work_limit_option(params)
+        solver_options = {}
+        if work_limit > 0:
+            if method in ("hybr", "df-sane"):
+                solver_options["maxfev"] = work_limit
+            else:
+                solver_options["maxiter"] = work_limit
         sim_params = {
             "T_span": (0.0, 0.0),
             "T_eval": t_eval,
             "method": method,
             "T_sim_max": t_sim_max,
+            "solver_options": solver_options,
         }
+        if solver_tol is not None:
+            sim_params["solver_tol"] = solver_tol
         w0 = 0.0
         effective_t = {
             "T_min": 0.0,

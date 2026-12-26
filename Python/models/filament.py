@@ -1,4 +1,5 @@
 import numpy as np
+import math
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence
 from scipy.integrate import solve_ivp
@@ -649,30 +650,84 @@ def ViscoElasticFilament_Simulate(int_params, ext_params, sim_params):
     # Run the simulation
     try:
         if callable(ext_params["InterpFlow"]): # Solve ODE by integrating in time
-            sol = solve_ivp(
-                fun = g, 
-                t_span = sim_params['T_span'], 
-                y0 = int_params['X_0'],
-                args=Args, 
-                t_eval=sim_params['T_eval'], 
-                method = sim_params['method'], 
-                events=time_limiter.terminate_integration,
-            )
+            method = sim_params['method']
+            solver_options = dict(sim_params.get('solver_options') or {})
+
+            def _solve_ode(options):
+                return solve_ivp(
+                    fun = g,
+                    t_span = sim_params['T_span'],
+                    y0 = int_params['X_0'],
+                    args=Args,
+                    t_eval=sim_params['T_eval'],
+                    method = method,
+                    events=time_limiter.terminate_integration,
+                    **options,
+                )
+
+            sol = _solve_ode(solver_options)
+            retried_lsoda = False
+            if not sol.success and method == "LSODA":
+                t0, t1 = sim_params['T_span']
+                span = abs(float(t1) - float(t0))
+                if math.isfinite(span) and span > 0.0:
+                    floor = np.finfo(float).eps * max(1.0, abs(float(t0)))
+                    requested = solver_options.get("first_step")
+                    if requested is not None and float(requested) > 0.0:
+                        retry_step = min(float(requested) * 0.1, span * 1e-6)
+                    else:
+                        retry_step = min(1e-8, span * 1e-6)
+                    retry_step = max(retry_step, floor)
+                    if retry_step < span:
+                        retry_options = dict(solver_options)
+                        retry_options["first_step"] = retry_step
+                        sol = _solve_ode(retry_options)
+                        retried_lsoda = True
+
+            if not sol.success:
+                message = getattr(sol, "message", "solver did not converge")
+                raise RuntimeError(
+                    f"ODE solver {method} failed: {message}"
+                )
 
             T_sim = time.time() - time_limiter.start_time
-            if sol.t_events[0].size > 0:
+            t_events = getattr(sol, "t_events", None)
+            timed_out = bool(
+                t_events
+                and len(t_events) > 0
+                and getattr(t_events[0], "size", 0) > 0
+            )
+            if timed_out:
                 T_sim = np.inf
                 mistake = np.array(["Solving aborted: too long."])
                 print(mistake)
                 sim_output = {"value": None, "shape": None}
             else:
-                sim_output = {"value": sol.y, "shape": sol.y.shape}  
+                y = np.asarray(sol.y, dtype=float)
+                sim_output = {"value": y, "shape": y.shape}
+                if retried_lsoda:
+                    sim_output["warning"] = (
+                        "LSODA retried with a smaller initial step after a "
+                        "convergence failure."
+                    )
 
         else: # Root finding algorithm
             # Warning: excluded the first two coordinates because they are numerically fixed to 0 to avoid error propagation # TODO: use g_no_basal_translation instead
 
             # Method "hybr" seems to be the only one that works, because it handles metastable eigenvalues (i.e., lambda = 0)
-            sol = root(lambda x:g(0, np.hstack(([0,0], x)).reshape(int_params['N']+2,), *Args)[2:], int_params['X_0'][2:], method=sim_params["method"])
+            root_options = dict(sim_params.get('solver_options') or {})
+            root_kwargs = {}
+            if root_options:
+                root_kwargs["options"] = root_options
+            solver_tol = sim_params.get("solver_tol")
+            if solver_tol is not None:
+                root_kwargs["tol"] = float(solver_tol)
+            sol = root(
+                lambda x:g(0, np.hstack(([0,0], x)).reshape(int_params['N']+2,), *Args)[2:],
+                int_params['X_0'][2:],
+                method=sim_params["method"],
+                **root_kwargs,
+            )
             if not sol.success:
                 raise RuntimeError(
                     f"Root solve did not converge: {sol.message}"

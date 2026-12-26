@@ -571,6 +571,15 @@ class ParameterPanel(QWidget):
         if emit:
             self.valueChanged.emit(self.values())
 
+    def set_row_visible(self, key: str, visible: bool):
+        row = self._rows.get(key)
+        if row is not None:
+            row["frame"].setVisible(bool(visible))
+
+    def set_keys_visible(self, keys, visible: bool):
+        for key in keys:
+            self.set_row_visible(key, visible)
+
     def set_row_enabled(self, key: str, enabled: bool):
         row = self._rows.get(key)
         if row is not None:

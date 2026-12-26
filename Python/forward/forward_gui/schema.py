@@ -122,9 +122,51 @@ SOLVER_METHOD_SPEC = ChoiceParamSpec(
     ),
 )
 
+STATIC_SOLVER_OPTION_SPECS = [
+    ParamSpec(
+        "solver_tol", "Simulation", "Solver tolerance",
+        1e-15, 1e-1, 1e-8, log=True,
+    ),
+    ParamSpec(
+        "solver_work_limit", "Simulation", "Solver work limit",
+        0, 1_000_000, 0, integer=True,
+    ),
+]
+STATIC_SOLVER_OPTION_KEYS = tuple(
+    spec.key for spec in STATIC_SOLVER_OPTION_SPECS
+)
+
+# Options shared by all SciPy solve_ivp methods exposed in the forward GUI.
+DYNAMIC_SOLVER_OPTION_SPECS = [
+    ParamSpec(
+        "solver_rtol", "Simulation", "Relative tolerance",
+        1e-12, 1e-1, 1e-3, log=True,
+    ),
+    ParamSpec(
+        "solver_atol", "Simulation", "Absolute tolerance",
+        1e-15, 1e12, 1e-6, log=True,
+    ),
+    ParamSpec(
+        "solver_max_step", "Simulation", "Max solver step",
+        1e-12, 1e12, 0.0, log=True, allow_zero=True,
+    ),
+    ParamSpec(
+        "solver_first_step", "Simulation", "Initial solver step",
+        1e-12, 1e12, 0.0, log=True, allow_zero=True,
+    ),
+]
+DYNAMIC_SOLVER_OPTION_KEYS = tuple(
+    spec.key for spec in DYNAMIC_SOLVER_OPTION_SPECS
+)
+
 # Forward-GUI-only specs.  PARAM_SPECS remains numeric-only so the inverse GUI
 # can keep sharing the same numeric parameter panel and saved config schema.
-FORWARD_PARAM_SPECS = [*PARAM_SPECS, SOLVER_METHOD_SPEC]
+FORWARD_PARAM_SPECS = [
+    *PARAM_SPECS,
+    SOLVER_METHOD_SPEC,
+    *STATIC_SOLVER_OPTION_SPECS,
+    *DYNAMIC_SOLVER_OPTION_SPECS,
+]
 
 
 def default_values() -> dict:

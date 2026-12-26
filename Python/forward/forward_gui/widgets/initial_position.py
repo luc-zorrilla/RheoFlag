@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -47,6 +48,7 @@ class InitialPositionControl(QFrame):
     """
 
     changed = Signal()
+    current_frame_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -76,8 +78,8 @@ class InitialPositionControl(QFrame):
         top.setSpacing(6)
         label = QLabel()
         label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText(md_latex("Initial position", color=TEXT, font_px=14))
-        label.setMinimumWidth(205)
+        label.setText(md_latex("Initial position $X_0$", color=TEXT, font_px=14))
+        label.setMinimumWidth(110)
         label.setMinimumHeight(26)
         label.setToolTip(md_latex(
             "Starting filament shape: a named shape, a persistent saved "
@@ -90,15 +92,25 @@ class InitialPositionControl(QFrame):
         top.addWidget(label)
 
         self.combo = QComboBox()
+        self.combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.combo.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
         self.combo.setToolTip(md_latex(
             "Choose the initial filament position. Load a Python script "
             "defining `initial_position(N)` to add another selectable entry.",
             color=TEXT,
             font_px=13,
         ))
-        top.addWidget(self.combo, 1)
+        top.addWidget(self.combo)
 
         self.load_button = QPushButton("Load")
+        self.load_button.setMinimumHeight(28)
+        self.load_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
         self.load_button.setToolTip(md_latex(
             "Load and immediately evaluate an initial-position script for the "
             "current $N$. Scripts with `SCRIPT_NAME` and `SCRIPT_SAVE = True` "
@@ -107,16 +119,47 @@ class InitialPositionControl(QFrame):
             font_px=13,
         ))
         top.addWidget(self.load_button)
+
+        self.current_frame_button = QPushButton("Current")
+        self.current_frame_button.setMinimumHeight(28)
+        self.current_frame_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.current_frame_button.setEnabled(False)
+        self.current_frame_button.setToolTip(md_latex(
+            "Copy the current trace frame's canonical state vector into the "
+            "pending initial position (the plotted initial shape updates after "
+            "the next simulation or trace import)",
+            color=TEXT,
+            font_px=13,
+        ))
+        top.addWidget(self.current_frame_button)
         root.addLayout(top)
 
         for kind in NAMED_INITIAL_POSITIONS:
             self._add_named_item(kind)
         self._select_key_blocked("named:Straight")
 
+        self.combo.model().rowsInserted.connect(self._update_combo_width)
+        self.combo.model().rowsRemoved.connect(self._update_combo_width)
+        self.combo.model().dataChanged.connect(self._update_combo_width)
+        self._update_combo_width()
         self.combo.currentIndexChanged.connect(self._on_combo_changed)
         self.load_button.clicked.connect(self._load_script_dialog)
+        self.current_frame_button.clicked.connect(
+            self.current_frame_requested.emit
+        )
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_combo_width()
 
     # ---- entry helpers -----------------------------------------------------
+    def _update_combo_width(self, *_args):
+        """Size the dropdown to its widest selectable option."""
+        width = max(70, self.combo.sizeHint().width())
+        self.combo.setFixedWidth(width)
+
     def _add_named_item(self, kind: str):
         key = f"named:{kind}"
         self._named_keys[kind] = key
@@ -298,6 +341,9 @@ class InitialPositionControl(QFrame):
         if self._notice:
             return self._notice
         return ""
+
+    def set_current_frame_enabled(self, enabled: bool):
+        self.current_frame_button.setEnabled(bool(enabled))
 
     def selected_persistent_script_reference(self):
         entry = self._current_entry()

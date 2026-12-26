@@ -1,5 +1,6 @@
 """Filament-specific parameter definitions for the live GUI."""
 
+from dataclasses import replace
 import math
 
 from model_api.schema import (
@@ -160,7 +161,10 @@ INITIAL_CONDITION_SPEC = ChoiceParamSpec(
     "Straight",
     tooltip="Initial filament shape used by the ground-truth simulations.",
 )
-INVERSE_TRUE_PARAM_SPECS = (*INTERNAL_PARAM_SPECS, INITIAL_CONDITION_SPEC)
+INVERSE_TRUE_PARAM_SPECS = tuple(
+    replace(spec, group="Internal parameters")
+    for spec in (*INTERNAL_PARAM_SPECS, INITIAL_CONDITION_SPEC)
+)
 INVERSE_TRUE_SCHEMA = ParameterSchema(
     specs=INVERSE_TRUE_PARAM_SPECS,
     links=(),

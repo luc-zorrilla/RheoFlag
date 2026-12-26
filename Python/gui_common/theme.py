@@ -46,11 +46,32 @@ YELLOW = "#FFD447"
 LILAC = "#C7A6FF"
 CYAN = BLUE
 RED = "#FF6B6B"
+TEAL = "#20D6C7"
+AMBER = "#FFB347"
+SKY = "#6BCBFF"
+LIME = "#A8E63A"
+MAGENTA = "#FF79D8"
+MINT = "#7AF0C4"
+CORAL = "#FF8C69"
+GOLD = "#F5C451"
+STEEL = "#89A7C7"
+
+# Loss curves are reserved purple so parameter and loss plots never collide.
+LOSS_COLOR = PURPLE
 
 # Plot series cycle: orange/purple/blue/gold/teal/pink/lilac/cyan.
 PALETTE = [
     ORANGE, PURPLE, BLUE, YELLOW,
     GREEN, PINK, LILAC, CYAN,
+]
+
+# Parameter curve colours: orange anchors Sp4, with a long theme-compatible
+# cycle (purple reserved for loss) so new parameters never run short.
+PARAMETER_PALETTE = [
+    ORANGE, BLUE, GREEN, PINK,
+    YELLOW, LILAC, TEAL, RED,
+    AMBER, SKY, LIME, MAGENTA,
+    MINT, CORAL, GOLD, STEEL,
 ]
 
 

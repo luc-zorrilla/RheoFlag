@@ -203,9 +203,14 @@ def test_resolve_simulation_conditions_modes_combination_and_validation():
     assert len(ext4) == len(sim4) == 2
     assert sim4[0]["method"] == "hybr"
     assert sim4[1]["method"] == "BDF"
-    assert sim4[1]["T_span"] == pytest.approx(
-        (10.0 * 2.0 * math.pi, 20.0 * 2.0 * math.pi)
-    )
+    assert sim4[1]["T_span"] == pytest.approx((10.0, 20.0))
+    assert len(sim4[1]["T_eval"]) == 101
+    assert sim4[1]["T_eval"][1] - sim4[1]["T_eval"][0] == pytest.approx(0.1)
+    sim2 = adapter.sim_params_for_w0(2.0)
+    assert sim2["method"] == "BDF"
+    assert sim2["T_span"] == pytest.approx((5.0, 10.0))
+    assert len(sim2["T_eval"]) == 101
+    assert sim2["T_eval"][1] - sim2["T_eval"][0] == pytest.approx(0.05)
 
 
 def test_pass_filters_include_w0_min_without_zero_trace():

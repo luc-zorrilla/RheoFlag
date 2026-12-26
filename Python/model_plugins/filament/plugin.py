@@ -1174,7 +1174,8 @@ class FilamentInversePlugin:
                 "combine_mode": "one_to_one",
             },
             "batch": {
-                "label": "Batch (rows: w0 = 0, 1, 2)",
+                "label": "Batch (tau_b = 1; w0 = 0, 1, 2)",
+                "true_params": {"tau_b": 1.0},
                 "ext_batch_mode": "rows",
                 "ext_param_ranges": {},
                 "ext_param_rows": [
@@ -1192,14 +1193,14 @@ class FilamentInversePlugin:
                         "T_sim_max": 20.0,
                     },
                     {
-                        "T_min": 20.0 * math.pi,
-                        "T_max": 40.0 * math.pi,
+                        "T_min": 10.0,
+                        "T_max": 20.0,
                         "N_T": 101,
                         "T_sim_max": 20.0,
                     },
                     {
-                        "T_min": 10.0 * math.pi,
-                        "T_max": 20.0 * math.pi,
+                        "T_min": 5.0,
+                        "T_max": 10.0,
                         "N_T": 101,
                         "T_sim_max": 20.0,
                     },
@@ -1211,24 +1212,29 @@ class FilamentInversePlugin:
     def default_config(self):
         from inference.inverse_gui.schema import InferenceConfig
 
-        preset = self.ground_truth_presets()["simple"]
+        preset = self.ground_truth_presets()["batch"]
         true_vals = self.true_panel_schema.default_values()
+        true_vals.update(preset.get("true_params") or {})
         return InferenceConfig(
             true_params=true_vals,
             initial_kind=str(true_vals.get("initial_kind", "Straight")),
-            passes=[dict(p) for p in self.pass_presets()["single_sp4"]],
+            passes=[dict(p) for p in self.pass_presets()["two_pass"]],
             ext_batch_mode=preset["ext_batch_mode"],
             ext_param_ranges={
                 key: list(values)
                 for key, values in preset["ext_param_ranges"].items()
             },
-            ext_param_rows=[],
+            ext_param_rows=[
+                dict(row) for row in preset["ext_param_rows"]
+            ],
             sim_batch_mode=preset["sim_batch_mode"],
             sim_param_ranges={
                 key: list(values)
                 for key, values in preset["sim_param_ranges"].items()
             },
-            sim_param_rows=[],
+            sim_param_rows=[
+                dict(row) for row in preset["sim_param_rows"]
+            ],
             combine_mode=preset["combine_mode"],
             t_sim_max=20.0,
         )
@@ -1330,6 +1336,18 @@ class FilamentInversePlugin:
             "powell_optimizer",
             "slsqp_optimizer",
         ]
+
+    def optimizer_labels(self):
+        return {
+            "basinhopping_optimizer": "Basin-hopping",
+            "dual_annealing_optimizer": "Dual annealing",
+            "dual_annealing_optimizer_three_pass":
+                "Dual annealing (three-pass)",
+            "lbfgsb_optimizer": "L-BFGS-B",
+            "nelder_mead_optimizer": "Nelder-Mead",
+            "powell_optimizer": "Powell",
+            "slsqp_optimizer": "SLSQP",
+        }
 
     def default_initial_guess(self, param_keys):
         from model_plugins.filament.adapter import (

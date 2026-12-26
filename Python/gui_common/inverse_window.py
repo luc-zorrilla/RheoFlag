@@ -54,7 +54,8 @@ from .plot_settings import (
 )
 from .theme import (
     AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE,
-    PALETTE, PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
+    LOSS_COLOR, PARAMETER_PALETTE,
+    PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
 from .ui import rich_label as _rich_label
 from .workers import BackendJobController
@@ -185,15 +186,14 @@ class InverseWindow(QMainWindow):
         gt_layout.setContentsMargins(6, 4, 6, 4)
         gt_layout.setSpacing(4)
 
-        # Ground-truth batch presets (QToolButton + QMenu).
+        # Ground-truth batch presets (compact QToolButton + QMenu).
         preset_row = QHBoxLayout()
-        preset_row.setSpacing(6)
-        preset_row.addWidget(_rich_label("**Ground-truth preset**", font_px=12))
+        preset_row.setSpacing(0)
         self.gt_preset_button = QToolButton()
         self.gt_preset_button.setText("Load preset")
         self.gt_preset_button.setMinimumHeight(26)
         self.gt_preset_button.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
         self.gt_preset_button.setPopupMode(
             QToolButton.ToolButtonPopupMode.InstantPopup
@@ -224,12 +224,14 @@ class InverseWindow(QMainWindow):
             "simulation batches plus combination mode).",
             font_px=12,
         ))
-        preset_row.addWidget(self.gt_preset_button, 1)
+        button_fm = self.gt_preset_button.fontMetrics()
+        self.gt_preset_button.setFixedWidth(
+            int(button_fm.horizontalAdvance("Load preset") + 22)
+        )
+        preset_row.addWidget(self.gt_preset_button, 0)
+        preset_row.addStretch(1)
         gt_layout.addLayout(preset_row)
 
-        gt_layout.addWidget(_rich_label(
-            "**True Internal Parameters**", font_px=12
-        ))
         factories_hook = getattr(self.plugin, "widget_factories", None)
         widget_factories = (
             factories_hook() if callable(factories_hook) else {}
@@ -423,14 +425,16 @@ class InverseWindow(QMainWindow):
             optimizer_options = [default_optimizer]
         if not optimizer_options:
             optimizer_options = ["basinhopping_optimizer"]
-        self.opt_combo.addItems(optimizer_options)
+        optimizer_labels = self._optimizer_labels()
+        for option in optimizer_options:
+            self.opt_combo.addItem(
+                optimizer_labels.get(option, option), option
+            )
         configured_optimizer = str(
             getattr(self.config, "optimizer", "") or ""
         )
         if configured_optimizer:
-            if self.opt_combo.findText(configured_optimizer) < 0:
-                self.opt_combo.addItem(configured_optimizer)
-            self.opt_combo.setCurrentText(configured_optimizer)
+            self._select_optimizer(configured_optimizer)
         self._fit_optimizer_combo()
 
         self.compute_hess_cb = QCheckBox("Compute final hessian")
@@ -1428,6 +1432,9 @@ class InverseWindow(QMainWindow):
             normalize_combine_mode,
         )
 
+        true_overrides = preset.get("true_params")
+        if isinstance(true_overrides, dict) and true_overrides:
+            self.true_panel.set_values(true_overrides, emit=False)
         for kind in ("ext", "sim"):
             mode = normalize_batch_mode(
                 preset.get(f"{kind}_batch_mode"), default="product"
@@ -1468,6 +1475,39 @@ class InverseWindow(QMainWindow):
         if pass_box is not None and pass_box.layout() is not None:
             pass_box.layout().activate()
             pass_box.setFixedHeight(pass_box.sizeHint().height())
+
+    def _optimizer_labels(self):
+        hook = getattr(self.plugin, "optimizer_labels", None)
+        if not callable(hook):
+            return {}
+        try:
+            return {
+                str(key): str(label)
+                for key, label in dict(hook() or {}).items()
+            }
+        except Exception:
+            return {}
+
+    def _select_optimizer(self, key):
+        combo = getattr(self, "opt_combo", None)
+        if combo is None:
+            return
+        key = str(key or "")
+        if not key:
+            return
+        idx = combo.findData(key)
+        if idx < 0:
+            labels = self._optimizer_labels()
+            combo.addItem(labels.get(key, key), key)
+            idx = combo.findData(key)
+        combo.setCurrentIndex(idx)
+
+    def _current_optimizer(self):
+        combo = getattr(self, "opt_combo", None)
+        if combo is None:
+            return ""
+        data = combo.currentData()
+        return str(data) if data else combo.currentText()
 
     def _fit_optimizer_combo(self):
         combo = getattr(self, "opt_combo", None)
@@ -1785,7 +1825,7 @@ class InverseWindow(QMainWindow):
             "passes": passes,
             "initial_kind": initial_kind,
             "compute_hessian": bool(self.compute_hess_cb.isChecked()),
-            "optimizer": self.opt_combo.currentText(),
+            "optimizer": self._current_optimizer(),
             "checkpoint_str": (
                 self._checkpoint_str.strip() or self._default_checkpoint
             ),
@@ -1922,13 +1962,8 @@ class InverseWindow(QMainWindow):
         self.true_panel.set_values(panel_vals, emit=False)
 
         optimizer = str(getattr(cfg, "optimizer", "") or "")
-        if (
-            optimizer and
-            self.opt_combo.findText(optimizer) < 0
-        ):
-            self.opt_combo.addItem(optimizer)
         if optimizer:
-            self.opt_combo.setCurrentText(optimizer)
+            self._select_optimizer(optimizer)
         self._fit_optimizer_combo()
         self.compute_hess_cb.setChecked(
             bool(getattr(cfg, "compute_hessian", True))
@@ -2394,7 +2429,9 @@ class InverseWindow(QMainWindow):
         return True, segments
 
     @staticmethod
-    def _make_trajectory_segment(vectors, losses, endpoint_index=None):
+    def _make_trajectory_segment(
+        vectors, losses, endpoint_index=None, local_optimization=False
+    ):
         vectors = list(vectors or [])
         n = len(vectors)
         if n == 0:
@@ -2409,6 +2446,7 @@ class InverseWindow(QMainWindow):
             "vectors": vectors,
             "losses": np.asarray(loss_list, dtype=float),
             "endpoint_index": endpoint_index,
+            "local_optimization": bool(local_optimization),
         }
 
     @classmethod
@@ -2470,7 +2508,7 @@ class InverseWindow(QMainWindow):
                         losses.append(global_loss)
                     endpoint = len(vectors) - 1
                 segment = cls._make_trajectory_segment(
-                    vectors, losses, endpoint
+                    vectors, losses, endpoint, local_optimization=True
                 )
                 if segment is not None:
                     segments.append(segment)
@@ -2497,6 +2535,7 @@ class InverseWindow(QMainWindow):
                         local.get("vectors") or [],
                         local.get("losses") or [],
                         None,
+                        local_optimization=True,
                     )
                     if segment is not None:
                         segments.append(segment)
@@ -2519,12 +2558,55 @@ class InverseWindow(QMainWindow):
         return styles[int(run_idx) % len(styles)]
 
     def _param_color(self, param):
-        colors = list(PALETTE)
+        param = str(param)
+        colors = list(PARAMETER_PALETTE)
+        if param == "Sp4":
+            return ORANGE
+        if "Sp4" in self._param_order:
+            others = [p for p in self._param_order if p != "Sp4"]
+            if param not in others:
+                others.append(param)
+            idx = others.index(param)
+            cycle = colors[1:] or colors
+            return cycle[idx % len(cycle)]
         try:
             idx = self._param_order.index(param)
         except ValueError:
             idx = 0
         return colors[idx % len(colors)]
+
+    @staticmethod
+    def _best_local_segment_index(segments):
+        """Return the local segment ending at the lowest finite loss."""
+        best_idx = None
+        best_loss = math.inf
+        for idx, segment in enumerate(segments or []):
+            if not segment.get("local_optimization"):
+                continue
+            raw_losses = segment.get("losses")
+            losses = np.asarray(
+                [] if raw_losses is None else raw_losses, dtype=float
+            )
+            score = math.inf
+            if losses.size:
+                endpoint = segment.get("endpoint_index")
+                if endpoint is not None:
+                    endpoint = int(endpoint)
+                    if (
+                        0 <= endpoint < losses.size
+                        and np.isfinite(losses[endpoint])
+                    ):
+                        score = float(losses[endpoint])
+                else:
+                    finite = losses[np.isfinite(losses)]
+                    if finite.size:
+                        score = float(finite[-1])
+            if not math.isfinite(score):
+                continue
+            if score < best_loss:
+                best_idx = idx
+                best_loss = score
+        return best_idx
 
     @staticmethod
     def _entry_param_names(entry, param_keys):
@@ -2603,7 +2685,7 @@ class InverseWindow(QMainWindow):
         return np.abs(values - float(true_value)) / abs(float(true_value))
 
     def _plot_curve(self, plot, x, y, color, style, line_width,
-                    marker_size, name, endpoint_index=None):
+                    marker_size, name, endpoint_index=None, dimmed=False):
         x = np.asarray(x, dtype=float)
         y = np.asarray(y, dtype=float)
         if x.size == 0 or y.size == 0:
@@ -2613,19 +2695,31 @@ class InverseWindow(QMainWindow):
         y = y[:n]
         if not np.any(np.isfinite(y)):
             return None
+        pen_color = color
+        if dimmed:
+            pen_color = pg.mkColor(color)
+            pen_color.setAlpha(70)
+            line_width = max(0.5, float(line_width) * 0.5)
         curve = plot.plot(
             x,
             y,
-            pen=pg.mkPen(color, width=line_width, style=style),
-            symbol="o" if n <= 300 else None,
+            pen=pg.mkPen(pen_color, width=line_width, style=style),
+            symbol=(
+                None if dimmed
+                else ("o" if n <= 300 else None)
+            ),
             symbolSize=marker_size,
-            symbolBrush=color,
-            symbolPen=color,
+            symbolBrush=pen_color,
+            symbolPen=pen_color,
             name=name,
         )
-        curve._trace_role = "standard"
+        curve._trace_role = "dimmed" if dimmed else "standard"
         curve.setDynamicRangeLimit(None)
-        if endpoint_index is not None and 0 <= int(endpoint_index) < n:
+        if (
+            not dimmed
+            and endpoint_index is not None
+            and 0 <= int(endpoint_index) < n
+        ):
             idx = int(endpoint_index)
             marker = plot.plot(
                 [x[idx]],
@@ -2724,7 +2818,9 @@ class InverseWindow(QMainWindow):
             "F_local": [],
         }
 
-    def _render_trajectory_entries(self, entries, param_keys):
+    def _render_trajectory_entries(
+        self, entries, param_keys, shade_non_best=False
+    ):
         """Render aggregate parameter and loss curves from trajectory data.
 
         Live previews and final results are normalized to the same entry shape
@@ -2757,7 +2853,6 @@ class InverseWindow(QMainWindow):
         loss_lw = trace_line_width(loss_state, "standard")
         top_marker = trace_marker_size(top_state)
         loss_marker = trace_marker_size(loss_state)
-        colors = list(PALETTE)
         legend_entries = []
         seen_legend = set()
         true_refs = []
@@ -2765,15 +2860,31 @@ class InverseWindow(QMainWindow):
 
         for run_idx, entry in enumerate(entries):
             param_names = self._entry_param_names(entry, param_keys)
-            segments = self._trajectory_segments(entry.get("trajectory"))
+            trajectory = entry.get("trajectory")
+            segments = self._trajectory_segments(trajectory)
             has_initial = any(
                 self._entry_initial_value(entry, param) is not None
                 for param in param_names
             )
             if not segments and not has_initial:
                 continue
+            has_global = bool(
+                isinstance(trajectory, dict)
+                and self._flatten_vector_items(
+                    trajectory.get("X_global")
+                )
+            )
+            has_local = any(
+                segment.get("local_optimization")
+                for segment in segments
+            )
+            best_local_idx = (
+                self._best_local_segment_index(segments)
+                if shade_non_best and has_global and has_local
+                else None
+            )
             run_label = self._run_label_for(entry, run_idx)
-            run_color = colors[run_idx % len(colors)]
+            run_color = LOSS_COLOR
             run_style = self._run_style_for(run_idx)
             run_key = ("run", run_label, run_idx)
             if run_key not in seen_legend:
@@ -2802,7 +2913,12 @@ class InverseWindow(QMainWindow):
                     if ref_key not in true_refs:
                         true_refs.append(ref_key)
                 if p_idx is not None:
-                    for segment in segments:
+                    for seg_idx, segment in enumerate(segments):
+                        dimmed = (
+                            bool(segment.get("local_optimization"))
+                            and best_local_idx is not None
+                            and seg_idx != best_local_idx
+                        )
                         vectors = segment["vectors"]
                         values = []
                         for vector in vectors:
@@ -2828,6 +2944,7 @@ class InverseWindow(QMainWindow):
                             top_marker,
                             f"{param} \u00b7 {run_label}",
                             endpoint_index=segment.get("endpoint_index"),
+                            dimmed=dimmed,
                         )
                         if np.any(np.isfinite(y)):
                             top_has_data = True
@@ -2852,7 +2969,12 @@ class InverseWindow(QMainWindow):
                     if marker is not None and np.isfinite(init_y):
                         top_has_data = True
 
-            for segment in segments:
+            for seg_idx, segment in enumerate(segments):
+                dimmed = (
+                    bool(segment.get("local_optimization"))
+                    and best_local_idx is not None
+                    and seg_idx != best_local_idx
+                )
                 self._plot_curve(
                     self.loss_plot,
                     segment["steps"],
@@ -2863,6 +2985,7 @@ class InverseWindow(QMainWindow):
                     loss_marker,
                     f"{run_label} \u00b7 loss",
                     endpoint_index=segment.get("endpoint_index"),
+                    dimmed=dimmed,
                 )
 
         if self._plot_mode == "value":
@@ -2898,7 +3021,9 @@ class InverseWindow(QMainWindow):
     def _render_result_plots(self):
         entries = list(getattr(self, "_result_entries", []) or [])
         param_keys = list(getattr(self, "_result_param_keys", []) or [])
-        self._render_trajectory_entries(entries, param_keys)
+        self._render_trajectory_entries(
+            entries, param_keys, shade_non_best=True
+        )
 
     def _flat_rows_from_entries(self, entries, param_keys):
         flat = []

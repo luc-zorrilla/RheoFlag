@@ -11,12 +11,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
+from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QScrollArea
 
 from gui_common.forward_window import ForwardWindow
 from gui_common.inverse_window import InverseWindow
 from gui_common.plot_settings import padded_range, series_bounds
-from gui_common.theme import PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE
+from gui_common.theme import (
+    LOSS_COLOR,
+    ORANGE,
+    PARAMETER_PALETTE,
+    PRIMARY_ACTION_STYLE,
+    PURPLE,
+    STOP_ACTION_STYLE,
+)
 from gui_common.workers import FramedSubprocessController
 from inference.inverse_gui.schema import InferenceConfig
 from model_api import (
@@ -474,6 +481,12 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         assert window.left_content.findChildren(QScrollArea) == []
         assert window.true_panel.isVisible()
         assert window.gt_preset_button.text() == "Load preset"
+        assert window.gt_preset_button.width() <= (
+            window.gt_preset_button.fontMetrics().horizontalAdvance(
+                "Load preset"
+            ) + 30
+        )
+        assert window.gt_preset_button.geometry().left() <= 16
         assert not hasattr(window, "gt_mode_combo")
         assert not hasattr(window, "gt_file_edit")
         assert not hasattr(window, "gt_file_row_widget")
@@ -482,8 +495,16 @@ def test_filament_inverse_gui_layout_and_single_run_button():
             label.text() for label in window.true_panel.parentWidget()
             .findChildren(QLabel)
         ]
-        assert any("True Internal Parameters" in text for text in gt_labels)
+        assert not any("Ground-truth preset" in text for text in gt_labels)
+        assert not any(
+            "True Internal Parameters" in text for text in gt_labels
+        )
         assert not any("Ground-truth source" in text for text in gt_labels)
+        group_titles = [
+            box.title() for box in window.findChildren(QGroupBox)
+        ]
+        assert group_titles.count("Internal parameters") == 1
+        assert "Internal" not in group_titles
         assert window.reset_button.text() == "Reset"
         assert window.btn_save_preset.text() == "Save preset"
         assert window.btn_load_preset.text() == "Load preset"
@@ -547,17 +568,23 @@ def test_filament_inverse_gui_layout_and_single_run_button():
             for r in range(window.passes_table.rowCount())
         ] == ["Name", "Infer", "Filter", "Guess", "Fixed"]
         assert not window.passes_table.horizontalHeader().isVisible()
-        assert window.passes_table.columnCount() == 1
+        assert window.passes_table.columnCount() == 2
         assert [
             window.passes_table.cellWidget(3, c).text()
             for c in range(window.passes_table.columnCount())
-        ] == ["Sp4=0.1"]
-        # The default inference is one pass inferring only Sp4.
+        ] == ["Sp4=0.1", "tau_b=1"]
+        # The default inference is a two-pass elastic + viscous fit.
         assert window._table_to_passes() == [{
-            "name": "Sp4",
+            "name": "Elastic",
             "params": ["Sp4"],
-            "data_filter": "all",
+            "data_filter": "w0_min",
             "initial_guess": {"Sp4": pytest.approx(0.1)},
+            "fixed_params": {"tau_b": 0.0, "tau_s": 0.0},
+        }, {
+            "name": "Viscous",
+            "params": ["tau_b"],
+            "data_filter": "w0_gt_0",
+            "initial_guess": {"tau_b": pytest.approx(1.0)},
             "fixed_params": {},
         }]
         assert window.passes_table.height() == (
@@ -588,6 +615,18 @@ def test_filament_inverse_gui_layout_and_single_run_button():
             window.opt_combo.itemText(i)
             for i in range(window.opt_combo.count())
         ] == [
+            "Basin-hopping",
+            "Dual annealing",
+            "Dual annealing (three-pass)",
+            "L-BFGS-B",
+            "Nelder-Mead",
+            "Powell",
+            "SLSQP",
+        ]
+        assert [
+            window.opt_combo.itemData(i)
+            for i in range(window.opt_combo.count())
+        ] == [
             "basinhopping_optimizer",
             "dual_annealing_optimizer",
             "dual_annealing_optimizer_three_pass",
@@ -596,6 +635,11 @@ def test_filament_inverse_gui_layout_and_single_run_button():
             "powell_optimizer",
             "slsqp_optimizer",
         ]
+        assert window.opt_combo.currentText() == "Basin-hopping"
+        assert window._current_optimizer() == "basinhopping_optimizer"
+        assert window._build_config()["optimizer"] == (
+            "basinhopping_optimizer"
+        )
         assert window.compute_hess_cb.isVisible()
         assert window.compute_hess_cb.text() == "Compute final hessian"
         combo_center = window.opt_combo.geometry().center().y()
@@ -664,14 +708,65 @@ def test_filament_inverse_batch_editors_and_validation():
         ]
         assert window.ext_grid_box.title() == "Batch external parameters"
         assert window.sim_batch_box.title() == "Batch simulation parameters"
+
+        # The default config activates the two-pass batch preset.
+        assert window.ext_batch_toggle.value() == "rows"
+        assert window.sim_batch_toggle.value() == "rows"
+        assert window.combine_toggle.value() == "one_to_one"
+        assert not window.ext_product_widget.isVisible()
+        assert window.ext_rows_widget.isVisible()
+        assert not window.sim_product_widget.isVisible()
+        assert window.sim_rows_widget.isVisible()
+        assert window.ext_rows_table.rowCount() == 3
+        assert window.sim_rows_table.rowCount() == 3
+        assert "3 condition(s)" in window.ext_batch_summary.text()
+        assert "3 condition(s)" in window.sim_batch_summary.text()
+        assert "3 condition(s)" in window.combine_summary.text()
+
+        ext_rows = window._parse_batch_rows("ext")
+        assert [row["w0"] for row in ext_rows] == pytest.approx(
+            [0.0, 1.0, 2.0]
+        )
+        for row in ext_rows:
+            assert row["A"] == pytest.approx(1e-3)
+            assert row["psi"] == pytest.approx(0.5 * np.pi)
+        expected_sim = [
+            (0.0, 10.0, 200, 20.0),
+            (10.0, 20.0, 101, 20.0),
+            (5.0, 10.0, 101, 20.0),
+        ]
+        sim_rows = window._parse_batch_rows("sim")
+        for row, (t_min, t_max, n_t, wall) in zip(
+            sim_rows, expected_sim
+        ):
+            assert row["T_min"] == pytest.approx(t_min)
+            assert row["T_max"] == pytest.approx(t_max)
+            assert row["N_T"] == n_t
+            assert row["T_sim_max"] == pytest.approx(wall)
+
+        default_cfg = window._build_config()
+        assert default_cfg["ext_batch_mode"] == "rows"
+        assert default_cfg["sim_batch_mode"] == "rows"
+        assert default_cfg["ext_param_ranges"] == {}
+        assert default_cfg["sim_param_ranges"] == {}
+        assert len(default_cfg["ext_param_rows"]) == 3
+        assert len(default_cfg["sim_param_rows"]) == 3
+        assert default_cfg["true_params"]["tau_b"] == pytest.approx(1.0)
+        assert [p["name"] for p in default_cfg["passes"]] == [
+            "Elastic", "Viscous",
+        ]
+        assert default_cfg["combine_mode"] == "one_to_one"
+
+        # Switch to product mode and support multi-valued per-parameter lists.
+        window.ext_batch_toggle.left_button.click()
+        window.sim_batch_toggle.left_button.click()
+        APP.processEvents()
         assert window.ext_batch_toggle.value() == "product"
         assert window.sim_batch_toggle.value() == "product"
-        assert window.combine_toggle.value() == "one_to_one"
         assert window.ext_product_widget.isVisible()
         assert not window.ext_rows_widget.isVisible()
         assert window.sim_product_widget.isVisible()
         assert not window.sim_rows_widget.isVisible()
-
         assert {
             key: edit.text()
             for key, edit in window.ext_product_edits.items()
@@ -687,21 +782,6 @@ def test_filament_inverse_batch_editors_and_validation():
         assert "1 condition(s)" in window.sim_batch_summary.text()
         assert "1 condition(s)" in window.combine_summary.text()
 
-        default_cfg = window._build_config()
-        assert default_cfg["ext_batch_mode"] == "product"
-        assert default_cfg["ext_param_ranges"]["A"] == [1e-3]
-        assert default_cfg["ext_param_ranges"]["w0"] == [0.0]
-        assert default_cfg["ext_param_ranges"]["psi"] == pytest.approx([
-            0.5 * np.pi
-        ])
-        assert default_cfg["sim_batch_mode"] == "product"
-        assert default_cfg["sim_param_ranges"]["T_min"] == [0.0]
-        assert default_cfg["sim_param_ranges"]["T_max"] == [10.0]
-        assert default_cfg["sim_param_ranges"]["N_T"] == [200.0]
-        assert default_cfg["sim_param_ranges"]["T_sim_max"] == [20.0]
-        assert default_cfg["combine_mode"] == "one_to_one"
-
-        # Product mode supports multi-valued per-parameter lists.
         window.ext_product_edits["A"].setText("1e-4, 5e-3")
         window.ext_product_edits["w0"].setText("0, 0.2, 1")
         window.ext_product_edits["psi"].setText("0, 0.25, -0.5")
@@ -735,24 +815,24 @@ def test_filament_inverse_batch_editors_and_validation():
             request.assert_not_called()
         window.ext_product_edits["A"].setText("1e-4, 5e-3")
 
-        # Switch external batch to explicit rows; one default row is seeded.
+        # Explicit rows retain the preset rows and can add/remove entries.
         window.ext_batch_toggle.right_button.click()
         APP.processEvents()
         assert window.ext_batch_toggle.value() == "rows"
         assert window.ext_rows_widget.isVisible()
         assert not window.ext_product_widget.isVisible()
-        assert window.ext_rows_table.rowCount() == 1
+        assert window.ext_rows_table.rowCount() == 3
         window.ext_add_row_btn.click()
         APP.processEvents()
-        assert window.ext_rows_table.rowCount() == 2
+        assert window.ext_rows_table.rowCount() == 4
         window.ext_remove_row_btn.click()
         APP.processEvents()
-        assert window.ext_rows_table.rowCount() == 1
+        assert window.ext_rows_table.rowCount() == 3
 
         # Simulation rows validate time grid, integer N_T and positive wall time.
         window.sim_batch_toggle.right_button.click()
         APP.processEvents()
-        assert window.sim_rows_table.rowCount() == 1
+        assert window.sim_rows_table.rowCount() == 3
 
         def _cell(table, row, col):
             item = table.item(row, col)
@@ -797,8 +877,8 @@ def test_filament_inverse_batch_editors_and_validation():
         cfg = window._build_config()
         assert cfg["ext_batch_mode"] == "rows"
         assert cfg["sim_batch_mode"] == "rows"
-        assert len(cfg["ext_param_rows"]) == 2
-        assert len(cfg["sim_param_rows"]) == 1
+        assert len(cfg["ext_param_rows"]) == 4
+        assert len(cfg["sim_param_rows"]) == 3
         assert cfg["combine_mode"] == "cross_product"
     finally:
         window.close()
@@ -814,8 +894,10 @@ def test_filament_inverse_ground_truth_presets():
         assert window.gt_preset_actions["simple"].text().startswith("Simple")
         assert window.gt_preset_actions["batch"].text().startswith("Batch")
 
+        window.true_panel.set_values({"tau_b": 0.25}, emit=False)
         window._apply_ground_truth_preset("batch")
         APP.processEvents()
+        assert window.true_panel.value("tau_b") == pytest.approx(1.0)
         assert window.ext_batch_toggle.value() == "rows"
         assert window.sim_batch_toggle.value() == "rows"
         assert window.combine_toggle.value() == "one_to_one"
@@ -833,8 +915,8 @@ def test_filament_inverse_ground_truth_presets():
         sim_rows = window._parse_batch_rows("sim")
         expected_sim = [
             (0.0, 10.0, 200, 20.0),
-            (20.0 * np.pi, 40.0 * np.pi, 101, 20.0),
-            (10.0 * np.pi, 20.0 * np.pi, 101, 20.0),
+            (10.0, 20.0, 101, 20.0),
+            (5.0, 10.0, 101, 20.0),
         ]
         for row, (t_min, t_max, n_t, wall) in zip(sim_rows, expected_sim):
             assert row["T_min"] == pytest.approx(t_min)
@@ -903,7 +985,8 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             emit=False,
         )
         window._on_panel_values_changed()
-        window.opt_combo.setCurrentText("dual_annealing_optimizer")
+        window._select_optimizer("dual_annealing_optimizer")
+        assert window.opt_combo.currentText() == "Dual annealing"
         window.compute_hess_cb.setChecked(False)
         assert not hasattr(window, "ckpt_edit")
         # Legacy hidden checkpoint config still round-trips even though the
@@ -920,7 +1003,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
-            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
+            "initial_guess": {"Sp4": 0.1, "tau_b": 1.0},
             "fixed_params": {},
         }]
 
@@ -928,6 +1011,10 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         window.ext_batch_toggle.right_button.click()
         APP.processEvents()
         ext_table = window.ext_rows_table
+        while ext_table.rowCount() > 1:
+            ext_table.selectRow(ext_table.rowCount() - 1)
+            window.ext_remove_row_btn.click()
+            APP.processEvents()
         ext_table.item(0, 0).setText("0.0001")
         ext_table.item(0, 1).setText("0")
         ext_table.item(0, 2).setText("0")
@@ -940,6 +1027,10 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         window.sim_batch_toggle.right_button.click()
         APP.processEvents()
         sim_table = window.sim_rows_table
+        while sim_table.rowCount() > 1:
+            sim_table.selectRow(sim_table.rowCount() - 1)
+            window.sim_remove_row_btn.click()
+            APP.processEvents()
         sim_table.item(0, 0).setText("1")
         sim_table.item(0, 1).setText("5")
         sim_table.item(0, 2).setText("50")
@@ -985,7 +1076,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
-            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
+            "initial_guess": {"Sp4": 0.1, "tau_b": 1.0},
             "fixed_params": {},
         }]
         assert saved["compute_hessian"] is False
@@ -997,18 +1088,26 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         window._reset_all()
         APP.processEvents()
         assert window.true_panel.value("Sp4") == pytest.approx(1.0)
+        assert window.true_panel.value("tau_b") == pytest.approx(1.0)
         assert window.true_panel.value("gamma") == pytest.approx(2.0)
         assert window.true_panel.value("initial_kind") == "Straight"
-        assert window.opt_combo.currentText() == "basinhopping_optimizer"
+        assert window.opt_combo.currentText() == "Basin-hopping"
+        assert window._current_optimizer() == "basinhopping_optimizer"
         assert window.compute_hess_cb.isChecked() is True
         assert not hasattr(window, "ckpt_edit")
         assert window._build_config()["checkpoint_str"] == "./checkpoints_inverse"
         reset_passes = window._table_to_passes()
         assert reset_passes == [{
-            "name": "Sp4",
+            "name": "Elastic",
             "params": ["Sp4"],
-            "data_filter": "all",
+            "data_filter": "w0_min",
             "initial_guess": {"Sp4": 0.1},
+            "fixed_params": {"tau_b": 0.0, "tau_s": 0.0},
+        }, {
+            "name": "Viscous",
+            "params": ["tau_b"],
+            "data_filter": "w0_gt_0",
+            "initial_guess": {"tau_b": 1.0},
             "fixed_params": {},
         }]
         assert window.pass_preset_combo.findData("single_sp4") > 0
@@ -1016,20 +1115,24 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         assert window.pass_preset_combo.findData("single_pass") > 0
         assert window._build_config()["ground_truth_mode"] == "synthetic"
         assert window._build_config()["ground_truth_file"] == ""
-        assert window.ext_batch_toggle.value() == "product"
-        assert window.sim_batch_toggle.value() == "product"
+        assert window.ext_batch_toggle.value() == "rows"
+        assert window.sim_batch_toggle.value() == "rows"
         assert window.combine_toggle.value() == "one_to_one"
-        assert {
-            key: edit.text()
-            for key, edit in window.ext_product_edits.items()
-        } == {"A": "0.001", "w0": "0", "psi": "0.5"}
-        assert {
-            key: edit.text()
-            for key, edit in window.sim_product_edits.items()
-        } == {
-            "T_min": "0", "T_max": "10", "N_T": "200",
-            "T_sim_max": "20",
-        }
+        assert window.ext_rows_table.rowCount() == 3
+        assert window.sim_rows_table.rowCount() == 3
+        reset_ext = window._parse_batch_rows("ext")
+        assert [row["w0"] for row in reset_ext] == pytest.approx(
+            [0.0, 1.0, 2.0]
+        )
+        reset_sim = window._parse_batch_rows("sim")
+        assert [
+            (row["T_min"], row["T_max"], row["N_T"], row["T_sim_max"])
+            for row in reset_sim
+        ] == pytest.approx([
+            (0.0, 10.0, 200, 20.0),
+            (10.0, 20.0, 101, 20.0),
+            (5.0, 10.0, 101, 20.0),
+        ])
 
         with patch(
             "gui_common.inverse_window.QFileDialog.getOpenFileName",
@@ -1040,7 +1143,8 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         assert window.true_panel.value("Sp4") == pytest.approx(0.5)
         assert window.true_panel.value("gamma") == pytest.approx(3.0)
         assert window.true_panel.value("initial_kind") == "Proximal bend"
-        assert window.opt_combo.currentText() == "dual_annealing_optimizer"
+        assert window.opt_combo.currentText() == "Dual annealing"
+        assert window._current_optimizer() == "dual_annealing_optimizer"
         assert window.compute_hess_cb.isChecked() is False
         assert not hasattr(window, "ckpt_edit")
         assert window._build_config()["checkpoint_str"] == str(tmp_path / "ckpt")
@@ -1048,7 +1152,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
-            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
+            "initial_guess": {"Sp4": 0.1, "tau_b": 1.0},
             "fixed_params": {},
         }
         assert window._build_config()["ground_truth_mode"] == "synthetic"
@@ -1152,7 +1256,7 @@ def test_filament_inverse_pass_initial_guess_editing_and_validation():
             "Sp4": pytest.approx(0.1)
         }
         assert window._table_to_passes()[1]["initial_guess"] == {
-            "tau_b": pytest.approx(0.0)
+            "tau_b": pytest.approx(1.0)
         }
 
         window.passes_table.cellWidget(3, 0).setText("Sp4=2.5")
@@ -1190,7 +1294,7 @@ def test_filament_inverse_pass_initial_guess_editing_and_validation():
             "Sp4": pytest.approx(0.1)
         }
         assert window._live_buffers[(0, 2)]["initial_guess"] == {
-            "tau_b": pytest.approx(0.0)
+            "tau_b": pytest.approx(1.0)
         }
     finally:
         window.close()
@@ -1339,6 +1443,21 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         np.testing.assert_allclose(
             coupled_loss[0].getData()[1], [1.5, 0.5]
         )
+        # Loss curves are always purple; Sp4 is anchored orange and other
+        # parameter colours avoid the loss colour.
+        assert elastic_sp4[0].opts["pen"].color().name().upper() == (
+            ORANGE.upper()
+        )
+        assert coupled_sp4[0].opts["pen"].color().name().upper() == (
+            ORANGE.upper()
+        )
+        assert coupled_tau[0].opts["pen"].color().name().upper() != (
+            PURPLE.upper()
+        )
+        for loss_curve in elastic_loss + coupled_loss:
+            assert loss_curve.opts["pen"].color().name().upper() == (
+                LOSS_COLOR.upper()
+            )
         assert window.step_slider.maximum() == 2
 
         # Relative-error mode plots stepwise error per optimizer step.
@@ -1443,13 +1562,137 @@ def test_filament_inverse_basinhopping_nested_segments_reset_steps():
         np.testing.assert_allclose(
             loss_curves[1].getData()[1], [8.0, 7.0, 6.0]
         )
+        # Only the best local optimization (lowest endpoint loss) stays
+        # prominent; the other local segment is dimmed with no markers.
+        assert curves[0]._trace_role == "dimmed"
+        assert curves[0].opts["symbol"] is None
+        assert curves[0].opts["pen"].color().alpha() == 70
+        assert curves[1]._trace_role == "standard"
+        assert curves[1].opts["symbol"] == "o"
+        assert curves[1].opts["pen"].color().alpha() == 255
+        assert (
+            curves[0].opts["pen"].widthF() * 2.0
+            == pytest.approx(curves[1].opts["pen"].widthF())
+        )
+        assert loss_curves[0]._trace_role == "dimmed"
+        assert loss_curves[0].opts["symbol"] is None
+        assert loss_curves[1]._trace_role == "standard"
+        assert loss_curves[1].opts["symbol"] == "o"
+        assert loss_curves[0].opts["pen"].color().name().upper() == (
+            LOSS_COLOR.upper()
+        )
+        assert loss_curves[1].opts["pen"].color().name().upper() == (
+            LOSS_COLOR.upper()
+        )
         markers = _named_curves(
             window.value_plot, "Sp4 · Elastic · global endpoint"
         )
-        assert len(markers) == 2
-        np.testing.assert_allclose(markers[0].getData()[0], [0.0])
-        np.testing.assert_allclose(markers[1].getData()[0], [2.0])
+        assert len(markers) == 1
+        np.testing.assert_allclose(markers[0].getData()[0], [2.0])
+        np.testing.assert_allclose(markers[0].getData()[1], [0.4])
         assert window.results_table.item(0, 5).text() == "Elastic"
+    finally:
+        window.close()
+
+
+def test_inverse_parameter_palette_is_long_and_loss_only_purple():
+    assert LOSS_COLOR == PURPLE
+    assert PARAMETER_PALETTE[0] == ORANGE
+    assert PURPLE not in PARAMETER_PALETTE
+    assert len(PARAMETER_PALETTE) >= 12
+    assert len(set(PARAMETER_PALETTE)) == len(PARAMETER_PALETTE)
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window._param_order = ["Sp4"] + [f"p{i}" for i in range(24)]
+        assert window._param_color("Sp4") == ORANGE
+        cycle = PARAMETER_PALETTE[1:]
+        for idx, param in enumerate(window._param_order[1:]):
+            color = window._param_color(param)
+            assert color == cycle[idx % len(cycle)]
+            assert color != PURPLE
+        # Even without Sp4 in the order, parameter colours never use purple.
+        window._param_order = [f"p{i}" for i in range(24)]
+        for param in window._param_order:
+            assert window._param_color(param) != PURPLE
+    finally:
+        window.close()
+
+
+def test_inverse_final_trajectory_dims_only_non_best_local_segments():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        trajectory = {
+            "X_local": [
+                np.array([[0.1]]),
+                np.array([[0.2], [0.3]]),
+                np.array([[0.4]]),
+            ],
+            "F_local": [
+                np.array([9.0]),
+                np.array([8.0, 1.0]),
+                np.array([5.0]),
+            ],
+            "X_global": [
+                np.array([0.1]),
+                np.array([0.5]),
+                np.array([0.4]),
+                np.array([0.6]),
+                np.array([0.7]),
+            ],
+            "F_global": [4.0, 0.5, 5.5, 3.0, 2.0],
+        }
+        entry = {
+            "int_idx": 0,
+            "pass_index": 1,
+            "pass_name": "Elastic",
+            "param_keys": ["Sp4"],
+            "Sp4_true": 1.0,
+            "Sp4_inferred": 0.4,
+            "Sp4_rel_error": 0.6,
+            "trajectory": trajectory,
+        }
+        # Live previews do not dim local segments.
+        window._render_trajectory_entries([entry], ["Sp4"])
+        APP.processEvents()
+        live_curves = _named_curves(window.value_plot, "Sp4 · Elastic")
+        assert len(live_curves) == 4
+        assert all(c._trace_role == "standard" for c in live_curves)
+
+        # Final rendering dims all but the local segment with the lowest
+        # finite endpoint loss; trailing global-only segments stay normal.
+        window._populate_results({"results_summary": [entry]})
+        APP.processEvents()
+        curves = _named_curves(window.value_plot, "Sp4 · Elastic")
+        assert len(curves) == 4
+        assert [c._trace_role for c in curves] == [
+            "dimmed", "standard", "dimmed", "standard",
+        ]
+        assert [c.opts["symbol"] for c in curves] == [
+            None, "o", None, "o",
+        ]
+        assert [len(c.getData()[0]) for c in curves] == [1, 3, 1, 2]
+        assert curves[1].opts["pen"].color().name().upper() == ORANGE.upper()
+        assert curves[3].opts["pen"].color().name().upper() == ORANGE.upper()
+        markers = _named_curves(
+            window.value_plot, "Sp4 · Elastic · global endpoint"
+        )
+        assert len(markers) == 1
+        np.testing.assert_allclose(markers[0].getData()[0], [2.0])
+        np.testing.assert_allclose(markers[0].getData()[1], [0.5])
+
+        loss_curves = _named_curves(window.loss_plot, "Elastic · loss")
+        assert [c._trace_role for c in loss_curves] == [
+            "dimmed", "standard", "dimmed", "standard",
+        ]
+        assert [c.opts["symbol"] for c in loss_curves] == [
+            None, "o", None, "o",
+        ]
+        for idx, curve in enumerate(loss_curves):
+            color = curve.opts["pen"].color()
+            assert color.name().upper() == LOSS_COLOR.upper()
+            assert color.alpha() == (70 if idx in (0, 2) else 255)
     finally:
         window.close()
 
@@ -1478,7 +1721,15 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
     try:
         window.show()
         APP.processEvents()
-        window._show_initial_guesses(window._build_config())
+        config = window._build_config()
+        config["passes"] = [{
+            "name": "Sp4",
+            "params": ["Sp4"],
+            "data_filter": "all",
+            "initial_guess": {"Sp4": 0.1},
+            "fixed_params": {},
+        }]
+        window._show_initial_guesses(config)
         APP.processEvents()
 
         assert not hasattr(window, "plot_tabs")
@@ -1544,6 +1795,9 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
         )
         np.testing.assert_allclose(
             loss_curves[0].getData()[1], [4.0, 2.5]
+        )
+        assert loss_curves[0].opts["pen"].color().name().upper() == (
+            LOSS_COLOR.upper()
         )
         assert window.value_plot.titleLabel.text == ""
         assert window.loss_plot.titleLabel.text == ""
@@ -1686,21 +1940,38 @@ def test_filament_inverse_payload_batch_fields_and_legacy_kwargs():
         combine_mode=cfg.combine_mode,
     )
     simple = plugin.build_workflow_payload(**kwargs)
-    assert simple["ext_batch_mode"] == "product"
-    assert simple["ext_param_ranges"]["A"] == [1e-3]
-    assert simple["ext_param_ranges"]["w0"] == [0.0]
-    assert simple["ext_param_ranges"]["psi"] == pytest.approx([
-        0.5 * np.pi
-    ])
-    assert simple["sim_batch_mode"] == "product"
-    assert simple["sim_param_ranges"]["T_min"] == [0.0]
-    assert simple["sim_param_ranges"]["T_max"] == [10.0]
-    assert simple["sim_param_ranges"]["N_T"] == [200.0]
-    assert simple["sim_param_ranges"]["T_sim_max"] == [20.0]
+    assert simple["ext_batch_mode"] == "rows"
+    assert simple["ext_param_ranges"] == {}
+    assert len(simple["ext_param_rows"]) == 3
+    assert [
+        row["w0"] for row in simple["ext_param_rows"]
+    ] == pytest.approx([0.0, 1.0, 2.0])
+    for row in simple["ext_param_rows"]:
+        assert row["A"] == pytest.approx(1e-3)
+        assert row["psi"] == pytest.approx(0.5 * np.pi)
+    assert simple["sim_batch_mode"] == "rows"
+    assert simple["sim_param_ranges"] == {}
+    assert len(simple["sim_param_rows"]) == 3
+    expected_sim_rows = [
+        (0.0, 10.0, 200, 20.0),
+        (10.0, 20.0, 101, 20.0),
+        (5.0, 10.0, 101, 20.0),
+    ]
+    for row, (t_min, t_max, n_t, wall) in zip(
+        simple["sim_param_rows"], expected_sim_rows
+    ):
+        assert row["T_min"] == pytest.approx(t_min)
+        assert row["T_max"] == pytest.approx(t_max)
+        assert row["N_T"] == n_t
+        assert row["T_sim_max"] == pytest.approx(wall)
     assert simple["combine_mode"] == "one_to_one"
     assert simple["t_sim_max"] == 20.0
     assert simple["base_int_params"]["Sp4"] == pytest.approx(1.0)
+    assert simple["base_int_params"]["tau_b"] == pytest.approx(1.0)
     assert simple["base_ext_params"]["A"] == pytest.approx(1e-3)
+    assert [p["name"] for p in simple["passes"]] == [
+        "Elastic", "Viscous",
+    ]
 
     ext_rows = [
         {"A": 1e-3, "w0": 0.0, "psi": 0.5 * np.pi},
@@ -1708,10 +1979,7 @@ def test_filament_inverse_payload_batch_fields_and_legacy_kwargs():
     ]
     sim_rows = [
         {"T_min": 0.0, "T_max": 10.0, "N_T": 200, "T_sim_max": 20.0},
-        {
-            "T_min": 20.0 * np.pi, "T_max": 40.0 * np.pi,
-            "N_T": 101, "T_sim_max": 25.0,
-        },
+        {"T_min": 10.0, "T_max": 20.0, "N_T": 101, "T_sim_max": 25.0},
     ]
     custom_kwargs = dict(kwargs)
     custom_kwargs.update(

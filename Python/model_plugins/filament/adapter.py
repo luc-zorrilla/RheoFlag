@@ -41,7 +41,7 @@ def filament_bounds(param_keys: Sequence[str]):
 def filament_default_initial_guess(param_keys: Sequence[str]) -> Dict[str, float]:
     """Default starting values for inferred filament parameters."""
     return {
-        str(p): (1e-1 if str(p).startswith("Sp") else 0.0)
+        str(p): (1e-1 if str(p).startswith("Sp") else 1.0)
         for p in param_keys
     }
 
@@ -222,11 +222,11 @@ class FilamentModelAdapter:
                 "T_sim_max": float(t_sim_max),
             }
         else:
-            T0 = 2.0 * np.pi / w0
+            T0 = 1.0 / w0
             T_start = 10.0 * T0
             T_end = 20.0 * T0
             dT = (1.0 / 10.0) * T0
-            N_T = int((T_end - T_start) / dT) + 1
+            N_T = int(round((T_end - T_start) / dT)) + 1
             sim_params_dict = {
                 "T_span": (T_start, T_end),
                 "T_eval": np.linspace(T_start, T_end, N_T),

@@ -41,6 +41,7 @@ _TRACE_ROLE_SCALES = {
     "primary": 1.5,
     "standard": 1.0,
     "reference": 0.65,
+    "dimmed": 0.5,
 }
 FALLBACK_RANGE = (-1.0, 1.0)
 

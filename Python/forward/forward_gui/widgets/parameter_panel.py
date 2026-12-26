@@ -4,18 +4,20 @@ import math
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 from ..markdown_math import md_latex
-from ..schema import PARAM_SPECS, ParamSpec
+from ..schema import PARAM_SPECS, ChoiceParamSpec, ParamSpec
 from ..theme import TEXT
 from .direction_dial import FlowDirectionDial
 
@@ -161,7 +163,48 @@ class ParameterPanel(QWidget):
 
         root.addStretch(1)
 
-    def _create_row(self, spec: ParamSpec) -> QWidget:
+    def _create_row(self, spec) -> QWidget:
+        if isinstance(spec, ChoiceParamSpec):
+            return self._create_choice_row(spec)
+        return self._create_numeric_row(spec)
+
+    def _create_choice_row(self, spec: ChoiceParamSpec) -> QWidget:
+        frame = QFrame()
+        layout = QHBoxLayout(frame)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        label = QLabel()
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setText(md_latex(spec.label, color=TEXT, font_px=14))
+        label.setMinimumWidth(205)
+        label.setMinimumHeight(26)
+        tooltip = spec.tooltip or f"**`{spec.key}`**"
+        label.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
+        layout.addWidget(label)
+
+        combo = QComboBox()
+        combo.addItems(list(spec.choices))
+        combo.setCurrentText(spec.default)
+        combo.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
+        combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        layout.addWidget(combo, 1)
+
+        self._values[spec.key] = spec.default
+        self._rows[spec.key] = {
+            "spec": spec,
+            "combo": combo,
+            "frame": frame,
+            "choice": True,
+        }
+        combo.currentTextChanged.connect(
+            lambda text, key=spec.key: self._on_choice_changed(key, text)
+        )
+        return frame
+
+    def _create_numeric_row(self, spec: ParamSpec) -> QWidget:
         frame = QFrame()
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -216,7 +259,7 @@ class ParameterPanel(QWidget):
             control.setValue(self._value_to_tick(spec, spec.default))
             layout.addWidget(control, 1)
 
-        control.setToolTip(tooltip)
+        control.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
 
         editor = QLineEdit()
         editor.setFixedWidth(105)
@@ -274,10 +317,17 @@ class ParameterPanel(QWidget):
     def _editor_text(self, spec: ParamSpec, value: float) -> str:
         return format_value(value / spec.display_scale)
 
-    def _set_row_value(self, key: str, value: float, update_slider: bool = True):
+    def _set_row_value(self, key: str, value, update_slider: bool = True):
         """Update stored value and widget display without emitting signals."""
         row = self._rows[key]
         spec = row["spec"]
+        if isinstance(spec, ChoiceParamSpec):
+            value = str(value)
+            self._values[key] = value
+            row["combo"].blockSignals(True)
+            row["combo"].setCurrentText(value)
+            row["combo"].blockSignals(False)
+            return
         self._values[key] = value
         row["editor"].setText(self._editor_text(spec, value))
         if update_slider:
@@ -285,6 +335,13 @@ class ParameterPanel(QWidget):
             row["slider"].blockSignals(True)
             row["slider"].setValue(tick)
             row["slider"].blockSignals(False)
+
+    def _on_choice_changed(self, key: str, text: str):
+        row = self._rows[key]
+        if text not in row["spec"].choices:
+            return
+        self._values[key] = text
+        self._emit_if_ready()
 
     def _on_slider(self, key: str, tick: int):
         row = self._rows[key]
@@ -424,6 +481,57 @@ class ParameterPanel(QWidget):
         row = self._rows.get(key)
         return None if row is None else row["slider"]
 
+    def set_choices(self, key: str, choices, value=None, emit: bool = False):
+        """Replace the options of a choice row, keeping its stored value."""
+        row = self._rows.get(key)
+        if row is None or not row.get("choice"):
+            raise KeyError(f"Unknown choice parameter: {key}")
+        options = tuple(str(choice) for choice in choices)
+        if not options:
+            raise ValueError(f"No choices supplied for {key!r}")
+        spec = row["spec"]
+        if value is None:
+            value = self._values.get(key)
+        if value not in options:
+            value = spec.default if spec.default in options else options[0]
+        new_spec = ChoiceParamSpec(
+            spec.key,
+            spec.group,
+            spec.label,
+            options,
+            spec.default,
+            spec.tooltip,
+        )
+        row["spec"] = new_spec
+        self._spec_by_key[key] = new_spec
+        self.specs = [
+            new_spec if item.key == key else item for item in self.specs
+        ]
+        combo = row["combo"]
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItems(list(options))
+            combo.setCurrentText(str(value))
+        finally:
+            combo.blockSignals(False)
+        self._values[key] = str(value)
+        if emit:
+            self.valueChanged.emit(self.values())
+
+    def set_choice_tooltip(self, key: str, markdown_text: str):
+        row = self._rows.get(key)
+        if row is None or not row.get("choice"):
+            return
+        rendered = md_latex(str(markdown_text), color=TEXT, font_px=13)
+        row["combo"].setToolTip(rendered)
+        frame = row["frame"]
+        layout = frame.layout()
+        if layout is not None and layout.count() > 0:
+            widget = layout.itemAt(0).widget()
+            if widget is not None:
+                widget.setToolTip(rendered)
+
     def set_values(self, values: dict, emit: bool = True):
         """Apply physical-unit values to matching rows without firing each row.
 
@@ -439,9 +547,14 @@ class ParameterPanel(QWidget):
             for key, raw in values.items():
                 if key not in self._rows:
                     continue
+                spec = self._rows[key]["spec"]
+                if isinstance(spec, ChoiceParamSpec):
+                    if isinstance(raw, str) and raw in spec.choices:
+                        self._set_row_value(key, raw)
+                    continue
                 if isinstance(raw, (list, tuple, dict, bool)):
                     continue
-                coerced = self._coerce_physical(self._rows[key]["spec"], raw)
+                coerced = self._coerce_physical(spec, raw)
                 if coerced is None:
                     continue
                 self._set_row_value(key, coerced)
@@ -472,8 +585,20 @@ class ParameterPanel(QWidget):
         self._building = True
         try:
             for key, spec in self._spec_by_key.items():
-                self._set_row_value(key, spec.default)
-            self._relink_simulation("N_T")
+                if isinstance(spec, ChoiceParamSpec):
+                    value = (
+                        spec.default
+                        if spec.default in spec.choices
+                        else spec.choices[0]
+                    )
+                    self._set_row_value(key, value)
+                else:
+                    self._set_row_value(key, spec.default)
+            if all(
+                key in self._spec_by_key
+                for key in ("T_min", "T_max", "N_T", "dT")
+            ):
+                self._relink_simulation("N_T")
         finally:
             self._building = False
         self.valueChanged.emit(self.values())

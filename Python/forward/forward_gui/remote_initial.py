@@ -1,8 +1,8 @@
 """Subprocess entry point for running a custom initial-position script.
 
 Reads a pickle ``{"script_path": str, "N": int}`` from stdin, executes the
-script in isolation and writes a base64-encoded pickle of the canonical
-``X_0`` vector prefixed with ``__RESULT__`` to stdout.
+script in isolation and writes a base64-encoded pickle envelope
+``{"result": X_0, "metadata": ...}`` prefixed with ``__RESULT__`` to stdout.
 """
 
 import base64
@@ -19,11 +19,16 @@ if str(CODE_DIR) not in sys.path:
 def main():
     try:
         payload = pickle.loads(sys.stdin.buffer.read())
-        from forward.forward_gui.initial_position import run_initial_script
+        from forward.forward_gui.initial_position import (
+            run_initial_script_with_metadata,
+        )
 
-        result = run_initial_script(payload["script_path"], payload["N"])
+        result, metadata = run_initial_script_with_metadata(
+            payload["script_path"], payload["N"]
+        )
+        envelope = {"result": result, "metadata": metadata}
         encoded = base64.b64encode(
-            pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
+            pickle.dumps(envelope, protocol=pickle.HIGHEST_PROTOCOL)
         ).decode("ascii")
         sys.stdout.write("__RESULT__" + encoded + "\n")
         sys.stdout.flush()

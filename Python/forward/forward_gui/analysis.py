@@ -18,10 +18,10 @@ def tip_data(trace):
 def fit_pca(nodes: np.ndarray, n_modes: int | None = None):
     """PCA/POD of centerline snapshots, shape (n_t, n_nodes, 2).
 
-    Mode selection used by the GUI treats mode 1 as the mean shape and modes
-    2, 3, ... as pure individual PCA components (PC1, PC2, ...), each without
-    the mean added back.  ``n_modes`` is the number of PCA components to keep;
-    when ``None`` the full available rank is kept up to a memory-safe cap.
+    The GUI numbers PCA modes from zero: mode 0 is the mean shape, mode 1 is
+    PC1, mode n is pure PCn (mean excluded).  ``n_modes`` is the number of PCA
+    components to keep; when ``None`` the full available rank is kept up to a
+    memory-safe cap.
     """
     arr = np.asarray(nodes, dtype=float)
     if arr.ndim == 2:
@@ -100,18 +100,20 @@ def fit_pca(nodes: np.ndarray, n_modes: int | None = None):
 def pca_mode_shape(pca: dict, frame_idx: int, mode_number: int):
     """Shape for one GUI PCA mode.
 
-    GUI mode 1 is the mean shape.  GUI modes 2+ are the pure individual PCA
-    component shapes ``score_j * mode_j`` with no mean added.
+    GUI mode 0 is the mean shape.  GUI mode n >= 1 is the pure individual PCA
+    component shape ``score_n * mode_n`` with no mean added.
     """
     mode_number = int(mode_number)
-    if mode_number <= 1:
+    if mode_number < 0:
+        raise ValueError("PCA mode numbers start at 0 (mean shape).")
+    if mode_number == 0:
         return np.asarray(pca["mean"], dtype=float).copy()
-    j = mode_number - 2
+    j = mode_number - 1
     n_available = int(pca["n_modes_available"])
     if j < 0 or j >= n_available:
         raise ValueError(
             f"PCA mode {mode_number} is unavailable "
-            f"(available GUI modes: 1..{n_available + 1})."
+            f"(available GUI modes: 0..{n_available})."
         )
     score = float(pca["scores"][frame_idx, j])
     return score * np.asarray(pca["modes"][j], dtype=float)
@@ -129,8 +131,9 @@ def spatial_fourier(nodes: np.ndarray) -> dict:
     by subtracting its mean and transformed along the node index. This works
     for both a single (static) snapshot and a full dynamic trajectory.
 
-    Returns mode indices ``k`` and spectral amplitudes ``|Z_k|`` with shape
-    ``(n_t, n_modes)``.
+    Returns mode indices ``k``, spectral amplitudes ``|Z_k|`` and wrapped
+    phases ``arg(Z_k)`` in the principal interval ``[-pi, pi]``, each with
+    shape ``(n_t, n_modes)``.
     """
     arr = np.asarray(nodes, dtype=float)
     if arr.ndim == 2:
@@ -146,11 +149,13 @@ def spatial_fourier(nodes: np.ndarray) -> dict:
     n_modes = z.shape[1]
     spectrum = np.fft.fftshift(np.fft.fft(z, axis=1), axes=1)
     amplitudes = np.abs(spectrum)
+    phases = np.angle(spectrum)
     modes = np.arange(-(n_modes // 2), n_modes - n_modes // 2, dtype=float)
     frequencies = modes / float(n_modes)
     return {
         "modes": modes,
         "frequencies": frequencies,
         "amplitudes": amplitudes,
+        "phases": phases,
         "spectrum": spectrum,
     }

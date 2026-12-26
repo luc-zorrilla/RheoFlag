@@ -13,6 +13,12 @@ from models.filament import (
     ViscoElasticFilament_FlowParams_ScalarBending,
 )
 from .initial_position import validate_x0
+from .schema import (
+    DEFAULT_DYNAMIC_SOLVER,
+    DEFAULT_STATIC_SOLVER,
+    DYNAMIC_SOLVER_METHODS,
+    STATIC_SOLVER_METHODS,
+)
 
 # Guard against accidentally launching an enormous dynamic time grid.
 MAX_SIMULATION_SAMPLES = 1_000_000
@@ -95,6 +101,12 @@ def run_simulation(
     t_sim_max = max(1e-12, float(params.get("T_sim_max", 20.0)))
 
     if dynamic:
+        method = str(params.get("solver_method") or DEFAULT_DYNAMIC_SOLVER)
+        if method not in DYNAMIC_SOLVER_METHODS:
+            raise ValueError(
+                f"Unknown dynamic solver method {method!r}; expected one of "
+                f"{', '.join(DYNAMIC_SOLVER_METHODS)}."
+            )
         n_t = int(round(float(params.get("N_T", params.get("n_samples", 200)))))
         if n_t < 2:
             raise ValueError("N_T must be at least 2.")
@@ -113,7 +125,7 @@ def run_simulation(
         sim_params = {
             "T_span": (t_min, t_max),
             "T_eval": t_eval,
-            "method": "BDF",
+            "method": method,
             "T_sim_max": t_sim_max,
         }
         w0 = float(params["w0"])
@@ -124,6 +136,12 @@ def run_simulation(
             "dT": float((t_max - t_min) / max(1, n_t - 1)),
         }
     else:
+        method = str(params.get("solver_method") or DEFAULT_STATIC_SOLVER)
+        if method not in STATIC_SOLVER_METHODS:
+            raise ValueError(
+                f"Unknown static solver method {method!r}; expected one of "
+                f"{', '.join(STATIC_SOLVER_METHODS)}."
+            )
         # Static equilibrium ignores the (disabled) time-grid controls.  A
         # single zero evaluation time makes the flow time-independent and the
         # model uses its root solver instead of integrating in time.
@@ -131,7 +149,7 @@ def run_simulation(
         sim_params = {
             "T_span": (0.0, 0.0),
             "T_eval": t_eval,
-            "method": "hybr",
+            "method": method,
             "T_sim_max": t_sim_max,
         }
         w0 = 0.0
@@ -195,6 +213,7 @@ def run_simulation(
             **effective_t,
             "N": N,
             "dynamic": dynamic,
+            "solver_method": method,
             "w0": w0,
             "X_0": x0.tolist(),
             "initial_kind": initial_kind,

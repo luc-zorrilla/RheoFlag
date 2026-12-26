@@ -6,6 +6,8 @@ from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSlider
 
+from ..markdown_math import md_latex
+
 
 class FlowDirectionDial(QSlider):
     """A circular slider that shows the flow direction over the full circle.
@@ -25,11 +27,12 @@ class FlowDirectionDial(QSlider):
         self._live_angle = None
         self._live_scale = 1.0
         self._dimmed = False
-        self.setToolTip(
-            "Drag on the circle to set the starting flow direction ψ "
+        self.setToolTip(md_latex(
+            "Drag on the circle to set the starting flow direction $\\psi$ "
             "(red arrow). The cyan arrow shows the instantaneous external "
-            "flow direction when it is available."
-        )
+            "flow direction when it is available.",
+            font_px=13,
+        ))
 
     def sizeHint(self):
         return QSize(136, 136)
@@ -200,7 +203,7 @@ class FlowDirectionDial(QSlider):
         start_color = QColor("#ff7b8a")
         start_color.setAlpha(alpha)
         start_len = radius * 0.82
-        sx, sy = self._draw_arrow(
+        self._draw_arrow(
             painter, cx, cy, psi, start_len, start_color, 3.0
         )
 
@@ -226,8 +229,6 @@ class FlowDirectionDial(QSlider):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#6cb6ff"))
         painter.drawEllipse(QPointF(cx, cy), 4, 4)
-        painter.setBrush(start_color)
-        painter.drawEllipse(QPointF(sx, sy), 4.5, 4.5)
 
         # Quarter-period labels, positioned from the font metrics so they stay
         # completely inside the widget.

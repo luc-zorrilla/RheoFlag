@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QIcon,
@@ -18,7 +18,6 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -40,6 +39,7 @@ from .analysis import fit_pca, pca_mode_shape, spatial_fourier, tip_data
 from .custom_script import (
     default_script_path,
     run_compression_isolated,
+    run_compression_isolated_with_metadata,
 )
 from .initial_position import (
     nodes_to_x0,
@@ -47,6 +47,20 @@ from .initial_position import (
     x0_to_nodes,
 )
 from .markdown_math import math_html, md_latex
+from .schema import (
+    DEFAULT_DYNAMIC_SOLVER,
+    DEFAULT_STATIC_SOLVER,
+    DYNAMIC_SOLVER_METHODS,
+    FORWARD_PARAM_SPECS,
+    STATIC_SOLVER_METHODS,
+)
+from .script_registry import (
+    copy_script_to_project,
+    destination_for_script,
+    discover_saved_scripts,
+    read_static_metadata,
+    resolve_saved_script,
+)
 from .simulator import MAX_SIMULATION_SAMPLES
 from .trace_io import load_trace, save_trace
 from .theme import (
@@ -67,17 +81,16 @@ from .theme import (
 )
 from .widgets.direction_dial import FlowDirectionDial
 from .widgets.initial_position import InitialPositionControl
+from .widgets.mode_switch import SimulationModeControl
 from .widgets.parameter_panel import ParameterPanel
 from .workers import SimulationController
 
 
 VIEW_MODES = [
     "Full filament",
-    "Tip trajectory",
-    "Tip response",
+    "Filament Tip",
     "PCA",
     "Spatial Fourier",
-    "Custom script",
 ]
 
 _SIM_IDLE_STYLE = (
@@ -187,6 +200,14 @@ class MainWindow(QMainWindow):
         self.fourier = None
         self.custom_result = None
         self.custom_error = None
+        self._custom_curves_key = None
+        self._transform_entries = {}
+        self._transform_results = {}
+        self._transform_session_counter = 0
+        self._solver_methods = {
+            "static": DEFAULT_STATIC_SOLVER,
+            "dynamic": DEFAULT_DYNAMIC_SOLVER,
+        }
         self.frame = 0
         self.frame_max = 0
         self.playing = True
@@ -196,7 +217,6 @@ class MainWindow(QMainWindow):
         self._play_speed = 1.0
         self._play_accumulator = 0.0
         self._last_play_time = None
-        self._normal_geometry = None
         self._trace_panel_flow = None
         self._paused_by_hide = False
         self._trace_dense = False
@@ -216,16 +236,17 @@ class MainWindow(QMainWindow):
         self.controller.failed.connect(self._on_failed)
         self.controller.cancelled.connect(self._on_cancelled)
 
+        self._discover_transform_scripts()
         self._build_ui()
         self._connect_controls()
         self._setup_shortcuts()
         self._last_N = int(round(float(self.panel.value("N"))))
         self.initial_control.set_N(self._last_N, emit=False)
+        self._apply_solver_choices()
         self._sync_view_modes()
         self._refresh_initial_curve()
         self._update_static_controls()
         self._sync_pca_controls()
-        self._sync_fullscreen_button()
         self._update_export_actions()
         self._sync_play_button()
         self._set_simulate_idle()
@@ -257,16 +278,10 @@ class MainWindow(QMainWindow):
         ))
         left_layout.addWidget(self.simulate_button)
 
-        self.panel = ParameterPanel()
-        self.dynamic_check = QCheckBox("Dynamic ODE")
-        self.dynamic_check.setChecked(False)
-        self.dynamic_check.setToolTip(
-            "When checked, integrate the time-dependent ODE over T_min..T_max "
-            "with N_T samples. When unchecked, solve for the static equilibrium "
-            "and ignore the disabled time/frequency controls."
-        )
+        self.panel = ParameterPanel(FORWARD_PARAM_SPECS)
+        self.mode_control = SimulationModeControl()
         self.panel.insert_group_widget(
-            "Simulation", self.dynamic_check, index=0
+            "Simulation", self.mode_control, index=0
         )
 
         self.initial_control = InitialPositionControl()
@@ -291,18 +306,23 @@ class MainWindow(QMainWindow):
         self.reset_button.setMinimumHeight(28)
         self.save_preset_button.setMinimumHeight(28)
         self.load_preset_button.setMinimumHeight(28)
-        self.reset_button.setToolTip(
-            "Reset parameter values, Dynamic ODE and initial-position controls "
-            "to defaults without changing the current trace, view or zoom"
-        )
-        self.save_preset_button.setToolTip(
-            "Save parameter values, simulation mode and the full initial "
-            "position vector to JSON"
-        )
-        self.load_preset_button.setToolTip(
-            "Load parameter values, simulation mode and the full initial "
-            "position vector from JSON"
-        )
+        self.reset_button.setToolTip(md_latex(
+            "Reset parameter values, **Static | Dynamic** mode, both solver "
+            "method defaults and initial-position controls without changing "
+            "the current trace, view or zoom",
+            font_px=13,
+        ))
+        self.save_preset_button.setToolTip(md_latex(
+            "Save parameter values, simulation mode, solver selections and "
+            "the full initial position vector to JSON",
+            font_px=13,
+        ))
+        self.load_preset_button.setToolTip(md_latex(
+            "Load parameter values, simulation mode, solver selections, the "
+            "initial position vector and persistent script references from "
+            "JSON",
+            font_px=13,
+        ))
         bottom_actions.addWidget(self.reset_button, 1)
         bottom_actions.addWidget(self.save_preset_button, 1)
         bottom_actions.addWidget(self.load_preset_button, 1)
@@ -312,11 +332,12 @@ class MainWindow(QMainWindow):
             "Use current frame as initial position"
         )
         self.use_frame_button.setMinimumHeight(28)
-        self.use_frame_button.setToolTip(
+        self.use_frame_button.setToolTip(md_latex(
             "Copy the current trace frame's canonical state vector into the "
             "pending initial position (the plotted initial shape updates after "
-            "the next simulation or trace import)"
-        )
+            "the next simulation or trace import)",
+            font_px=13,
+        ))
         left_layout.addWidget(self.use_frame_button)
 
         # Right plot area
@@ -328,17 +349,19 @@ class MainWindow(QMainWindow):
 
         control_bar = QHBoxLayout()
         control_bar.setSpacing(6)
-        control_bar.addWidget(_rich_label("**View:**", font_px=13))
+        control_bar.addWidget(_rich_label(
+            "**Output Transformation:**", font_px=13
+        ))
         self.view_mode = QComboBox()
-        self.view_mode.addItems(
-            [mode for mode in VIEW_MODES if mode != "PCA"]
-        )
         self.view_mode.setCurrentText("Full filament")
-        self.view_mode.setToolTip(
-            "Choose what is drawn in the single main plot. Full filament is "
-            "the default; all other views replace it in the same plot. PCA "
-            "is available only when Dynamic ODE is enabled."
-        )
+        self.view_mode.setToolTip(md_latex(
+            "Choose what is drawn in the plot area. **Full filament** is the "
+            "default; **Filament Tip** combines the 2D tip trajectory with "
+            "$x(t)$ and $y(t)$; **Spatial Fourier** shows modulus and phase; "
+            "**PCA** is available only for a loaded non-static trace. Loaded "
+            "transformation scripts also appear here.",
+            font_px=13,
+        ))
         control_bar.addWidget(self.view_mode)
 
         self.pca_controls = QWidget()
@@ -347,23 +370,28 @@ class MainWindow(QMainWindow):
         pca_controls_layout.setSpacing(6)
         pca_controls_layout.addWidget(_rich_label("**PCA modes:**", font_px=13))
         self.pca_modes = QSpinBox()
-        self.pca_modes.setRange(1, 1)
-        self.pca_modes.setValue(1)
+        self.pca_modes.setRange(0, 0)
+        self.pca_modes.setValue(0)
         self.pca_modes.setEnabled(False)
-        self.pca_modes.setToolTip(
-            "Mode 1 shows the mean shape. Mode 2+ shows a single pure PCA "
-            "component (mean excluded), e.g. mode 2 = PC1 only."
-        )
+        self.pca_modes.setToolTip(md_latex(
+            "Mode 0 shows the mean shape. Mode 1 shows pure **PC1**, mode "
+            "2 pure **PC2**, and so on (mean excluded).",
+            font_px=13,
+        ))
         pca_controls_layout.addWidget(self.pca_modes)
         self.pca_controls.setVisible(False)
         control_bar.addWidget(self.pca_controls)
 
         control_bar.addStretch(1)
-        self.fullscreen_button = QPushButton("Full screen")
-        self.fullscreen_button.setToolTip(
-            "Toggle full screen (F11). Press again or F11 to return."
-        )
-        control_bar.addWidget(self.fullscreen_button)
+        self.output_load_button = QPushButton("Load")
+        self.output_load_button.setToolTip(md_latex(
+            "Load and immediately apply a transformation/compression script "
+            "for the current trace. Scripts with `SCRIPT_NAME` and "
+            "`SCRIPT_SAVE = True` are copied into the project for future "
+            "sessions.",
+            font_px=13,
+        ))
+        control_bar.addWidget(self.output_load_button)
         right_layout.addLayout(control_bar)
 
         # Playback row: icon-only play/pause on the left, time slider, time
@@ -374,7 +402,7 @@ class MainWindow(QMainWindow):
         self.play_button.setFixedSize(36, 30)
         self.play_button.setIconSize(QSize(20, 20))
         self.play_button.setIcon(_play_icon())
-        self.play_button.setToolTip("Play/pause playback")
+        self.play_button.setToolTip(md_latex("Play/pause playback", font_px=13))
         playback_bar.addWidget(self.play_button)
 
         self.frame_slider = QSlider(Qt.Orientation.Horizontal)
@@ -391,39 +419,14 @@ class MainWindow(QMainWindow):
         self.speed_edit = QLineEdit("1x")
         self.speed_edit.setFixedWidth(72)
         self.speed_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.speed_edit.setToolTip(
-            "Playback speed multiplier (any positive number, e.g. 0.1x, 7x, 250x)"
-        )
+        self.speed_edit.setToolTip(md_latex(
+            "Playback speed multiplier (any positive number, e.g. 0.5x, 7x, "
+            "250x)",
+            font_px=13,
+        ))
         self.speed_edit.setPlaceholderText("1x")
         playback_bar.addWidget(self.speed_edit)
         right_layout.addLayout(playback_bar)
-
-        # Custom compression / transformation script selector
-        self.custom_controls = QWidget()
-        custom_layout = QHBoxLayout(self.custom_controls)
-        custom_layout.setContentsMargins(0, 0, 0, 0)
-        custom_layout.setSpacing(6)
-        custom_layout.addWidget(_rich_label(
-            "**Compression / transformation script:**", font_px=13
-        ))
-        self.custom_path_edit = QLineEdit(default_script_path())
-        self.custom_path_edit.setToolTip(md_latex(
-            "Python file defining `compress(trace)`. The function may also "
-            "compute a **transformation** (Fourier, autocorrelation, ...) and "
-            "return it as series. The default example selects the filament tip.",
-            font_px=13,
-        ))
-        custom_layout.addWidget(self.custom_path_edit, 1)
-        self.custom_browse_button = QPushButton("Browse...")
-        self.custom_browse_button.setToolTip("Choose a compression/transformation script")
-        custom_layout.addWidget(self.custom_browse_button)
-        self.reload_script_button = QPushButton("Reload")
-        self.reload_script_button.setToolTip(
-            "Re-run the custom compression/transformation script"
-        )
-        custom_layout.addWidget(self.reload_script_button)
-        self.custom_controls.setEnabled(False)
-        right_layout.addWidget(self.custom_controls)
 
         self.graphics = pg.GraphicsLayoutWidget()
         self.graphics.setMinimumHeight(180)
@@ -434,6 +437,10 @@ class MainWindow(QMainWindow):
         self.ax_main.setTitle(md_latex("**Filament shape**", font_px=15))
         self.ax_main.showGrid(x=True, y=True, alpha=0.14)
 
+        self.ax_secondary = self.graphics.addPlot(row=1, col=0, title="")
+        self.ax_secondary.showGrid(x=True, y=True, alpha=0.14)
+        self.ax_secondary.setVisible(False)
+
         self.main_legend = self.ax_main.addLegend(
             offset=(8, 8),
             brush=pg.mkBrush(17, 25, 35, 230),
@@ -441,8 +448,14 @@ class MainWindow(QMainWindow):
             labelTextColor=TEXT,
         )
         self.detail_legend = self.main_legend
+        self.secondary_legend = self.ax_secondary.addLegend(
+            offset=(8, 8),
+            brush=pg.mkBrush(17, 25, 35, 230),
+            pen=pg.mkPen(BORDER),
+            labelTextColor=TEXT,
+        )
 
-        # Single-plot items. Only the active view's curves are made visible.
+        # Primary-plot items. Only the active view's curves are visible.
         self.initial_curve = self.ax_main.plot(
             pen=pg.mkPen((140, 155, 175), width=1.5, style=Qt.PenStyle.DashLine)
         )
@@ -462,20 +475,6 @@ class MainWindow(QMainWindow):
         )
         self.ax_main.addItem(self.tip_marker)
 
-        self.tip_x_curve = self.ax_main.plot(
-            pen=pg.mkPen(BLUE, width=3),
-            symbol="o",
-            symbolSize=4,
-            symbolBrush=BLUE,
-            symbolPen=BLUE,
-        )
-        self.tip_y_curve = self.ax_main.plot(
-            pen=pg.mkPen(ORANGE, width=3),
-            symbol="o",
-            symbolSize=4,
-            symbolBrush=ORANGE,
-            symbolPen=ORANGE,
-        )
         self.fourier_curve = self.ax_main.plot(
             pen=pg.mkPen(CYAN, width=2.5),
             symbol="o",
@@ -487,12 +486,35 @@ class MainWindow(QMainWindow):
             self.ax_main.plot(pen=pg.mkPen(color, width=2))
             for color in PALETTE
         ]
+
+        # Secondary-plot items (used by Filament Tip and Spatial Fourier).
+        self.tip_x_curve = self.ax_secondary.plot(
+            pen=pg.mkPen(BLUE, width=3),
+            symbol="o",
+            symbolSize=4,
+            symbolBrush=BLUE,
+            symbolPen=BLUE,
+        )
+        self.tip_y_curve = self.ax_secondary.plot(
+            pen=pg.mkPen(ORANGE, width=3),
+            symbol="o",
+            symbolSize=4,
+            symbolBrush=ORANGE,
+            symbolPen=ORANGE,
+        )
+        self.fourier_phase_curve = self.ax_secondary.plot(
+            pen=pg.mkPen(CYAN, width=2.5),
+            symbol="o",
+            symbolSize=5,
+            symbolBrush=CYAN,
+            symbolPen=CYAN,
+        )
         self.cursor_line = pg.InfiniteLine(
             angle=90,
             movable=False,
             pen=pg.mkPen("#8fa1b7", style=Qt.PenStyle.DashLine),
         )
-        self.ax_main.addItem(self.cursor_line)
+        self.ax_secondary.addItem(self.cursor_line)
         self.cursor_line.setVisible(False)
 
         # Our own _downsample_xy keeps data sizes bounded.  PyQtGraph's
@@ -506,6 +528,7 @@ class MainWindow(QMainWindow):
             self.tip_x_curve,
             self.tip_y_curve,
             self.fourier_curve,
+            self.fourier_phase_curve,
             *self.custom_curves,
         ):
             curve.setClipToView(False)
@@ -518,15 +541,17 @@ class MainWindow(QMainWindow):
         self.import_trace_button = QPushButton("Import")
         self.export_trace_button = QPushButton("Export")
         self.export_plot_button = QPushButton("Save PNG")
-        self.import_trace_button.setToolTip(
-            "Load a previously exported trace (JSON or NPZ) for playback and analysis"
-        )
-        self.export_trace_button.setToolTip(
-            "Export the current trace as JSON or compressed NPZ"
-        )
-        self.export_plot_button.setToolTip(
-            "Save the current plot area as a PNG image"
-        )
+        self.import_trace_button.setToolTip(md_latex(
+            "Load a previously exported trace (JSON or NPZ) for playback and "
+            "analysis",
+            font_px=13,
+        ))
+        self.export_trace_button.setToolTip(md_latex(
+            "Export the current trace as JSON or compressed NPZ", font_px=13
+        ))
+        self.export_plot_button.setToolTip(md_latex(
+            "Save the current plot area as a PNG image", font_px=13
+        ))
         for button in (
             self.import_trace_button,
             self.export_trace_button,
@@ -606,30 +631,30 @@ class MainWindow(QMainWindow):
         # Auto-fit tracking: manual pan/zoom disables auto-fit; resizing the
         # viewport re-centers only while auto-fit remains active.
         try:
-            self.ax_main.vb.sigRangeChangedManually.connect(
-                self._on_user_range_changed
-            )
-            self.ax_main.vb.sigResized.connect(self._on_viewbox_resized)
+            for plot in (self.ax_main, self.ax_secondary):
+                plot.vb.sigRangeChangedManually.connect(
+                    self._on_user_range_changed
+                )
+                plot.vb.sigResized.connect(self._on_viewbox_resized)
         except Exception:
             pass
 
     def _connect_controls(self):
         self.panel.valueChanged.connect(self._on_params_changed)
-        self.dynamic_check.toggled.connect(self._on_params_changed)
+        self.mode_control.changed.connect(self._on_simulation_mode_changed)
         self.initial_control.changed.connect(self._on_initial_changed)
         self.simulate_button.clicked.connect(self._on_simulate_clicked)
         self.reset_button.clicked.connect(self._reset_all)
         self.use_frame_button.clicked.connect(self._use_current_frame_as_initial)
         self.play_button.clicked.connect(self._toggle_play)
         self.frame_slider.valueChanged.connect(self._on_scrub)
-        self.view_mode.currentTextChanged.connect(self._on_view_changed)
+        self.view_mode.currentIndexChanged.connect(self._on_view_changed)
+        self.output_load_button.clicked.connect(
+            self._load_transformation_script
+        )
         self.pca_modes.valueChanged.connect(self._on_pca_modes_changed)
         self.speed_edit.editingFinished.connect(self._apply_speed_input)
         self.speed_edit.returnPressed.connect(self._apply_speed_input)
-        self.fullscreen_button.clicked.connect(self._toggle_fullscreen)
-        self.custom_path_edit.editingFinished.connect(self._on_custom_path_changed)
-        self.custom_browse_button.clicked.connect(self._browse_script)
-        self.reload_script_button.clicked.connect(self._reload_script)
         self.save_preset_button.clicked.connect(self._save_preset)
         self.load_preset_button.clicked.connect(self._load_preset)
         self.import_trace_button.clicked.connect(self._import_trace)
@@ -643,45 +668,128 @@ class MainWindow(QMainWindow):
         self._shortcut_play.activated.connect(self._toggle_play)
         self._shortcut_cancel = QShortcut(QKeySequence("Esc"), self)
         self._shortcut_cancel.activated.connect(self._cancel_simulation)
-        self._shortcut_fullscreen = QShortcut(QKeySequence("F11"), self)
-        self._shortcut_fullscreen.activated.connect(self._toggle_fullscreen)
 
     def _update_static_controls(self, *_args):
-        dynamic = self.dynamic_check.isChecked()
+        dynamic = self.mode_control.is_dynamic()
         self.panel.set_keys_enabled(
             ("w0", "T_min", "T_max", "N_T", "dT"), dynamic
         )
 
-    def _available_view_modes(self):
-        return [
-            mode
-            for mode in VIEW_MODES
-            if mode != "PCA" or self.dynamic_check.isChecked()
+    def _solver_mode_key(self) -> str:
+        return "dynamic" if self.mode_control.is_dynamic() else "static"
+
+    def _apply_solver_choices(self, emit: bool = False):
+        mode_key = self._solver_mode_key()
+        if mode_key == "dynamic":
+            choices = DYNAMIC_SOLVER_METHODS
+            default = DEFAULT_DYNAMIC_SOLVER
+            method_name = r"$\mathrm{solve\_ivp}$"
+            mode_label = "dynamic ODE"
+        else:
+            choices = STATIC_SOLVER_METHODS
+            default = DEFAULT_STATIC_SOLVER
+            method_name = r"$\mathrm{optimize.root}$"
+            mode_label = "static equilibrium"
+        value = self._solver_methods.get(mode_key, default)
+        if value not in choices:
+            value = default
+        self._solver_methods[mode_key] = value
+        try:
+            self.panel.set_choices(
+                "solver_method", choices, value=value, emit=emit
+            )
+            options = ", ".join(f"`{choice}`" for choice in choices)
+            self.panel.set_choice_tooltip(
+                "solver_method",
+                f"Numerical method passed to SciPy's {method_name} for "
+                f"{mode_label}. Options: {options}.",
+            )
+        except KeyError:
+            pass
+
+    def _on_simulation_mode_changed(self, dynamic: bool):
+        mode_key = "dynamic" if dynamic else "static"
+        previous_key = "static" if dynamic else "dynamic"
+        previous = self.panel.value("solver_method")
+        previous_choices = (
+            STATIC_SOLVER_METHODS
+            if previous_key == "static"
+            else DYNAMIC_SOLVER_METHODS
+        )
+        if previous in previous_choices:
+            self._solver_methods[previous_key] = previous
+        self._apply_solver_choices()
+        self._on_params_changed()
+
+    def _available_view_specs(self):
+        specs = [
+            ("Full filament", "Full filament"),
+            ("Filament Tip", "Filament Tip"),
         ]
+        if self.trace is not None and not self.trace.static:
+            specs.append(("PCA", "PCA"))
+        specs.append(("Spatial Fourier", "Spatial Fourier"))
+        for key, entry in self._transform_entries.items():
+            specs.append((key, entry["label"]))
+        return specs
+
+    def _available_view_modes(self):
+        return [key for key, _label in self._available_view_specs()]
+
+    def _current_view_key(self) -> str:
+        data = self.view_mode.currentData()
+        if isinstance(data, str) and data:
+            return data
+        text = self.view_mode.currentText()
+        if text in VIEW_MODES:
+            return text
+        for key, entry in self._transform_entries.items():
+            if entry["label"] == text:
+                return key
+        return text
+
+    def _set_view_key(self, key: str) -> bool:
+        idx = self.view_mode.findData(key)
+        if idx < 0:
+            idx = self.view_mode.findText(key)
+        if idx < 0:
+            return False
+        self.view_mode.blockSignals(True)
+        try:
+            self.view_mode.setCurrentIndex(idx)
+        finally:
+            self.view_mode.blockSignals(False)
+        return True
 
     def _sync_view_modes(self):
-        """Keep the view selector in sync with Dynamic-ODE-gated PCA.
+        """Keep the output-view selector in sync with trace/PCA and scripts.
 
         Returns the fallback mode if the current selection had to be removed.
         """
-        desired = self._available_view_modes()
-        current = self.view_mode.currentText()
-        existing = [
-            self.view_mode.itemText(idx)
+        specs = self._available_view_specs()
+        desired_keys = [key for key, _label in specs]
+        desired_items = [(label, key) for key, label in specs]
+        existing_items = [
+            (self.view_mode.itemText(idx), self.view_mode.itemData(idx))
             for idx in range(self.view_mode.count())
         ]
-        if existing == desired:
+        if existing_items == desired_items:
             return None
+        current = self._current_view_key()
         fallback = None
         self.view_mode.blockSignals(True)
         try:
             self.view_mode.clear()
-            self.view_mode.addItems(desired)
-            if current in desired:
-                self.view_mode.setCurrentText(current)
+            for label, key in desired_items:
+                self.view_mode.addItem(label, key)
+            if current in desired_keys:
+                self.view_mode.setCurrentIndex(desired_keys.index(current))
             else:
-                self.view_mode.setCurrentText("Full filament")
-                fallback = "Full filament"
+                self.view_mode.setCurrentIndex(
+                    desired_keys.index("Full filament")
+                )
+                if current:
+                    fallback = "Full filament"
         finally:
             self.view_mode.blockSignals(False)
         return fallback
@@ -691,7 +799,6 @@ class MainWindow(QMainWindow):
         for button in (
             self.export_trace_button,
             self.export_plot_button,
-            self.reload_script_button,
             self.use_frame_button,
         ):
             button.setEnabled(has_trace)
@@ -810,7 +917,9 @@ class MainWindow(QMainWindow):
         )
         self.simulate_button.setEnabled(True)
         if self._simulate_verbose_text:
-            self.simulate_button.setToolTip(self._simulate_verbose_text)
+            self.simulate_button.setToolTip(md_latex(
+                self._simulate_verbose_text, color=TEXT, font_px=13
+            ))
         else:
             self.simulate_button.setToolTip(md_latex(
                 "Run the simulation with the **current parameters**",
@@ -821,7 +930,9 @@ class MainWindow(QMainWindow):
         self.simulate_button.setStyleSheet(_SIM_RUNNING_STYLE)
         self.simulate_button.setText("Stop Simulation")
         self.simulate_button.setEnabled(True)
-        self.simulate_button.setToolTip("Cancel the running simulation")
+        self.simulate_button.setToolTip(md_latex(
+            "Cancel the running simulation", font_px=13
+        ))
 
     def _clear_verbose_idle(self):
         self._simulate_verbose_text = ""
@@ -833,20 +944,28 @@ class MainWindow(QMainWindow):
         if self.trace is None:
             self.play_button.setEnabled(False)
             self.play_button.setIcon(_play_icon())
-            self.play_button.setToolTip("Play/pause playback (no trace loaded)")
+            self.play_button.setToolTip(md_latex(
+                "Play/pause playback (no trace loaded)", font_px=13
+            ))
             return
         if static:
             self.play_button.setEnabled(False)
             self.play_button.setIcon(_play_icon())
-            self.play_button.setToolTip("Static trace has a single frame")
+            self.play_button.setToolTip(md_latex(
+                "Static trace has a single frame", font_px=13
+            ))
             return
         self.play_button.setEnabled(True)
         if self.playing:
             self.play_button.setIcon(_pause_icon())
-            self.play_button.setToolTip("Pause playback")
+            self.play_button.setToolTip(md_latex(
+                "Pause playback", font_px=13
+            ))
         else:
             self.play_button.setIcon(_play_icon())
-            self.play_button.setToolTip("Play playback")
+            self.play_button.setToolTip(md_latex(
+                "Play playback", font_px=13
+            ))
 
     def _initial_x0_from_trace(self, trace):
         N = int(trace.nodes.shape[1] - 1)
@@ -863,15 +982,19 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------------- actions
     def _reset_all(self):
-        """Reset parameter/dynamic/initial controls only (keep trace/view/zoom)."""
-        self.dynamic_check.blockSignals(True)
-        self.dynamic_check.setChecked(False)
-        self.dynamic_check.blockSignals(False)
+        """Reset parameters/mode/solver/initial controls (keep trace/view/zoom)."""
+        self.mode_control.set_dynamic(False, emit=False)
+        self._solver_methods = {
+            "static": DEFAULT_STATIC_SOLVER,
+            "dynamic": DEFAULT_DYNAMIC_SOLVER,
+        }
+        self._apply_solver_choices()
         self.panel.blockSignals(True)
         try:
             self.panel.reset()
         finally:
             self.panel.blockSignals(False)
+        self._apply_solver_choices()
         self._last_N = int(round(float(self.panel.value("N"))))
         self.initial_control.set_N(self._last_N, emit=False)
         self.initial_control.reset(emit=False)
@@ -879,18 +1002,29 @@ class MainWindow(QMainWindow):
         self._clear_verbose_idle()
         fallback = self._sync_view_modes()
         if fallback:
-            self._on_view_changed(fallback)
+            self._set_view_key(fallback)
+            self._on_view_changed()
         else:
             self._sync_pca_controls()
             self._update_flow_dial()
         self._show_status("Parameters reset to defaults.", 4000)
 
     def _on_params_changed(self, *_args):
+        mode_key = self._solver_mode_key()
+        method = self.panel.value("solver_method")
+        choices = (
+            DYNAMIC_SOLVER_METHODS
+            if mode_key == "dynamic"
+            else STATIC_SOLVER_METHODS
+        )
+        if method in choices:
+            self._solver_methods[mode_key] = method
         self._clear_verbose_idle()
         self._update_static_controls()
         fallback = self._sync_view_modes()
         if fallback:
-            self._on_view_changed(fallback)
+            self._set_view_key(fallback)
+            self._on_view_changed()
         try:
             current_N = int(round(float(self.panel.value("N"))))
         except (TypeError, ValueError):
@@ -1009,6 +1143,12 @@ class MainWindow(QMainWindow):
         self._show_status(notice, 7000)
 
     # ---------------------------------------------------- presets & I/O
+    def _active_transform_entry(self):
+        key = self._current_view_key()
+        if key in self._transform_entries:
+            return self._transform_entries[key]
+        return None
+
     def _save_preset(self):
         filename, _ = QFileDialog.getSaveFileName(
             self,
@@ -1022,15 +1162,27 @@ class MainWindow(QMainWindow):
         if path.suffix.lower() != ".json":
             path = path.with_suffix(".json")
         x0 = self.initial_control.vector()
+        mode_key = self._solver_mode_key()
+        current_method = self.panel.value("solver_method")
+        solver_methods = dict(self._solver_methods)
+        if current_method:
+            solver_methods[mode_key] = current_method
         payload = {
             "format": "rheoflag.preset.v2",
             "params": self.panel.values(),
-            "dynamic": bool(self.dynamic_check.isChecked()),
+            "dynamic": bool(self.mode_control.is_dynamic()),
+            "solver_methods": solver_methods,
             "initial_position": (
                 [float(v) for v in np.asarray(x0).ravel()]
                 if x0 is not None else None
             ),
         }
+        initial_ref = self.initial_control.selected_persistent_script_reference()
+        if initial_ref:
+            payload["initial_script"] = initial_ref
+        transform_entry = self._active_transform_entry()
+        if transform_entry is not None and transform_entry.get("persistent"):
+            payload["transformation_script"] = transform_entry["label"]
         try:
             with open(path, "w") as f:
                 json.dump(payload, f, indent=2)
@@ -1060,10 +1212,35 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Load preset error", str(exc))
             return
 
-        self.dynamic_check.blockSignals(True)
-        self.dynamic_check.setChecked(bool(payload.get("dynamic", False)))
-        self.dynamic_check.blockSignals(False)
+        params = dict(params)
+        dynamic = bool(payload.get("dynamic", False))
+        self.mode_control.set_dynamic(dynamic, emit=False)
+        solver_methods = {
+            "static": DEFAULT_STATIC_SOLVER,
+            "dynamic": DEFAULT_DYNAMIC_SOLVER,
+        }
+        saved_methods = payload.get("solver_methods")
+        if isinstance(saved_methods, dict):
+            for key, choices in (
+                ("static", STATIC_SOLVER_METHODS),
+                ("dynamic", DYNAMIC_SOLVER_METHODS),
+            ):
+                value = saved_methods.get(key)
+                if value in choices:
+                    solver_methods[key] = value
+        saved_current = params.pop("solver_method", None)
+        mode_key = "dynamic" if dynamic else "static"
+        choices = (
+            DYNAMIC_SOLVER_METHODS
+            if dynamic
+            else STATIC_SOLVER_METHODS
+        )
+        if saved_current in choices:
+            solver_methods[mode_key] = saved_current
+        self._solver_methods = solver_methods
+
         self.panel.set_values(params, emit=False)
+        self._apply_solver_choices()
         N = int(round(float(self.panel.value("N"))))
         self._last_N = N
         x0 = payload.get("initial_position")
@@ -1077,8 +1254,21 @@ class MainWindow(QMainWindow):
                 None, N=N,
                 initial_kind=str(payload.get("initial_kind", "Straight")),
             )
+        initial_ref = payload.get("initial_script")
+        if initial_ref:
+            self.initial_control.load_saved_script(initial_ref)
+        transform_key = None
+        transform_ref = payload.get("transformation_script")
+        if transform_ref:
+            transform_key = self._ensure_transform_entry_for_reference(
+                transform_ref
+            )
         self._update_static_controls()
         self._on_params_changed()
+        if transform_key is not None:
+            self._sync_view_modes()
+            self._set_view_key(transform_key)
+            self._on_view_changed()
         msg = f"Preset loaded from `{Path(filename).name}`."
         if self.initial_control.error:
             error_text = str(self.initial_control.error).replace("`", "'")
@@ -1162,8 +1352,11 @@ class MainWindow(QMainWindow):
 
     def _request_simulation(self, *_args):
         params = self.panel.values()
-        dynamic = bool(self.dynamic_check.isChecked())
+        dynamic = bool(self.mode_control.is_dynamic())
         params["dynamic"] = dynamic
+        mode_key = "dynamic" if dynamic else "static"
+        method = params.get("solver_method") or self._solver_methods.get(mode_key)
+        params["solver_method"] = method
         N = int(round(float(params.get("N", 10))))
         if dynamic:
             try:
@@ -1263,6 +1456,10 @@ class MainWindow(QMainWindow):
         self._last_play_time = None
         self._trace_dense = trace.time.shape[0] > 300
         self._trace_panel_flow = {}
+        self._transform_results.clear()
+        self.custom_result = None
+        self.custom_error = None
+        self._custom_curves_key = None
         for key in ("A", "w0", "psi", "T_min"):
             try:
                 value = float(self.panel.value(key))
@@ -1290,14 +1487,16 @@ class MainWindow(QMainWindow):
 
         self._refresh_initial_curve()
         self._refresh_tip_curves()
-        self._refresh_custom_compression(announce=False)
-        mode = self.view_mode.currentText()
+        fallback = self._sync_view_modes()
+        if fallback:
+            self._set_view_key(fallback)
+        mode = self._current_view_key()
         if mode == "PCA":
             self._ensure_pca()
         else:
             self.pca_modes.blockSignals(True)
-            self.pca_modes.setRange(1, 1)
-            self.pca_modes.setValue(1)
+            self.pca_modes.setRange(0, 0)
+            self.pca_modes.setValue(0)
             self.pca_modes.blockSignals(False)
             self._sync_pca_controls()
         self._apply_view_layout(mode, force=True)
@@ -1321,16 +1520,12 @@ class MainWindow(QMainWindow):
 
     def _ensure_pca(self):
         """Fit PCA lazily with all available modes when the PCA view needs it."""
-        if (
-            self.trace is None
-            or self.trace.static
-            or not self.dynamic_check.isChecked()
-        ):
+        if self.trace is None or self.trace.static:
             self.pca = None
             self._pca_error = None
             self.pca_modes.blockSignals(True)
-            self.pca_modes.setRange(1, 1)
-            self.pca_modes.setValue(1)
+            self.pca_modes.setRange(0, 0)
+            self.pca_modes.setValue(0)
             self.pca_modes.blockSignals(False)
             self._sync_pca_controls()
             return None
@@ -1342,119 +1537,278 @@ class MainWindow(QMainWindow):
                 self.pca = None
                 self._pca_error = f"{type(exc).__name__}: {exc}"
         if self.pca is not None:
-            available = int(self.pca["n_modes_available"]) + 1
+            available = int(self.pca["n_modes_available"])
             self.pca_modes.blockSignals(True)
-            self.pca_modes.setRange(1, max(1, available))
+            self.pca_modes.setRange(0, max(0, available))
             if (
-                self.pca_modes.value() < 1
+                self.pca_modes.value() < 0
                 or self.pca_modes.value() > available
             ):
-                self.pca_modes.setValue(1)
+                self.pca_modes.setValue(0)
             self.pca_modes.blockSignals(False)
         else:
             self.pca_modes.blockSignals(True)
-            self.pca_modes.setRange(1, 1)
-            self.pca_modes.setValue(1)
+            self.pca_modes.setRange(0, 0)
+            self.pca_modes.setValue(0)
             self.pca_modes.blockSignals(False)
         self._sync_pca_controls()
         return self.pca
 
     def _sync_pca_controls(self):
         is_pca = (
-            self.view_mode.currentText() == "PCA"
-            and self.dynamic_check.isChecked()
-        )
-        self.pca_controls.setVisible(is_pca)
-        self.pca_modes.setEnabled(
-            is_pca
+            self._current_view_key() == "PCA"
             and self.trace is not None
             and not self.trace.static
-            and self.pca is not None
+        )
+        self.pca_controls.setVisible(is_pca)
+        self.pca_modes.setEnabled(is_pca and self.pca is not None)
+
+    # ---------------------------------------------------- loaded scripts
+    def _discover_transform_scripts(self):
+        for item in discover_saved_scripts("transformations"):
+            path_text = str(Path(item["path"]).expanduser().resolve())
+            key = f"saved:{path_text}"
+            if key not in self._transform_entries:
+                self._transform_entries[key] = {
+                    "key": key,
+                    "label": item["name"],
+                    "path": path_text,
+                    "persistent": True,
+                    "warning": None,
+                }
+
+    def _register_transform_entry(
+        self, path, label, persistent: bool, warning=None
+    ):
+        path_text = str(Path(path).expanduser().resolve())
+        for key, entry in self._transform_entries.items():
+            try:
+                same_path = (
+                    str(Path(entry["path"]).expanduser().resolve()) == path_text
+                )
+            except OSError:
+                same_path = entry["path"] == path_text
+            if same_path:
+                entry["label"] = str(label)
+                entry["path"] = path_text
+                entry["persistent"] = bool(
+                    persistent or entry.get("persistent")
+                )
+                entry["warning"] = warning
+                return key
+        if persistent:
+            key = f"saved:{path_text}"
+        else:
+            self._transform_session_counter += 1
+            key = f"session:{self._transform_session_counter}"
+        self._transform_entries[key] = {
+            "key": key,
+            "label": str(label),
+            "path": path_text,
+            "persistent": bool(persistent),
+            "warning": warning,
+        }
+        return key
+
+    def _ensure_transform_entry_for_reference(self, reference):
+        resolved = resolve_saved_script("transformations", reference)
+        if resolved is None:
+            return None
+        path_text = str(Path(resolved).expanduser().resolve())
+        for key, entry in self._transform_entries.items():
+            try:
+                if str(Path(entry["path"]).expanduser().resolve()) == path_text:
+                    return key
+            except OSError:
+                continue
+        meta = read_static_metadata(path_text)
+        label = meta.get("name") or "Local Script"
+        return self._register_transform_entry(
+            path_text, label, persistent=True, warning=None
         )
 
-    # ------------------------------------------------------- custom script
-    def _refresh_custom_compression(self, announce: bool = False):
-        self.custom_result = None
-        self.custom_error = None
+    def _store_transform_script(self, source_path: str, metadata: dict):
+        """Return ``(target_path, label, persistent, warning)`` for a load."""
+        source = Path(source_path).expanduser().resolve()
+        raw_name = metadata.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        save = metadata.get("save") is True
+        label = name if name else "Local Script"
+        warning = None
+
+        if not save:
+            return str(source), label, False, None
+
+        if not name:
+            warning = (
+                "`SCRIPT_SAVE = True` requires a non-empty `SCRIPT_NAME`; "
+                "loaded as **Local Script** for this session only."
+            )
+            return str(source), "Local Script", False, warning
+
+        destination = destination_for_script("transformations", name)
+        try:
+            same_path = (
+                destination.exists()
+                and destination.resolve() == source
+            )
+        except OSError:
+            same_path = False
+        if same_path:
+            return str(destination), label, True, None
+
+        overwrite = False
+        if destination.exists():
+            try:
+                same_content = (
+                    destination.read_bytes() == source.read_bytes()
+                )
+            except OSError:
+                same_content = False
+            if same_content:
+                return str(destination), label, True, None
+            answer = QMessageBox.question(
+                self,
+                "Replace saved transformation script",
+                (
+                    f"A saved transformation script named '{name}' already "
+                    f"exists at:\n{destination}\n\nReplace it?"
+                ),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                warning = (
+                    f"Existing saved script `{name}` was kept; this copy was "
+                    "loaded for the session only."
+                )
+                return str(source), label, False, warning
+            overwrite = True
+
+        try:
+            target = copy_script_to_project(
+                source, "transformations", name, overwrite=overwrite
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not save script into the project: {exc}"
+            ) from exc
+        return str(target), label, True, None
+
+    def _load_transformation_script(self):
+        start_dir = str(Path(default_script_path()).parent)
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select transformation script",
+            start_dir,
+            "Python files (*.py);;All files (*)",
+        )
+        if filename:
+            self._load_transformation_file(filename)
+
+    def _load_transformation_file(self, filename: str):
+        try:
+            result, metadata = run_compression_isolated_with_metadata(
+                filename, self.trace
+            )
+        except Exception as exc:
+            error_text = f"{type(exc).__name__}: {exc}".replace("`", "'")
+            self._show_status(
+                f"Transformation script error: {error_text[:300]}", 8000
+            )
+            return None
+
+        try:
+            target, label, persistent, warning = self._store_transform_script(
+                filename, metadata
+            )
+        except Exception as exc:
+            error_text = f"{type(exc).__name__}: {exc}".replace("`", "'")
+            self._show_status(
+                f"Transformation script error: {error_text[:300]}", 8000
+            )
+            return None
+
+        key = self._register_transform_entry(
+            target, label, persistent=persistent, warning=warning
+        )
+        if self.trace is not None:
+            self._transform_results[key] = {
+                "trace_id": id(self.trace),
+                "result": result,
+                "error": None,
+            }
+        self._sync_view_modes()
+        self._set_view_key(key)
+        self._on_view_changed()
+        if warning:
+            self._show_status(
+                f"Transformation script loaded: **{label}**. **Warning:** "
+                f"{warning}",
+                8000,
+            )
+        elif result is not None:
+            self._show_status(
+                f"Transformation script loaded: **{label}** "
+                f"({len(result['series'])} series).",
+                5000,
+            )
+        else:
+            self._show_status(
+                f"Transformation script loaded: **{label}** "
+                "(no trace loaded yet).",
+                5000,
+            )
+        return key
+
+    def _evaluate_transform_entry(self, key: str, announce: bool = False):
+        entry = self._transform_entries.get(key)
+        if entry is None:
+            return None
+        if self.trace is None:
+            payload = {"trace_id": None, "result": None, "error": None}
+            self._transform_results[key] = payload
+            return payload
+        cached = self._transform_results.get(key)
+        if cached is not None and cached.get("trace_id") == id(self.trace):
+            return cached
+        try:
+            result = run_compression_isolated(entry["path"], self.trace)
+            payload = {
+                "trace_id": id(self.trace),
+                "result": result,
+                "error": None,
+            }
+        except Exception as exc:
+            payload = {
+                "trace_id": id(self.trace),
+                "result": None,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        self._transform_results[key] = payload
+        if announce and payload["error"]:
+            error_text = str(payload["error"]).replace("`", "'")
+            self._show_status(
+                f"Transformation script error: {error_text[:300]}", 6000
+            )
+        return payload
+
+    def _populate_custom_curves(self, result, mode: str):
+        cache_key = (mode, id(result) if result is not None else None)
+        if cache_key == self._custom_curves_key:
+            return
+        self._custom_curves_key = cache_key
         for curve in self.custom_curves:
             curve.setData([], [])
-
-        if self.trace is None:
+        if result is None:
             return
-        path_text = self.custom_path_edit.text().strip()
-        if not path_text:
-            self.custom_error = "No compression script selected."
-            if announce:
-                self._show_status("Custom script error: no script selected.", 5000)
-            return
-        try:
-            result = run_compression_isolated(path_text, self.trace)
-        except Exception as exc:
-            self.custom_error = f"{type(exc).__name__}: {exc}"
-            if announce:
-                error_text = str(self.custom_error).replace("`", "'")
-                self._show_status(
-                    f"Custom script error: {error_text[:300]}", 5000
-                )
-            return
-
-        self.custom_result = result
         for idx, series in enumerate(result["series"][: len(self.custom_curves)]):
             curve = self.custom_curves[idx]
             color = series.get("color", PALETTE[idx % len(PALETTE)])
             curve.setPen(pg.mkPen(color, width=2))
             x_arr, y_arr = self._downsample_xy(series["x"], series["y"])
             curve.setData(x_arr, y_arr, connect="finite")
-        if announce:
-            self._show_status(
-                f"Custom script loaded ({len(result['series'])} series).",
-                5000,
-            )
-
-    def _on_custom_path_changed(self, *_args):
-        self._refresh_custom_compression(announce=False)
-        in_custom_view = self.view_mode.currentText() == "Custom script"
-        if self.trace is not None and in_custom_view:
-            self._apply_view_layout("Custom script", force=True)
-            self._need_autorange = True
-            self._auto_fit_active = True
-            self._render()
-        elif self.trace is not None:
-            if self.custom_error:
-                error_text = str(self.custom_error).replace("`", "'")
-                self._show_status(
-                    f"Custom script error: {error_text[:300]}", 5000
-                )
-            else:
-                self._show_status(
-                    "Compression script updated — select **Custom script** to view it."
-                )
-        elif self.custom_error:
-            error_text = str(self.custom_error).replace("`", "'")
-            self._show_status(f"Custom script error: {error_text[:300]}", 5000)
-
-    def _reload_script(self):
-        self._refresh_custom_compression(announce=True)
-        if self.trace is not None and self.view_mode.currentText() == "Custom script":
-            self._apply_view_layout("Custom script", force=True)
-            self._need_autorange = True
-            self._auto_fit_active = True
-            self._render()
-
-    def _browse_script(self):
-        current = self.custom_path_edit.text().strip()
-        start_dir = str(Path(current).expanduser().parent) if current else ""
-        if not Path(start_dir).is_dir():
-            start_dir = str(Path(default_script_path()).parent)
-        filename, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select compression script",
-            start_dir,
-            "Python files (*.py);;All files (*)",
-        )
-        if filename:
-            self.custom_path_edit.setText(filename)
-            self._on_custom_path_changed()
 
     # -------------------------------------------------------------- playback
     def _toggle_play(self):
@@ -1523,93 +1877,110 @@ class MainWindow(QMainWindow):
         self.frame = int(value)
         self._render()
 
-    def _on_view_changed(self, text: str):
-        if text == "PCA" and not self.dynamic_check.isChecked():
+    def _on_view_changed(self, *_args):
+        mode = self._current_view_key()
+        if mode == "PCA" and (
+            self.trace is None
+            or self.trace.static
+            or "PCA" not in self._available_view_modes()
+        ):
             fallback = self._sync_view_modes()
             if fallback:
-                text = fallback
-        self.custom_controls.setEnabled(text == "Custom script")
-        if text == "PCA":
+                self._set_view_key(fallback)
+        mode = self._current_view_key()
+        if mode == "PCA":
             self._ensure_pca()
         else:
             self._sync_pca_controls()
-        self._apply_view_layout(text, force=True)
+        self._apply_view_layout(mode, force=True)
         self._need_autorange = True
         self._auto_fit_active = True
         self._render()
 
     def _on_pca_modes_changed(self, *_args):
-        if self.view_mode.currentText() == "PCA":
+        if self._current_view_key() == "PCA":
             self._apply_view_layout("PCA", force=True)
         self._need_autorange = True
         self._auto_fit_active = True
         self._render()
 
-    # ------------------------------------------------------- fullscreen/window
-    def _sync_fullscreen_button(self):
-        try:
-            full = bool(self.isFullScreen())
-        except Exception:
-            full = False
-        self.fullscreen_button.setText(
-            "Exit full screen" if full else "Full screen"
-        )
-
-    def _toggle_fullscreen(self, *_args):
-        try:
-            if self.isFullScreen():
-                self.showNormal()
-                if self._normal_geometry is not None:
-                    rect = self._normal_geometry
-                    if rect.width() > 200 and rect.height() > 200:
-                        self.setGeometry(rect)
-                self._normal_geometry = None
-            else:
-                self._normal_geometry = self.geometry()
-                self.showFullScreen()
-        except Exception as exc:
-            self._show_status(
-                f"Full screen error: {type(exc).__name__}: {exc}", 5000
-            )
-        self._sync_fullscreen_button()
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.WindowStateChange:
-            self._sync_fullscreen_button()
-
     # -------------------------------------------------------------- views
+    def _set_secondary_plot_visible(self, visible: bool):
+        self.ax_secondary.setVisible(bool(visible))
+        layout = self.graphics.ci.layout
+        try:
+            if visible:
+                layout.setRowMaximumHeight(1, 16777215)
+                layout.setRowStretchFactor(0, 1)
+                layout.setRowStretchFactor(1, 1)
+            else:
+                layout.setRowMaximumHeight(1, 0)
+                layout.setRowStretchFactor(0, 1)
+                layout.setRowStretchFactor(1, 0)
+        except Exception:
+            pass
+
+    def _set_phase_ticks(self, active: bool):
+        axis = self.ax_secondary.getAxis("left")
+        if not active:
+            axis.setTicks(None)
+            return
+        pi = math.pi
+        axis.setTicks([
+            [
+                (-pi, "-π"),
+                (-pi / 2.0, "-π/2"),
+                (0.0, "0"),
+                (pi / 2.0, "π/2"),
+                (pi, "π"),
+            ]
+        ])
+
     def _apply_view_layout(self, mode: str, force: bool = False):
-        """Show only the active view in the single main plot."""
+        """Show only the active output view; secondary plots where needed."""
         available = self._available_view_modes()
         if mode not in available:
             mode = "Full filament"
-        if self.view_mode.currentText() != mode:
-            self.view_mode.blockSignals(True)
-            self.view_mode.setCurrentText(mode)
-            self.view_mode.blockSignals(False)
-        self.custom_controls.setEnabled(mode == "Custom script")
+        if self._current_view_key() != mode:
+            self._set_view_key(mode)
         if not force and self._layout_mode == mode:
             self._sync_pca_controls()
             return
         self._layout_mode = mode
 
+        is_script = mode in self._transform_entries
+        self.custom_result = None
+        self.custom_error = None
+        if is_script:
+            payload = self._evaluate_transform_entry(mode)
+            if payload is not None:
+                self.custom_result = payload.get("result")
+                self.custom_error = payload.get("error")
+            self._populate_custom_curves(self.custom_result, mode)
+        else:
+            self._custom_curves_key = None
+            for curve in self.custom_curves:
+                curve.setData([], [])
+
         show_filament = mode in ("Full filament", "PCA")
         show_initial = mode == "Full filament"
-        show_trail = mode == "Tip trajectory"
-        show_response = mode == "Tip response"
+        show_tip = mode == "Filament Tip"
         show_fourier = mode == "Spatial Fourier"
-        show_custom = mode == "Custom script"
+        show_secondary = show_tip or show_fourier
+
+        self._set_secondary_plot_visible(show_secondary)
+        self._set_phase_ticks(show_fourier)
 
         self.initial_curve.setVisible(show_initial)
         self.filament_curve.setVisible(show_filament)
-        self.tip_trail.setVisible(show_trail)
-        # The red tip marker belongs to the trajectory/PCA views only; the
-        # full-filament view uses the same blue node circle for every node.
-        self.tip_marker.setVisible(mode in ("Tip trajectory", "PCA"))
-        self.tip_x_curve.setVisible(show_response)
-        self.tip_y_curve.setVisible(show_response)
+        self.tip_trail.setVisible(show_tip)
+        # The red tip marker belongs to the tip-trajectory and PCA views;
+        # the full-filament view uses the same blue node circle for every node.
+        self.tip_marker.setVisible(mode in ("Filament Tip", "PCA"))
+        self.tip_x_curve.setVisible(show_tip)
+        self.tip_y_curve.setVisible(show_tip)
         self.fourier_curve.setVisible(show_fourier)
+        self.fourier_phase_curve.setVisible(show_fourier)
 
         n_custom = 0
         if self.custom_result is not None:
@@ -1618,50 +1989,63 @@ class MainWindow(QMainWindow):
                 len(self.custom_curves),
             )
         for idx, curve in enumerate(self.custom_curves):
-            curve.setVisible(show_custom and idx < n_custom)
+            curve.setVisible(is_script and idx < n_custom)
 
         self.cursor_line.setVisible(False)
 
         # Equal-aspect geometry views; other views are ordinary x/y plots.
-        geometry = mode in ("Full filament", "Tip trajectory", "PCA")
+        geometry = mode in ("Full filament", "Filament Tip", "PCA")
         self.ax_main.setAspectLocked(geometry, ratio=1)
+        self.ax_secondary.setAspectLocked(False)
+
+        self._set_plot_title(self.ax_secondary, "")
+        self._set_axis_label(self.ax_secondary, "bottom", "")
+        self._set_axis_label(self.ax_secondary, "left", "")
 
         if mode == "Full filament":
             self._set_axis_label(self.ax_main, "bottom", r"$x$")
             self._set_axis_label(self.ax_main, "left", r"$y$")
-        elif mode == "Tip trajectory":
+        elif mode == "Filament Tip":
             self._set_axis_label(self.ax_main, "bottom", r"$x$")
             self._set_axis_label(self.ax_main, "left", r"$y$")
-        elif mode == "Tip response":
-            self._set_axis_label(self.ax_main, "bottom", r"$t$")
-            self._set_axis_label(self.ax_main, "left", r"tip $x$ / $y$")
+            self._set_axis_label(self.ax_secondary, "bottom", r"$t$")
+            self._set_axis_label(self.ax_secondary, "left", "tip $x$, $y$")
+            self._set_plot_title(self.ax_secondary, "**Tip coordinates**", 14)
         elif mode == "PCA":
             self._set_axis_label(self.ax_main, "bottom", r"$x$")
             self._set_axis_label(self.ax_main, "left", r"$y$")
         elif mode == "Spatial Fourier":
-            self._set_axis_label(self.ax_main, "bottom", r"mode $k$")
+            self._set_axis_label(self.ax_main, "bottom", "mode $k$")
             self._set_axis_label(self.ax_main, "left", r"$|\hat{z}_k|$")
-        else:  # Custom script: labels are supplied by the script in _render.
+            self._set_axis_label(self.ax_secondary, "bottom", "mode $k$")
+            self._set_axis_label(
+                self.ax_secondary, "left", r"$\arg(\hat{z}_k)$"
+            )
+            self._set_plot_title(
+                self.ax_secondary, r"**Phase** $\arg(\hat{z}_k)$", 14
+            )
+        else:  # Loaded transformation script: labels supplied in _render.
             self._set_axis_label(self.ax_main, "bottom", "")
             self._set_axis_label(self.ax_main, "left", "")
 
-        # Rebuild the legend for the active view only.
+        # Rebuild both legends for the active view only.
         self.main_legend.clear()
-        entries = []
+        self.secondary_legend.clear()
+        main_entries = []
+        secondary_entries = []
         if mode == "Full filament":
-            entries = [
+            main_entries = [
                 (self.initial_curve, self._legend_label("Initial shape")),
                 (self.filament_curve, self._legend_label("Filament")),
             ]
-        elif mode == "Tip trajectory":
-            entries = [
+        elif mode == "Filament Tip":
+            main_entries = [
                 (self.tip_trail, self._legend_label("Tip path")),
                 (self.tip_marker, self._legend_label("Current tip")),
             ]
-        elif mode == "Tip response":
-            entries = [
-                (self.tip_x_curve, self._legend_label(r"tip $x$")),
-                (self.tip_y_curve, self._legend_label(r"tip $y$")),
+            secondary_entries = [
+                (self.tip_x_curve, self._legend_label(r"tip $x(t)$")),
+                (self.tip_y_curve, self._legend_label(r"tip $y(t)$")),
             ]
         elif mode == "PCA":
             label = "Equilibrium shape"
@@ -1670,32 +2054,46 @@ class MainWindow(QMainWindow):
                 and not self.trace.static
                 and self.pca is not None
             ):
-                mode_number = max(1, int(self.pca_modes.value()))
-                if mode_number == 1:
+                mode_number = int(self.pca_modes.value())
+                if mode_number <= 0:
                     label = "Mean shape"
                 else:
-                    label = f"Pure PC{mode_number - 1}"
-            entries = [
+                    label = f"Pure PC{mode_number}"
+            main_entries = [
                 (self.filament_curve, self._legend_label(label)),
             ]
         elif mode == "Spatial Fourier":
-            entries = [
+            main_entries = [
                 (self.fourier_curve, self._legend_label(r"$|\hat{z}_k|$")),
             ]
-        elif mode == "Custom script" and self.custom_result is not None:
+            secondary_entries = [
+                (
+                    self.fourier_phase_curve,
+                    self._legend_label(r"$\arg(\hat{z}_k)$"),
+                ),
+            ]
+        elif is_script and self.custom_result is not None:
             for idx, series in enumerate(
                 self.custom_result.get("series", [])[: len(self.custom_curves)]
             ):
-                entries.append((
+                main_entries.append((
                     self.custom_curves[idx],
                     self._legend_label(str(series.get("label", ""))),
                 ))
-        for item, name in entries:
+        for item, name in main_entries:
             try:
                 self.main_legend.addItem(item, name)
             except Exception:
                 pass
-        self.main_legend.setVisible(bool(entries))
+        for item, name in secondary_entries:
+            try:
+                self.secondary_legend.addItem(item, name)
+            except Exception:
+                pass
+        self.main_legend.setVisible(bool(main_entries))
+        self.secondary_legend.setVisible(bool(secondary_entries))
+
+        self._sync_pca_controls()
 
     def _on_user_range_changed(self, *_args):
         """Manual pan/zoom takes over; stop automatic re-centering."""
@@ -1720,97 +2118,135 @@ class MainWindow(QMainWindow):
     def _active_view_items(self, mode: str):
         if mode == "Full filament":
             return [self.initial_curve, self.filament_curve]
-        if mode == "Tip trajectory":
+        if mode == "Filament Tip":
             return [self.tip_trail, self.tip_marker]
-        if mode == "Tip response":
-            return [self.tip_x_curve, self.tip_y_curve]
         if mode == "PCA":
             return [self.filament_curve, self.tip_marker]
         if mode == "Spatial Fourier":
             return [self.fourier_curve]
-        if mode == "Custom script":
+        if mode in self._transform_entries:
             return [
                 curve for curve in self.custom_curves if curve.isVisible()
             ]
         return [self.filament_curve]
 
-    def _fit_view(self):
-        """Fit the visible active view around its data with equal aspect."""
-        try:
-            mode = self.view_mode.currentText()
-            xs = []
-            ys = []
-            for item in self._active_view_items(mode):
-                if not item.isVisible():
-                    continue
-                try:
-                    x_data, y_data = item.getData()
-                except Exception:
-                    continue
-                if x_data is None or y_data is None:
-                    continue
-                x_arr = np.asarray(x_data, dtype=float).ravel()
-                y_arr = np.asarray(y_data, dtype=float).ravel()
-                n = min(x_arr.size, y_arr.size)
-                if n == 0:
-                    continue
-                x_arr = x_arr[:n]
-                y_arr = y_arr[:n]
-                mask = np.isfinite(x_arr) & np.isfinite(y_arr)
-                if not mask.any():
-                    continue
-                xs.append(x_arr[mask])
-                ys.append(y_arr[mask])
-            if xs:
-                x_all = np.concatenate(xs)
-                y_all = np.concatenate(ys)
-                x_lo, x_hi = float(x_all.min()), float(x_all.max())
-                y_lo, y_hi = float(y_all.min()), float(y_all.max())
-            else:
-                x_lo, x_hi, y_lo, y_hi = -1.0, 1.0, -1.0, 1.0
-
-            def _padded(lo: float, hi: float):
-                center = 0.5 * (lo + hi)
-                span = hi - lo
-                if span <= 1e-12:
-                    pad = max(0.5, abs(center) * 0.05)
-                else:
-                    pad = max(span * 0.12, abs(center) * 1e-9)
-                return center - span * 0.5 - pad, center + span * 0.5 + pad
-
-            x0, x1 = _padded(x_lo, x_hi)
-            y0, y1 = _padded(y_lo, y_hi)
-            vb = self.ax_main.vb
-            geometry = mode in ("Full filament", "Tip trajectory", "PCA")
-            if geometry:
-                vw = float(vb.width())
-                vh = float(vb.height())
-                if vw > 1.0 and vh > 1.0:
-                    px_aspect = vw / vh
-                    x_span = x1 - x0
-                    y_span = y1 - y0
-                    if y_span <= 0.0:
-                        y_span = 1.0
-                    data_aspect = x_span / y_span
-                    cx = 0.5 * (x0 + x1)
-                    cy = 0.5 * (y0 + y1)
-                    if data_aspect < px_aspect:
-                        x_span = y_span * px_aspect
-                    elif data_aspect > px_aspect:
-                        y_span = x_span / px_aspect
-                    x0, x1 = cx - 0.5 * x_span, cx + 0.5 * x_span
-                    y0, y1 = cy - 0.5 * y_span, cy + 0.5 * y_span
+    @staticmethod
+    def _data_bounds(items):
+        xs = []
+        ys = []
+        for item in items:
+            if not item.isVisible():
+                continue
             try:
-                vb.disableAutoRange()
+                x_data, y_data = item.getData()
             except Exception:
-                pass
-            vb.setRange(
-                xRange=(x0, x1),
-                yRange=(y0, y1),
-                padding=0.0,
-                update=True,
-                disableAutoRange=True,
+                continue
+            if x_data is None or y_data is None:
+                continue
+            x_arr = np.asarray(x_data, dtype=float).ravel()
+            y_arr = np.asarray(y_data, dtype=float).ravel()
+            n = min(x_arr.size, y_arr.size)
+            if n == 0:
+                continue
+            x_arr = x_arr[:n]
+            y_arr = y_arr[:n]
+            mask = np.isfinite(x_arr) & np.isfinite(y_arr)
+            if not mask.any():
+                continue
+            xs.append(x_arr[mask])
+            ys.append(y_arr[mask])
+        if not xs:
+            return None
+        x_all = np.concatenate(xs)
+        y_all = np.concatenate(ys)
+        return (
+            float(x_all.min()),
+            float(x_all.max()),
+            float(y_all.min()),
+            float(y_all.max()),
+        )
+
+    def _fit_items_to_viewbox(
+        self, vb, items, *, geometry: bool = False, fixed_y=None,
+        fallback_unit: bool = False,
+    ) -> bool:
+        bounds = self._data_bounds(items)
+        if bounds is None:
+            if not fallback_unit:
+                return False
+            x_lo, x_hi, y_lo, y_hi = -1.0, 1.0, -1.0, 1.0
+        else:
+            x_lo, x_hi, y_lo, y_hi = bounds
+
+        def _padded(lo: float, hi: float):
+            center = 0.5 * (lo + hi)
+            span = hi - lo
+            if span <= 1e-12:
+                pad = max(0.5, abs(center) * 0.05)
+            else:
+                pad = max(span * 0.12, abs(center) * 1e-9)
+            return center - span * 0.5 - pad, center + span * 0.5 + pad
+
+        x0, x1 = _padded(x_lo, x_hi)
+        if fixed_y is None:
+            y0, y1 = _padded(y_lo, y_hi)
+        else:
+            y0, y1 = float(fixed_y[0]), float(fixed_y[1])
+
+        if geometry:
+            vw = float(vb.width())
+            vh = float(vb.height())
+            if vw > 1.0 and vh > 1.0:
+                px_aspect = vw / vh
+                x_span = x1 - x0
+                y_span = y1 - y0
+                if y_span <= 0.0:
+                    y_span = 1.0
+                data_aspect = x_span / y_span
+                cx = 0.5 * (x0 + x1)
+                cy = 0.5 * (y0 + y1)
+                if data_aspect < px_aspect:
+                    x_span = y_span * px_aspect
+                elif data_aspect > px_aspect:
+                    y_span = x_span / px_aspect
+                x0, x1 = cx - 0.5 * x_span, cx + 0.5 * x_span
+                y0, y1 = cy - 0.5 * y_span, cy + 0.5 * y_span
+        try:
+            vb.disableAutoRange()
+        except Exception:
+            pass
+        vb.setRange(
+            xRange=(x0, x1),
+            yRange=(y0, y1),
+            padding=0.0,
+            update=True,
+            disableAutoRange=True,
+        )
+        return True
+
+    def _fit_view(self):
+        """Fit the active view's main (and secondary, if shown) data."""
+        try:
+            mode = self._current_view_key()
+            geometry = mode in ("Full filament", "Filament Tip", "PCA")
+            self._fit_items_to_viewbox(
+                self.ax_main.vb,
+                self._active_view_items(mode),
+                geometry=geometry,
+                fallback_unit=True,
             )
+            if self.ax_secondary.isVisible():
+                if mode == "Filament Tip":
+                    self._fit_items_to_viewbox(
+                        self.ax_secondary.vb,
+                        [self.tip_x_curve, self.tip_y_curve],
+                    )
+                elif mode == "Spatial Fourier":
+                    self._fit_items_to_viewbox(
+                        self.ax_secondary.vb,
+                        [self.fourier_phase_curve],
+                        fixed_y=(-math.pi, math.pi),
+                    )
         finally:
             self._need_autorange = False
 
@@ -1885,12 +2321,33 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ rendering
     def _render(self):
-        mode = self.view_mode.currentText()
+        mode = self._current_view_key()
+        self._apply_view_layout(mode)
+        mode = self._current_view_key()
+
         if self.trace is None:
+            if mode in self._transform_entries:
+                entry = self._transform_entries[mode]
+                if self.custom_error:
+                    self._set_axis_label(self.ax_main, "bottom", r"$t$")
+                    self._set_axis_label(self.ax_main, "left", "value")
+                    error_text = str(self.custom_error).replace("`", "'")
+                    self._set_plot_title(
+                        self.ax_main,
+                        f"**{entry['label']} error:** `{error_text}`",
+                        14,
+                    )
+                else:
+                    self._set_axis_label(self.ax_main, "bottom", r"$t$")
+                    self._set_axis_label(self.ax_main, "left", "value")
+                    self._set_plot_title(
+                        self.ax_main,
+                        f"**{entry['label']}** — run a simulation or import "
+                        "a trace first",
+                        14,
+                    )
             return
 
-        self._apply_view_layout(mode)
-        mode = self.view_mode.currentText()
         trace = self.trace
         frame = min(max(self.frame, 0), self.frame_max)
         time_value = float(trace.time[frame])
@@ -1904,7 +2361,7 @@ class MainWindow(QMainWindow):
                 self.ax_main,
                 "**Equilibrium shape**" if trace.static else "**Filament shape**",
             )
-        elif mode == "Tip trajectory":
+        elif mode == "Filament Tip":
             path = self.tip["tip_xy"]
             if trace.static:
                 self.tip_trail.setData([], [])
@@ -1914,25 +2371,19 @@ class MainWindow(QMainWindow):
                     color=RED, symbol="o" if not self._trace_dense else None,
                 )
             self.tip_marker.setData(
-                [self.tip["tip_xy"][frame, 0]],
-                [self.tip["tip_xy"][frame, 1]],
+                [path[frame, 0]],
+                [path[frame, 1]],
             )
-            suffix = " (static point)" if trace.static else ""
+            suffix = " (static run)" if trace.static else ""
             self._set_plot_title(
                 self.ax_main,
-                "**Tip trajectory**" + suffix,
+                "**Filament Tip**" + suffix,
             )
-        elif mode == "Tip response":
-            if trace.static:
-                title = "**Tip response** (static run)"
-            else:
-                title = "**Tip response** (blue: $x$, orange: $y$)"
-            self._set_plot_title(self.ax_main, title)
         elif mode == "PCA":
             if self.pca is not None and not trace.static:
                 available = int(self.pca["n_modes_available"])
                 mode_number = int(self.pca_modes.value())
-                mode_number = min(max(1, mode_number), available + 1)
+                mode_number = min(max(0, mode_number), available)
                 try:
                     nodes = pca_mode_shape(self.pca, frame, mode_number)
                     self.filament_curve.setPen(pg.mkPen(PURPLE, width=4))
@@ -1943,16 +2394,15 @@ class MainWindow(QMainWindow):
                     self.tip_marker.setData(
                         [nodes[-1, 0]], [nodes[-1, 1]]
                     )
-                    if mode_number == 1:
-                        title = "**PCA mode 1: mean shape**"
+                    if mode_number == 0:
+                        title = "**PCA mode 0: mean shape**"
                     else:
-                        pc_index = mode_number - 1
                         variance = 100.0 * float(
-                            self.pca["ratios"][pc_index - 1]
+                            self.pca["ratios"][mode_number - 1]
                         )
                         title = (
                             f"**PCA mode {mode_number}: pure "
-                            f"PC{pc_index}** (mean excluded, "
+                            f"PC{mode_number}** (mean excluded, "
                             f"{variance:.1f}% variance)"
                         )
                 except Exception as exc:
@@ -1972,10 +2422,7 @@ class MainWindow(QMainWindow):
                     error_text = str(self._pca_error).replace("`", "'")
                     title = f"**PCA unavailable:** {error_text}"
                 elif trace.static:
-                    title = (
-                        "**PCA unavailable** — static run "
-                        "(enable **Dynamic ODE**)"
-                    )
+                    title = "**PCA unavailable** — static trace"
                 else:
                     title = "**PCA unavailable**"
                 self._set_plot_title(self.ax_main, title, 15)
@@ -1983,32 +2430,47 @@ class MainWindow(QMainWindow):
             if self.fourier is not None:
                 n_frames = self.fourier["amplitudes"].shape[0]
                 f_idx = min(max(frame, 0), n_frames - 1)
-                self.fourier_curve.setData(
-                    self.fourier["modes"],
+                modes = self.fourier["modes"]
+                self._set_curve_data(
+                    self.fourier_curve,
+                    modes,
                     self.fourier["amplitudes"][f_idx],
+                    color=CYAN,
+                    symbol="o",
+                    symbol_size=5,
+                )
+                self._set_curve_data(
+                    self.fourier_phase_curve,
+                    modes,
+                    self.fourier["phases"][f_idx],
+                    color=CYAN,
+                    symbol="o",
+                    symbol_size=5,
                 )
             else:
                 self.fourier_curve.setData([], [])
+                self.fourier_phase_curve.setData([], [])
             if trace.static:
                 title = (
-                    "**Spatial Fourier transform** of "
-                    r"$z(s) = x(s) + i y(s)$ (static snapshot)"
+                    "**Spatial Fourier** — $|\\hat{z}_k|$ "
+                    "of $z(s) = x(s) + i y(s)$ (static snapshot)"
                 )
             else:
                 title = (
-                    "**Spatial Fourier transform** of "
-                    r"$z(s) = x(s) + i y(s)$"
+                    "**Spatial Fourier** — $|\\hat{z}_k|$ "
+                    "of $z(s) = x(s) + i y(s)$"
                     f" at $t$ = {time_value:.3g}"
                 )
             self._set_plot_title(self.ax_main, title, 15)
-        else:  # Custom script
+        else:  # Loaded transformation script view
+            entry = self._transform_entries.get(mode)
             if self.custom_error:
                 self._set_axis_label(self.ax_main, "bottom", r"$t$")
                 self._set_axis_label(self.ax_main, "left", "value")
                 error_text = str(self.custom_error).replace("`", "'")
                 self._set_plot_title(
                     self.ax_main,
-                    f"**Custom script error:** `{error_text}`",
+                    f"**Transformation script error:** `{error_text}`",
                     14,
                 )
             elif self.custom_result is not None:
@@ -2025,9 +2487,10 @@ class MainWindow(QMainWindow):
             else:
                 self._set_axis_label(self.ax_main, "bottom", r"$t$")
                 self._set_axis_label(self.ax_main, "left", "value")
+                label = entry["label"] if entry else "Script"
                 self._set_plot_title(
                     self.ax_main,
-                    "**Custom script output** — press **Simulate** to run",
+                    f"**{label}** — no output available",
                     14,
                 )
 
@@ -2038,7 +2501,7 @@ class MainWindow(QMainWindow):
             self.cursor_line.setVisible(False)
             self.time_label.setText(f"{self._t_html} = {time_value:.3g}")
         else:
-            cursor_visible = mode == "Tip response"
+            cursor_visible = mode == "Filament Tip"
             self.cursor_line.setVisible(cursor_visible)
             if cursor_visible:
                 self.cursor_line.setValue(time_value)

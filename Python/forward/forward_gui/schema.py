@@ -25,6 +25,16 @@ class ParamSpec:
     periodic: bool = False
 
 
+@dataclass(frozen=True)
+class ChoiceParamSpec:
+    key: str
+    group: Literal["Internal", "External", "Simulation"]
+    label: str
+    choices: tuple[str, ...]
+    default: str
+    tooltip: str = ""
+
+
 _DEFAULT_T_MAX = 10.0
 _DEFAULT_N_T = 200
 _DEFAULT_DT = _DEFAULT_T_MAX / (_DEFAULT_N_T - 1)
@@ -73,6 +83,48 @@ PARAM_SPECS = [
               r"Max simulation time $T_{\mathrm{sim,max}}$",
               1e-12, 1e12, 20.0, log=True, decimals=2),
 ]
+
+
+# SciPy solver methods supported by the forward GUI.  Dynamic runs call
+# scipy.integrate.solve_ivp; static runs call scipy.optimize.root.
+DYNAMIC_SOLVER_METHODS = (
+    "BDF",
+    "RK23",
+    "RK45",
+    "DOP853",
+    "Radau",
+    "LSODA",
+)
+STATIC_SOLVER_METHODS = (
+    "hybr",
+    "lm",
+    "broyden1",
+    "broyden2",
+    "anderson",
+    "linearmixing",
+    "diagbroyden",
+    "excitingmixing",
+    "krylov",
+    "df-sane",
+)
+DEFAULT_DYNAMIC_SOLVER = "BDF"
+DEFAULT_STATIC_SOLVER = "hybr"
+
+SOLVER_METHOD_SPEC = ChoiceParamSpec(
+    "solver_method",
+    "Simulation",
+    "Solver method",
+    STATIC_SOLVER_METHODS,
+    DEFAULT_STATIC_SOLVER,
+    tooltip=(
+        r"Numerical method passed to SciPy's $\mathrm{solve\_ivp}$ (dynamic) "
+        r"or $\mathrm{optimize.root}$ (static)."
+    ),
+)
+
+# Forward-GUI-only specs.  PARAM_SPECS remains numeric-only so the inverse GUI
+# can keep sharing the same numeric parameter panel and saved config schema.
+FORWARD_PARAM_SPECS = [*PARAM_SPECS, SOLVER_METHOD_SPEC]
 
 
 def default_values() -> dict:

@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .script_registry import extract_module_metadata
+
 
 _PALETTE = [
     "#6cb6ff", "#ffb86c", "#7ee787", "#ff7b8a",
@@ -26,7 +28,8 @@ def default_script_path() -> str:
     )
 
 
-def load_compress_function(script_path):
+def load_compress_entry(script_path):
+    """Load the user module and return ``(function, metadata)``."""
     path = Path(script_path).expanduser()
     if not path.is_file():
         raise FileNotFoundError(f"Compression script not found: {path}")
@@ -44,6 +47,11 @@ def load_compress_function(script_path):
             f"Script {path} must define a callable function named "
             "compress(trace) or transform(trace)."
         )
+    return fn, extract_module_metadata(module)
+
+
+def load_compress_function(script_path):
+    fn, _metadata = load_compress_entry(script_path)
     return fn
 
 
@@ -136,12 +144,16 @@ def run_compression(fn, trace) -> dict:
     }
 
 
-def run_compression_isolated(
+def run_compression_isolated_with_metadata(
     script_path,
-    trace,
+    trace=None,
     timeout_s: float = DEFAULT_SCRIPT_TIMEOUT_S,
-) -> dict:
-    """Execute a custom script in a child process so it cannot freeze/crash the GUI."""
+) -> tuple[dict | None, dict]:
+    """Execute a script in a child process and return ``(result, metadata)``.
+
+    When ``trace`` is ``None`` the script is only imported/probed for its
+    metadata; no transformation is evaluated.
+    """
     child = Path(__file__).resolve().parent / "remote_compress.py"
     payload = pickle.dumps(
         {"script_path": str(script_path), "trace": trace},
@@ -164,10 +176,33 @@ def run_compression_isolated(
     for line in stdout.splitlines():
         if line.startswith("__RESULT__"):
             try:
-                return pickle.loads(base64.b64decode(line[len("__RESULT__"):]))
+                envelope = pickle.loads(
+                    base64.b64decode(line[len("__RESULT__"):])
+                )
             except Exception as exc:
-                raise RuntimeError(f"Could not decode custom script result: {exc}") from exc
+                raise RuntimeError(
+                    f"Could not decode custom script result: {exc}"
+                ) from exc
+            if (
+                isinstance(envelope, dict)
+                and "result" in envelope
+                and "metadata" in envelope
+            ):
+                return envelope["result"], envelope["metadata"]
+            return envelope, {"name": None, "save": False}
     detail = stderr.strip().splitlines()[-1] if stderr.strip() else ""
     if completed.returncode != 0:
         raise RuntimeError(detail or f"Custom script exited with code {completed.returncode}.")
     raise RuntimeError("Custom script produced no result.")
+
+
+def run_compression_isolated(
+    script_path,
+    trace,
+    timeout_s: float = DEFAULT_SCRIPT_TIMEOUT_S,
+) -> dict:
+    """Execute a custom script in a child process so it cannot freeze/crash the GUI."""
+    result, _metadata = run_compression_isolated_with_metadata(
+        script_path, trace, timeout_s=timeout_s
+    )
+    return result

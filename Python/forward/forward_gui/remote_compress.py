@@ -1,8 +1,9 @@
 """Subprocess entry point for running a user compression/transformation script.
 
-Reads a pickle ``{"script_path": str, "trace": SimulatedTrace}`` from stdin,
-executes the script in this isolated child process, and writes a base64-encoded
-pickle result prefixed with ``__RESULT__`` to stdout.
+Reads a pickle ``{"script_path": str, "trace": SimulatedTrace | None}`` from
+stdin, executes the script in this isolated child process, and writes a
+base64-encoded pickle envelope ``{"result": ..., "metadata": ...}`` prefixed
+with ``__RESULT__`` to stdout.
 """
 
 import base64
@@ -20,16 +21,17 @@ def main():
     try:
         payload = pickle.loads(sys.stdin.buffer.read())
         from forward.forward_gui.custom_script import (
-            load_compress_function,
+            load_compress_entry,
             run_compression,
         )
 
         script_path = payload["script_path"]
-        trace = payload["trace"]
-        fn = load_compress_function(script_path)
-        result = run_compression(fn, trace)
+        trace = payload.get("trace")
+        fn, metadata = load_compress_entry(script_path)
+        result = None if trace is None else run_compression(fn, trace)
+        envelope = {"result": result, "metadata": metadata}
         encoded = base64.b64encode(
-            pickle.dumps(result, protocol=pickle.HIGHEST_PROTOCOL)
+            pickle.dumps(envelope, protocol=pickle.HIGHEST_PROTOCOL)
         ).decode("ascii")
         sys.stdout.write("__RESULT__" + encoded + "\n")
         sys.stdout.flush()

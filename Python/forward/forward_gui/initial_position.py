@@ -12,14 +12,11 @@ from pathlib import Path
 
 import numpy as np
 
+from .script_registry import extract_module_metadata
+
 DEFAULT_INITIAL_SCRIPT_TIMEOUT_S = 10.0
 NAMED_INITIAL_POSITIONS = ("Straight", "Proximal bend", "Second bend")
-INITIAL_POSITION_CHOICES = (
-    "Straight",
-    "Proximal bend",
-    "Second bend",
-    "Custom script",
-)
+INITIAL_POSITION_CHOICES = NAMED_INITIAL_POSITIONS
 
 
 def default_initial_script_path() -> str:
@@ -124,7 +121,8 @@ def normalise_initial_result(raw, N: int) -> np.ndarray:
     )
 
 
-def load_initial_function(script_path):
+def load_initial_entry(script_path):
+    """Load a user initial-position module and return ``(function, metadata)``."""
     path = Path(script_path).expanduser()
     if not path.is_file():
         raise FileNotFoundError(f"Initial-position script not found: {path}")
@@ -139,6 +137,11 @@ def load_initial_function(script_path):
             f"Script {path} must define a callable function named "
             "initial_position(N)."
         )
+    return fn, extract_module_metadata(module)
+
+
+def load_initial_function(script_path):
+    fn, _metadata = load_initial_entry(script_path)
     return fn
 
 
@@ -153,12 +156,17 @@ def run_initial_script(script_path, N: int) -> np.ndarray:
     return run_initial_function(fn, N)
 
 
-def run_initial_isolated(
+def run_initial_script_with_metadata(script_path, N: int):
+    fn, metadata = load_initial_entry(script_path)
+    return run_initial_function(fn, N), metadata
+
+
+def run_initial_isolated_with_metadata(
     script_path,
     N: int,
     timeout_s: float = DEFAULT_INITIAL_SCRIPT_TIMEOUT_S,
-) -> np.ndarray:
-    """Run an initial-position script in a child process with a timeout."""
+) -> tuple[np.ndarray, dict]:
+    """Run an initial-position script isolated; return ``(X_0, metadata)``."""
     n = _checked_N(N)
     child = Path(__file__).resolve().parent / "remote_initial.py"
     payload = pickle.dumps(
@@ -182,14 +190,24 @@ def run_initial_isolated(
     for line in stdout.splitlines():
         if line.startswith("__RESULT__"):
             try:
-                return normalise_initial_result(
-                    pickle.loads(base64.b64decode(line[len("__RESULT__"):])),
-                    n,
+                envelope = pickle.loads(
+                    base64.b64decode(line[len("__RESULT__"):])
                 )
             except Exception as exc:
                 raise RuntimeError(
                     f"Could not decode initial-position result: {exc}"
                 ) from exc
+            if (
+                isinstance(envelope, dict)
+                and "result" in envelope
+                and "metadata" in envelope
+            ):
+                result = envelope["result"]
+                metadata = envelope["metadata"]
+            else:
+                result = envelope
+                metadata = {"name": None, "save": False}
+            return normalise_initial_result(result, n), metadata
     detail_lines = [line for line in stderr.strip().splitlines() if line.strip()]
     detail = detail_lines[-1] if detail_lines else ""
     if completed.returncode != 0:
@@ -197,6 +215,18 @@ def run_initial_isolated(
             detail or f"Initial-position script exited with code {completed.returncode}."
         )
     raise RuntimeError("Initial-position script produced no result.")
+
+
+def run_initial_isolated(
+    script_path,
+    N: int,
+    timeout_s: float = DEFAULT_INITIAL_SCRIPT_TIMEOUT_S,
+) -> np.ndarray:
+    """Run an initial-position script in a child process with a timeout."""
+    result, _metadata = run_initial_isolated_with_metadata(
+        script_path, N, timeout_s=timeout_s
+    )
+    return result
 
 
 def initial_nodes_for_display(x0, N: int) -> np.ndarray:

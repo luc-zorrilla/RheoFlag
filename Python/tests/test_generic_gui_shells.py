@@ -1,5 +1,6 @@
 """Offscreen checks that the generic shells are driven by model plugins."""
 
+import json
 import os
 import warnings
 from unittest.mock import patch
@@ -8,11 +9,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QScrollArea
 
 from gui_common.forward_window import ForwardWindow
 from gui_common.inverse_window import InverseWindow
 from gui_common.plot_settings import padded_range, series_bounds
+from gui_common.theme import PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE
 from inference.inverse_gui.schema import InferenceConfig
 from model_api import (
     ForwardModelPlugin,
@@ -223,8 +225,28 @@ class FakeInversePlugin:
             }],
         }
 
-    def pass_preset_buttons(self):
-        return [("Default pass", "default"), ("Clear", None)]
+    def pass_preset_options(self):
+        return [("Default pass", "default")]
+
+    def external_batch_specs(self):
+        return []
+
+    def simulation_batch_specs(self):
+        return []
+
+    def ground_truth_presets(self):
+        return {}
+
+    def batch_config_from_config(self, config):
+        return {
+            "ext_batch_mode": getattr(config, "ext_batch_mode", "product"),
+            "ext_param_ranges": getattr(config, "ext_param_ranges", {}) or {},
+            "ext_param_rows": getattr(config, "ext_param_rows", []) or [],
+            "sim_batch_mode": getattr(config, "sim_batch_mode", "product"),
+            "sim_param_ranges": getattr(config, "sim_param_ranges", {}) or {},
+            "sim_param_rows": getattr(config, "sim_param_rows", []) or [],
+            "combine_mode": getattr(config, "combine_mode", "one_to_one"),
+        }
 
     def populate_result_views(self, host, result, rows, param_keys):
         self.calls.append(("populate_result_views", len(rows), list(param_keys)))
@@ -236,17 +258,44 @@ class FakeInversePlugin:
         host.traj_ax.clear()
         host.traj_ax.setTitle("Fake trajectory")
 
-    def build_workflow_payload(self, **kwargs):
+    def build_workflow_payload(
+        self,
+        *,
+        true_params,
+        passes,
+        initial_kind,
+        compute_hessian,
+        optimizer,
+        checkpoint_str,
+        ground_truth_mode,
+        ground_truth_file,
+        ext_batch_mode="product",
+        ext_param_ranges=None,
+        ext_param_rows=None,
+        sim_batch_mode="product",
+        sim_param_ranges=None,
+        sim_param_rows=None,
+        combine_mode="one_to_one",
+        **legacy,
+    ):
         return {
-            "true_params": dict(kwargs["true_params"]),
-            "passes": list(kwargs["passes"]),
-            "initial_kind": kwargs["initial_kind"],
-            "dynamic": kwargs["dynamic"],
-            "compute_hessian": kwargs["compute_hessian"],
-            "optimizer": kwargs["optimizer"],
-            "checkpoint_str": kwargs["checkpoint_str"],
-            "ground_truth_mode": kwargs["ground_truth_mode"],
-            "ground_truth_file": kwargs["ground_truth_file"],
+            "true_params": dict(true_params),
+            "passes": list(passes),
+            "initial_kind": initial_kind,
+            "compute_hessian": compute_hessian,
+            "optimizer": optimizer,
+            "checkpoint_str": checkpoint_str,
+            "ground_truth_mode": ground_truth_mode,
+            "ground_truth_file": ground_truth_file,
+            "ext_batch_mode": ext_batch_mode,
+            "ext_param_ranges": dict(ext_param_ranges or {}),
+            "ext_param_rows": list(ext_param_rows or []),
+            "sim_batch_mode": sim_batch_mode,
+            "sim_param_ranges": dict(sim_param_ranges or {}),
+            "sim_param_rows": list(sim_param_rows or []),
+            "combine_mode": combine_mode,
+            "base_int_params": dict(true_params),
+            "sim_time_params": {"T_sim_max": 10.0},
             "t_sim_max": 10.0,
         }
 
@@ -337,10 +386,10 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert (
             "configure_true_panel" in plugin.calls
         )
-        window.tabs.setCurrentIndex(2)
+        window.plot_tabs.setCurrentIndex(1)
         APP.processEvents()
         assert window._active_plot_target == "loss"
-        window.tabs.setCurrentIndex(1)
+        window.plot_tabs.setCurrentIndex(0)
         APP.processEvents()
         assert window._active_plot_target == "err"
 
@@ -348,7 +397,12 @@ def test_generic_inverse_shell_uses_fake_plugin():
             "results_summary": [
                 {
                     "int_idx": 0,
-                    "ext_idx": 0,
+                    "pass_name": "Main",
+                    "n_conditions": 2,
+                    "ext_params_list": [
+                        {"A": 1e-3, "w0": 0.0, "psi": 1.5},
+                        {"A": 1e-3, "w0": 1.0, "psi": 1.5},
+                    ],
                     "status": "ok",
                     "converged": True,
                     "x_true": 2.0,
@@ -365,6 +419,9 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert ("populate_result_views", 1, ["x"]) in plugin.calls
         assert ("render_selected_result", 1.5) in plugin.calls
         assert window.results_table.rowCount() == 1
+        assert window.results_table.item(0, 1).text() == "Main"
+        assert window.results_table.item(0, 2).text() == "2"
+        assert window.results_table.horizontalHeaderItem(2).text() == "conditions"
         assert "Fake results" in window.ax.titleLabel.text
         window._set_active_result(0)
         APP.processEvents()
@@ -372,6 +429,619 @@ def test_generic_inverse_shell_uses_fake_plugin():
     finally:
         window.close()
 
+
+def test_filament_inverse_gui_layout_and_single_run_button():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+
+        # Left panel: top Run/Stop action, outer scroll and footer actions.
+        assert window.run_button.text() == "Run inference"
+        assert window.run_button.styleSheet() == PRIMARY_ACTION_STYLE
+        assert not hasattr(window, "cancel_button")
+        assert window.run_button.y() < window.left_scroll.y()
+        assert window.left_content.findChildren(QScrollArea) == []
+        assert window.true_panel.isVisible()
+        assert not window.gt_file_row_widget.isVisible()
+        assert window.reset_button.text() == "Reset"
+        assert window.btn_save_preset.text() == "Save preset"
+        assert window.btn_load_preset.text() == "Load preset"
+        assert not window.left_content.isAncestorOf(window.run_button)
+        assert not window.left_content.isAncestorOf(window.reset_button)
+        assert not window.left_content.isAncestorOf(window.btn_save_preset)
+        assert not window.left_content.isAncestorOf(window.btn_load_preset)
+
+        window.gt_mode_combo.setCurrentIndex(1)
+        APP.processEvents()
+        assert window.gt_file_row_widget.isVisible()
+        window.gt_mode_combo.setCurrentIndex(0)
+        APP.processEvents()
+        assert not window.gt_file_row_widget.isVisible()
+
+        # Optimizer group title appears once; no duplicate inner caption.
+        opt_box = window.opt_combo.parentWidget()
+        assert opt_box.title() == "Optimizer"
+        assert not any(
+            "Optimizer" in label.text()
+            for label in opt_box.findChildren(QLabel)
+        )
+
+        # Right panel: plots above, results/details/log below.
+        assert window.plot_tabs.count() == 2
+        assert window.details_tabs.count() == 3
+        assert window.plot_tabs.tabText(0) == "Relative error"
+        assert window.plot_tabs.tabText(1) == "Loss trajectory"
+        assert window.details_tabs.tabText(0) == "Results"
+        assert window.details_tabs.tabText(1) == "Hessian / details"
+        assert window.details_tabs.tabText(2) == "Log"
+        assert window.details_tabs.isAncestorOf(window.hess_text)
+        assert not window.plot_tabs.isAncestorOf(window.hess_text)
+        assert window.right_splitter.orientation().name == "Vertical"
+
+        # Single button toggles Run inference / Stop inference styling.
+        with patch.object(window.controller, "request_payload") as request:
+            window._on_run_clicked()
+            request.assert_called_once()
+        window._on_started(7)
+        assert window.run_button.text() == "Stop inference"
+        assert window.run_button.styleSheet() == STOP_ACTION_STYLE
+        assert window.run_button.isEnabled()
+        window._on_cancelled(7)
+        assert window.run_button.text() == "Run inference"
+        assert window.run_button.styleSheet() == PRIMARY_ACTION_STYLE
+        with patch.object(window.controller, "cancel") as cancel:
+            window.controller._busy = True
+            window._on_run_clicked()
+            cancel.assert_called_once()
+        window.controller._busy = False
+    finally:
+        window.close()
+
+
+def test_filament_inverse_batch_editors_and_validation():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert [spec.key for spec in window._ext_grid_specs] == [
+            "A", "w0", "psi"
+        ]
+        assert [spec.key for spec in window._sim_grid_specs] == [
+            "T_min", "T_max", "N_T", "T_sim_max"
+        ]
+        assert window.ext_grid_box.title() == "Batch external parameters"
+        assert window.sim_batch_box.title() == "Batch simulation parameters"
+        assert window.ext_batch_toggle.value() == "product"
+        assert window.sim_batch_toggle.value() == "product"
+        assert window.combine_toggle.value() == "one_to_one"
+        assert window.ext_product_widget.isVisible()
+        assert not window.ext_rows_widget.isVisible()
+        assert window.sim_product_widget.isVisible()
+        assert not window.sim_rows_widget.isVisible()
+
+        assert {
+            key: edit.text()
+            for key, edit in window.ext_product_edits.items()
+        } == {"A": "0.001", "w0": "0", "psi": "0.5"}
+        assert {
+            key: edit.text()
+            for key, edit in window.sim_product_edits.items()
+        } == {
+            "T_min": "0", "T_max": "10", "N_T": "200",
+            "T_sim_max": "20",
+        }
+        assert "1 condition(s)" in window.ext_batch_summary.text()
+        assert "1 condition(s)" in window.sim_batch_summary.text()
+        assert "1 condition(s)" in window.combine_summary.text()
+
+        default_cfg = window._build_config()
+        assert default_cfg["ext_batch_mode"] == "product"
+        assert default_cfg["ext_param_ranges"]["A"] == [1e-3]
+        assert default_cfg["ext_param_ranges"]["w0"] == [0.0]
+        assert default_cfg["ext_param_ranges"]["psi"] == pytest.approx([
+            0.5 * np.pi
+        ])
+        assert default_cfg["sim_batch_mode"] == "product"
+        assert default_cfg["sim_param_ranges"]["T_min"] == [0.0]
+        assert default_cfg["sim_param_ranges"]["T_max"] == [10.0]
+        assert default_cfg["sim_param_ranges"]["N_T"] == [200.0]
+        assert default_cfg["sim_param_ranges"]["T_sim_max"] == [20.0]
+        assert default_cfg["combine_mode"] == "one_to_one"
+
+        # Product mode supports multi-valued per-parameter lists.
+        window.ext_product_edits["A"].setText("1e-4, 5e-3")
+        window.ext_product_edits["w0"].setText("0, 0.2, 1")
+        window.ext_product_edits["psi"].setText("0, 0.25, -0.5")
+        window.combine_toggle.right_button.click()  # cross-product
+        APP.processEvents()
+        assert window.combine_toggle.value() == "cross_product"
+        assert "18 condition(s)" in window.ext_batch_summary.text()
+        assert "18 condition(s)" in window.combine_summary.text()
+        multi_cfg = window._build_config()
+        assert multi_cfg["ext_batch_mode"] == "product"
+        assert multi_cfg["ext_param_ranges"]["A"] == [1e-4, 5e-3]
+        assert multi_cfg["ext_param_ranges"]["w0"] == [0.0, 0.2, 1.0]
+        assert multi_cfg["ext_param_ranges"]["psi"] == pytest.approx([
+            0.0, 0.25 * np.pi, -0.5 * np.pi
+        ])
+        assert multi_cfg["combine_mode"] == "cross_product"
+        assert window._validated_batch_config()[0] is None
+
+        # Empty product list is rejected in the summary and on run.
+        window.ext_product_edits["A"].setText("")
+        APP.processEvents()
+        assert "Invalid batch" in window.ext_batch_summary.text()
+        problem, _ = window._validated_batch_config()
+        assert problem and "A" in problem
+        with (
+            patch("gui_common.inverse_window.QMessageBox.warning") as warn,
+            patch.object(window.controller, "request_payload") as request,
+        ):
+            window._request_run()
+            assert warn.call_count == 1
+            request.assert_not_called()
+        window.ext_product_edits["A"].setText("1e-4, 5e-3")
+
+        # Switch external batch to explicit rows; one default row is seeded.
+        window.ext_batch_toggle.right_button.click()
+        APP.processEvents()
+        assert window.ext_batch_toggle.value() == "rows"
+        assert window.ext_rows_widget.isVisible()
+        assert not window.ext_product_widget.isVisible()
+        assert window.ext_rows_table.rowCount() == 1
+        window.ext_add_row_btn.click()
+        APP.processEvents()
+        assert window.ext_rows_table.rowCount() == 2
+        window.ext_remove_row_btn.click()
+        APP.processEvents()
+        assert window.ext_rows_table.rowCount() == 1
+
+        # Simulation rows validate time grid, integer N_T and positive wall time.
+        window.sim_batch_toggle.right_button.click()
+        APP.processEvents()
+        assert window.sim_rows_table.rowCount() == 1
+
+        def _cell(table, row, col):
+            item = table.item(row, col)
+            assert item is not None
+            return item
+
+        sim_table = window.sim_rows_table
+        _cell(sim_table, 0, 0).setText("10")
+        _cell(sim_table, 0, 1).setText("5")
+        APP.processEvents()
+        problem, _ = window._validated_batch_config()
+        assert problem and "T_max" in problem
+        assert "Invalid batch" in window.sim_batch_summary.text()
+
+        _cell(sim_table, 0, 0).setText("0")
+        _cell(sim_table, 0, 1).setText("10")
+        _cell(sim_table, 0, 2).setText("2.5")
+        APP.processEvents()
+        problem, _ = window._validated_batch_config()
+        assert problem and "N_T" in problem
+
+        _cell(sim_table, 0, 2).setText("200")
+        _cell(sim_table, 0, 3).setText("0")
+        APP.processEvents()
+        problem, _ = window._validated_batch_config()
+        assert problem and "T_sim_max" in problem
+
+        _cell(sim_table, 0, 3).setText("20")
+        APP.processEvents()
+        assert window._validated_batch_config()[0] is None
+
+        # One-to-one requires equal batch counts; cross-product does not.
+        window.combine_toggle.left_button.click()
+        APP.processEvents()
+        window.ext_add_row_btn.click()
+        APP.processEvents()
+        problem, _ = window._validated_batch_config()
+        assert problem and "One-to-one" in problem
+        assert "Invalid combination" in window.combine_summary.text()
+        window.combine_toggle.right_button.click()
+        APP.processEvents()
+        cfg = window._build_config()
+        assert cfg["ext_batch_mode"] == "rows"
+        assert cfg["sim_batch_mode"] == "rows"
+        assert len(cfg["ext_param_rows"]) == 2
+        assert len(cfg["sim_param_rows"]) == 1
+        assert cfg["combine_mode"] == "cross_product"
+    finally:
+        window.close()
+
+
+def test_filament_inverse_ground_truth_presets():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert set(window.gt_preset_actions) == {"simple", "batch"}
+        assert window.gt_preset_button.isEnabled()
+        assert window.gt_preset_actions["simple"].text().startswith("Simple")
+        assert window.gt_preset_actions["batch"].text().startswith("Batch")
+
+        window._apply_ground_truth_preset("batch")
+        APP.processEvents()
+        assert window.ext_batch_toggle.value() == "rows"
+        assert window.sim_batch_toggle.value() == "rows"
+        assert window.combine_toggle.value() == "one_to_one"
+        assert window.ext_rows_table.rowCount() == 3
+        assert window.sim_rows_table.rowCount() == 3
+        assert "3 condition(s)" in window.ext_batch_summary.text()
+        assert "3 condition(s)" in window.sim_batch_summary.text()
+        assert "3 condition(s)" in window.combine_summary.text()
+
+        ext_rows = window._parse_batch_rows("ext")
+        assert [row["w0"] for row in ext_rows] == pytest.approx([0, 1, 2])
+        for row in ext_rows:
+            assert row["A"] == pytest.approx(1e-3)
+            assert row["psi"] == pytest.approx(0.5 * np.pi)
+        sim_rows = window._parse_batch_rows("sim")
+        expected_sim = [
+            (0.0, 10.0, 200, 20.0),
+            (20.0 * np.pi, 40.0 * np.pi, 101, 20.0),
+            (10.0 * np.pi, 20.0 * np.pi, 101, 20.0),
+        ]
+        for row, (t_min, t_max, n_t, wall) in zip(sim_rows, expected_sim):
+            assert row["T_min"] == pytest.approx(t_min)
+            assert row["T_max"] == pytest.approx(t_max)
+            assert row["N_T"] == n_t
+            assert row["T_sim_max"] == pytest.approx(wall)
+
+        batch_cfg = window._build_config()
+        assert batch_cfg["ext_batch_mode"] == "rows"
+        assert batch_cfg["sim_batch_mode"] == "rows"
+        assert batch_cfg["combine_mode"] == "one_to_one"
+        assert batch_cfg["ext_param_ranges"] == {}
+        assert batch_cfg["sim_param_ranges"] == {}
+        assert len(batch_cfg["ext_param_rows"]) == 3
+        assert len(batch_cfg["sim_param_rows"]) == 3
+        for row, (t_min, t_max, n_t, wall) in zip(
+            batch_cfg["sim_param_rows"], expected_sim
+        ):
+            assert row["T_min"] == pytest.approx(t_min)
+            assert row["T_max"] == pytest.approx(t_max)
+            assert row["N_T"] == n_t
+            assert row["T_sim_max"] == pytest.approx(wall)
+
+        window._apply_ground_truth_preset("simple")
+        APP.processEvents()
+        assert window.ext_batch_toggle.value() == "product"
+        assert window.sim_batch_toggle.value() == "product"
+        assert window.combine_toggle.value() == "one_to_one"
+        assert {
+            key: edit.text()
+            for key, edit in window.ext_product_edits.items()
+        } == {"A": "0.001", "w0": "0", "psi": "0.5"}
+        assert {
+            key: edit.text()
+            for key, edit in window.sim_product_edits.items()
+        } == {
+            "T_min": "0", "T_max": "10", "N_T": "200",
+            "T_sim_max": "20",
+        }
+        simple_cfg = window._build_config()
+        assert simple_cfg["ext_batch_mode"] == "product"
+        assert simple_cfg["ext_param_ranges"]["A"] == [1e-3]
+        assert simple_cfg["ext_param_ranges"]["w0"] == [0.0]
+        assert simple_cfg["ext_param_ranges"]["psi"] == pytest.approx([
+            0.5 * np.pi
+        ])
+        assert simple_cfg["sim_param_ranges"]["T_min"] == [0.0]
+        assert simple_cfg["sim_param_ranges"]["T_max"] == [10.0]
+        assert simple_cfg["sim_param_ranges"]["N_T"] == [200.0]
+        assert simple_cfg["sim_param_ranges"]["T_sim_max"] == [20.0]
+    finally:
+        window.close()
+
+
+def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        window.true_panel.set_values(
+            {
+                "Sp4": 0.5,
+                "gamma": 3.0,
+                "initial_kind": "Proximal bend",
+            },
+            emit=False,
+        )
+        window._on_panel_values_changed()
+        window.opt_combo.setCurrentText("dual_annealing_optimizer")
+        window.compute_hess_cb.setChecked(False)
+        window.ckpt_edit.setText(str(tmp_path / "ckpt"))
+        window.gt_mode_combo.setCurrentIndex(1)
+        window.gt_file_edit.setText(str(tmp_path / "truth.json"))
+
+        # Load a pass preset through the Load preset dropdown.
+        single_idx = window.pass_preset_combo.findData("single_pass")
+        assert single_idx > 0
+        window.pass_preset_combo.setCurrentIndex(single_idx)
+        APP.processEvents()
+        assert window.pass_preset_combo.currentIndex() == 0
+        assert window._table_to_passes() == [{
+            "name": "Single",
+            "params": ["Sp4", "tau_b"],
+            "data_filter": "all",
+            "fixed_params": {},
+        }]
+
+        # Author explicit external and simulation rows via the UI.
+        window.ext_batch_toggle.right_button.click()
+        APP.processEvents()
+        ext_table = window.ext_rows_table
+        ext_table.item(0, 0).setText("0.0001")
+        ext_table.item(0, 1).setText("0")
+        ext_table.item(0, 2).setText("0")
+        window.ext_add_row_btn.click()
+        APP.processEvents()
+        ext_table.item(1, 0).setText("0.001")
+        ext_table.item(1, 1).setText("0.3")
+        ext_table.item(1, 2).setText("0.5")
+
+        window.sim_batch_toggle.right_button.click()
+        APP.processEvents()
+        sim_table = window.sim_rows_table
+        sim_table.item(0, 0).setText("1")
+        sim_table.item(0, 1).setText("5")
+        sim_table.item(0, 2).setText("50")
+        sim_table.item(0, 3).setText("15")
+        window.sim_add_row_btn.click()
+        APP.processEvents()
+        sim_table.item(1, 0).setText("2")
+        sim_table.item(1, 1).setText("8")
+        sim_table.item(1, 2).setText("80")
+        sim_table.item(1, 3).setText("18")
+        window.combine_toggle.right_button.click()
+        APP.processEvents()
+
+        preset_path = tmp_path / "inverse_preset.json"
+        with patch(
+            "gui_common.inverse_window.QFileDialog.getSaveFileName",
+            return_value=(str(preset_path), ""),
+        ):
+            window._save_preset()
+        assert preset_path.exists()
+        saved = json.loads(preset_path.read_text())
+        assert saved["ext_batch_mode"] == "rows"
+        assert saved["sim_batch_mode"] == "rows"
+        assert saved["combine_mode"] == "cross_product"
+        assert saved["ext_param_ranges"] == {}
+        assert saved["sim_param_ranges"] == {}
+        assert saved["ext_param_rows"][0]["A"] == pytest.approx(1e-4)
+        assert saved["ext_param_rows"][0]["psi"] == pytest.approx(0.0)
+        assert saved["ext_param_rows"][1]["w0"] == pytest.approx(0.3)
+        assert saved["ext_param_rows"][1]["psi"] == pytest.approx(
+            0.5 * np.pi
+        )
+        assert saved["sim_param_rows"][0]["T_min"] == pytest.approx(1.0)
+        assert saved["sim_param_rows"][0]["T_max"] == pytest.approx(5.0)
+        assert saved["sim_param_rows"][0]["N_T"] == 50
+        assert saved["sim_param_rows"][0]["T_sim_max"] == pytest.approx(15.0)
+        assert saved["sim_param_rows"][1]["N_T"] == 80
+        assert saved["true_params"]["Sp4"] == pytest.approx(0.5)
+        assert saved["true_params"]["gamma"] == pytest.approx(3.0)
+        assert saved["true_params"]["initial_kind"] == "Proximal bend"
+        assert saved["initial_kind"] == "Proximal bend"
+        assert saved["passes"] == [{
+            "name": "Single",
+            "params": ["Sp4", "tau_b"],
+            "data_filter": "all",
+            "fixed_params": {},
+        }]
+        assert saved["compute_hessian"] is False
+        assert saved["optimizer"] == "dual_annealing_optimizer"
+        assert saved["checkpoint_str"] == str(tmp_path / "ckpt")
+        assert saved["ground_truth_mode"] == "file"
+        assert saved["ground_truth_file"] == str(tmp_path / "truth.json")
+
+        window._reset_all()
+        APP.processEvents()
+        assert window.true_panel.value("Sp4") == pytest.approx(1.0)
+        assert window.true_panel.value("gamma") == pytest.approx(2.0)
+        assert window.true_panel.value("initial_kind") == "Straight"
+        assert window.opt_combo.currentText() == "basinhopping_optimizer"
+        assert window.compute_hess_cb.isChecked() is True
+        assert window.ckpt_edit.text() == "./checkpoints_inverse"
+        assert window._table_to_passes()[0]["name"] == "Elastic"
+        assert window._table_to_passes()[0]["data_filter"] == "w0_min"
+        assert window._table_to_passes()[1]["name"] == "Viscous"
+        assert window._table_to_passes()[1]["data_filter"] == "w0_gt_0"
+        assert len(window._table_to_passes()) == 2
+        assert window.gt_mode_combo.currentIndex() == 0
+        assert window.gt_file_edit.text() == ""
+        assert window.ext_batch_toggle.value() == "product"
+        assert window.sim_batch_toggle.value() == "product"
+        assert window.combine_toggle.value() == "one_to_one"
+        assert {
+            key: edit.text()
+            for key, edit in window.ext_product_edits.items()
+        } == {"A": "0.001", "w0": "0", "psi": "0.5"}
+        assert {
+            key: edit.text()
+            for key, edit in window.sim_product_edits.items()
+        } == {
+            "T_min": "0", "T_max": "10", "N_T": "200",
+            "T_sim_max": "20",
+        }
+
+        with patch(
+            "gui_common.inverse_window.QFileDialog.getOpenFileName",
+            return_value=(str(preset_path), ""),
+        ):
+            window._load_preset()
+        APP.processEvents()
+        assert window.true_panel.value("Sp4") == pytest.approx(0.5)
+        assert window.true_panel.value("gamma") == pytest.approx(3.0)
+        assert window.true_panel.value("initial_kind") == "Proximal bend"
+        assert window.opt_combo.currentText() == "dual_annealing_optimizer"
+        assert window.compute_hess_cb.isChecked() is False
+        assert window.ckpt_edit.text() == str(tmp_path / "ckpt")
+        assert window._table_to_passes()[0]["name"] == "Single"
+        assert window.gt_mode_combo.currentIndex() == 1
+        assert window.gt_file_edit.text() == str(tmp_path / "truth.json")
+        assert window.ext_batch_toggle.value() == "rows"
+        assert window.sim_batch_toggle.value() == "rows"
+        assert window.combine_toggle.value() == "cross_product"
+        loaded_ext = window._parse_batch_rows("ext")
+        assert loaded_ext[0]["A"] == pytest.approx(1e-4)
+        assert loaded_ext[0]["psi"] == pytest.approx(0.0)
+        assert loaded_ext[1]["A"] == pytest.approx(1e-3)
+        assert loaded_ext[1]["w0"] == pytest.approx(0.3)
+        assert loaded_ext[1]["psi"] == pytest.approx(0.5 * np.pi)
+        loaded_sim = window._parse_batch_rows("sim")
+        assert loaded_sim[0]["T_min"] == pytest.approx(1.0)
+        assert loaded_sim[0]["T_max"] == pytest.approx(5.0)
+        assert loaded_sim[0]["N_T"] == 50
+        assert loaded_sim[0]["T_sim_max"] == pytest.approx(15.0)
+        assert loaded_sim[1]["T_min"] == pytest.approx(2.0)
+        assert loaded_sim[1]["T_max"] == pytest.approx(8.0)
+        assert loaded_sim[1]["N_T"] == 80
+        assert loaded_sim[1]["T_sim_max"] == pytest.approx(18.0)
+        loaded_cfg = window._build_config()
+        assert loaded_cfg["ext_batch_mode"] == "rows"
+        assert loaded_cfg["sim_batch_mode"] == "rows"
+        assert loaded_cfg["combine_mode"] == "cross_product"
+        assert len(loaded_cfg["ext_param_rows"]) == 2
+        assert len(loaded_cfg["sim_param_rows"]) == 2
+
+        # Legacy config JSON without batch fields migrates to product batches
+        # sourced from the old true/panel/simulation fields.
+        legacy = dict(saved)
+        for key in (
+            "ext_batch_mode", "ext_param_ranges", "ext_param_rows",
+            "sim_batch_mode", "sim_param_ranges", "sim_param_rows",
+            "combine_mode",
+        ):
+            legacy.pop(key, None)
+        legacy["true_params"] = {
+            **dict(saved["true_params"]),
+            "A": 0.02,
+            "w0": 0.0,
+            "psi": -0.25 * np.pi,
+        }
+        legacy["base_ext_params"] = {
+            **dict(saved.get("base_ext_params") or {}),
+            "A": 0.02,
+            "w0": 0.0,
+            "psi": -0.25 * np.pi,
+        }
+        legacy["sim_time_params"] = {
+            "T_min": 0.0,
+            "T_max": 12.0,
+            "N_T": 120,
+            "T_sim_max": 21.0,
+        }
+        legacy_path = tmp_path / "legacy.json"
+        legacy_path.write_text(json.dumps(legacy))
+        with patch(
+            "gui_common.inverse_window.QFileDialog.getOpenFileName",
+            return_value=(str(legacy_path), ""),
+        ):
+            window._load_preset()
+        APP.processEvents()
+        assert window.ext_batch_toggle.value() == "product"
+        assert window.sim_batch_toggle.value() == "product"
+        assert window.combine_toggle.value() == "one_to_one"
+        assert window.ext_product_edits["A"].text() == "0.02"
+        assert window.ext_product_edits["psi"].text() == "-0.25"
+        assert window.sim_product_edits["T_max"].text() == "12"
+        assert window.sim_product_edits["N_T"].text() == "120"
+        assert window.sim_product_edits["T_sim_max"].text() == "21"
+    finally:
+        window.close()
+
+
+def test_filament_inverse_payload_batch_fields_and_legacy_kwargs():
+    plugin = FilamentInversePlugin()
+    cfg = plugin.default_config()
+    passes = [dict(p) for p in cfg.passes]
+    kwargs = dict(
+        true_params=dict(cfg.true_params),
+        passes=passes,
+        initial_kind="Straight",
+        compute_hessian=True,
+        optimizer="basinhopping_optimizer",
+        checkpoint_str="./checkpoints_inverse",
+        ground_truth_mode="synthetic",
+        ground_truth_file="",
+        ext_batch_mode=cfg.ext_batch_mode,
+        ext_param_ranges=cfg.ext_param_ranges,
+        ext_param_rows=cfg.ext_param_rows,
+        sim_batch_mode=cfg.sim_batch_mode,
+        sim_param_ranges=cfg.sim_param_ranges,
+        sim_param_rows=cfg.sim_param_rows,
+        combine_mode=cfg.combine_mode,
+    )
+    simple = plugin.build_workflow_payload(**kwargs)
+    assert simple["ext_batch_mode"] == "product"
+    assert simple["ext_param_ranges"]["A"] == [1e-3]
+    assert simple["ext_param_ranges"]["w0"] == [0.0]
+    assert simple["ext_param_ranges"]["psi"] == pytest.approx([
+        0.5 * np.pi
+    ])
+    assert simple["sim_batch_mode"] == "product"
+    assert simple["sim_param_ranges"]["T_min"] == [0.0]
+    assert simple["sim_param_ranges"]["T_max"] == [10.0]
+    assert simple["sim_param_ranges"]["N_T"] == [200.0]
+    assert simple["sim_param_ranges"]["T_sim_max"] == [20.0]
+    assert simple["combine_mode"] == "one_to_one"
+    assert simple["t_sim_max"] == 20.0
+    assert simple["base_int_params"]["Sp4"] == pytest.approx(1.0)
+    assert simple["base_ext_params"]["A"] == pytest.approx(1e-3)
+
+    ext_rows = [
+        {"A": 1e-3, "w0": 0.0, "psi": 0.5 * np.pi},
+        {"A": 1e-3, "w0": 1.0, "psi": 0.5 * np.pi},
+    ]
+    sim_rows = [
+        {"T_min": 0.0, "T_max": 10.0, "N_T": 200, "T_sim_max": 20.0},
+        {
+            "T_min": 20.0 * np.pi, "T_max": 40.0 * np.pi,
+            "N_T": 101, "T_sim_max": 25.0,
+        },
+    ]
+    custom_kwargs = dict(kwargs)
+    custom_kwargs.update(
+        ext_batch_mode="rows",
+        ext_param_ranges={},
+        ext_param_rows=ext_rows,
+        sim_batch_mode="rows",
+        sim_param_ranges={},
+        sim_param_rows=sim_rows,
+        combine_mode="cross_product",
+        int_param_ranges={"Sp4": [1.0]},
+    )
+    custom = plugin.build_workflow_payload(**custom_kwargs)
+    assert custom["ext_batch_mode"] == "rows"
+    assert custom["ext_param_ranges"] == {}
+    assert custom["ext_param_rows"] == ext_rows
+    assert custom["sim_batch_mode"] == "rows"
+    assert custom["sim_param_ranges"] == {}
+    assert custom["sim_param_rows"] == sim_rows
+    assert custom["combine_mode"] == "cross_product"
+    assert custom["t_sim_max"] == pytest.approx(20.0)
+    assert custom["int_param_ranges"] == {"Sp4": [1.0]}
+
+    # Legacy dynamic/ext_grid_mode kwargs are accepted harmlessly.
+    legacy = dict(kwargs)
+    for key in (
+        "ext_batch_mode", "ext_param_ranges", "ext_param_rows",
+        "sim_batch_mode", "sim_param_ranges", "sim_param_rows",
+        "combine_mode",
+    ):
+        legacy.pop(key)
+    legacy_payload = plugin.build_workflow_payload(
+        **legacy, dynamic=False, ext_grid_mode="custom"
+    )
+    assert legacy_payload["ext_batch_mode"] == "product"
+    assert legacy_payload["sim_batch_mode"] == "product"
+    assert legacy_payload["combine_mode"] == "one_to_one"
+    assert legacy_payload["ext_param_ranges"]["w0"] == [0.0]
 
 def test_log_series_bounds_include_small_positive_values():
     series = [

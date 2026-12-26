@@ -1,32 +1,73 @@
 """Qt-free configuration schema for inverse-problem GUIs.
 
-Model-specific defaults (true-parameter values, passes and grid ranges) are
-supplied by the active model plugin's ``default_config()``.
+Model-specific defaults (true-parameter values, passes and batch grid ranges)
+are supplied by the active model plugin's ``default_config()``.
 """
+
+from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 
+def normalize_batch_mode(value: Any, default: str = "product") -> str:
+    """Normalize UI/config names for per-parameter product vs explicit rows."""
+    text = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if text in ("rows", "row", "explicit", "explicit_rows", "linear"):
+        return "rows"
+    if text in (
+        "product", "cartesian", "cartesian_product", "multiplicative", "auto",
+        "custom",
+    ):
+        return "product"
+    return default
+
+
+def normalize_combine_mode(value: Any, default: str = "one_to_one") -> str:
+    """Normalize external/simulation batch pairing mode."""
+    text = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if text in (
+        "cross_product", "crossproduct", "cross", "product", "cartesian",
+        "cartesian_product",
+    ):
+        return "cross_product"
+    if text in ("one_to_one", "one_to_1", "onetoone", "zip", "paired", "pair"):
+        return "one_to_one"
+    return default
+
+
 @dataclass
 class InferenceConfig:
-    # Ground truth source. The true-parameter panel is authoritative; loading
-    # a parameter file simply populates that panel.
+    # Ground truth source. The internal true-parameter panel is authoritative;
+    # loading a parameter file simply populates that panel.
     ground_truth_mode: str = "synthetic"  # "synthetic" or "file"
     ground_truth_file: str = ""
-    # Complete panel true parameters (internal, external and simulation)
+    # True internal parameters (including initial condition when supported).
     true_params: Dict[str, Any] = field(default_factory=dict)
     initial_kind: str = "Straight"
-    # Force dynamic integration for every external condition; when off,
-    # conditions are simulated statically/dynamically according to w0.
-    dynamic: bool = False
     # Passes: list of {name, params, data_filter, fixed_params}
     passes: List[Dict[str, Any]] = field(default_factory=list)
     compute_hessian: bool = True
-    # Single panel-authoritative internal condition and derived external grid.
-    int_param_ranges: Dict[str, List] = field(default_factory=dict)
+
+    # Batch external parameters: either per-parameter value lists combined as a
+    # Cartesian product, or explicit full parameter rows.
+    ext_batch_mode: str = "product"  # "product" | "rows"
     ext_param_ranges: Dict[str, List] = field(default_factory=dict)
+    ext_param_rows: List[Dict[str, Any]] = field(default_factory=list)
+
+    # Batch simulation parameters, in the same two modes. Time grids are used
+    # directly for dynamic (w0 > 0) conditions; static (w0 == 0) conditions use
+    # the static solver.
+    sim_batch_mode: str = "product"  # "product" | "rows"
+    sim_param_ranges: Dict[str, List] = field(default_factory=dict)
+    sim_param_rows: List[Dict[str, Any]] = field(default_factory=list)
+
+    # How external and simulation batches are combined.
+    combine_mode: str = "one_to_one"  # "one_to_one" | "cross_product"
+
+    # Single internal-truth batch and legacy workflow metadata.
+    int_param_ranges: Dict[str, List] = field(default_factory=dict)
     base_int_params: Dict[str, Any] = field(default_factory=dict)
     base_ext_params: Dict[str, Any] = field(default_factory=dict)
     sim_time_params: Dict[str, Any] = field(default_factory=dict)
@@ -45,10 +86,29 @@ class InferenceConfig:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "InferenceConfig":
-        # Ignore unknown keys (e.g. "inference_mode" from older configs) so
-        # previously saved configs keep loading.
+        # Migrate legacy fields and ignore other unknown keys (e.g.
+        # "inference_mode" from older configs) so saved configs keep loading.
+        data = dict(d or {})
+        legacy_ext_grid_mode = data.pop("ext_grid_mode", None)
+        data.pop("dynamic", None)
+
+        if "ext_batch_mode" not in data:
+            data["ext_batch_mode"] = normalize_batch_mode(
+                legacy_ext_grid_mode, default="product"
+            )
+        else:
+            data["ext_batch_mode"] = normalize_batch_mode(
+                data.get("ext_batch_mode"), default="product"
+            )
+        data["sim_batch_mode"] = normalize_batch_mode(
+            data.get("sim_batch_mode"), default="product"
+        )
+        data["combine_mode"] = normalize_combine_mode(
+            data.get("combine_mode"), default="one_to_one"
+        )
+
         valid = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in d.items() if k in valid})
+        return cls(**{k: v for k, v in data.items() if k in valid})
 
     def save(self, path: str):
         with open(path, "w") as f:

@@ -148,7 +148,15 @@ def test_inference_config_save_load_roundtrip(tmp_path):
         true_params={"x": 2.5},
         passes=[{"name": "P", "params": ["x"], "data_filter": "all",
                  "fixed_params": {}}],
-        dynamic=True,
+        ext_batch_mode="rows",
+        ext_param_rows=[{
+            "A": 1e-3, "w0": 0.0, "psi": math.pi / 2.0,
+        }],
+        sim_batch_mode="rows",
+        sim_param_rows=[{
+            "T_min": 0.0, "T_max": 10.0, "N_T": 200, "T_sim_max": 20.0,
+        }],
+        combine_mode="cross_product",
         t_sim_max=42.0,
     )
     path = tmp_path / "config.json"
@@ -156,6 +164,36 @@ def test_inference_config_save_load_roundtrip(tmp_path):
     assert json.loads(path.read_text())["true_params"] == {"x": 2.5}
     loaded = InferenceConfig.load(str(path))
     assert loaded == config
+    assert loaded.ext_batch_mode == "rows"
+    assert loaded.sim_batch_mode == "rows"
+    assert loaded.combine_mode == "cross_product"
+
+
+def test_inference_config_migrates_legacy_batch_fields():
+    from inference.inverse_gui.schema import InferenceConfig
+
+    legacy = {
+        "true_params": {"x": 1.0},
+        "dynamic": True,
+        "ext_grid_mode": "rows",
+        "ext_param_ranges": {"w0": [0.0, 1.0]},
+        "unknown_legacy_key": 123,
+    }
+    migrated = InferenceConfig.from_dict(legacy)
+    assert migrated.ext_batch_mode == "rows"
+    assert migrated.sim_batch_mode == "product"
+    assert migrated.combine_mode == "one_to_one"
+    assert migrated.ext_param_ranges == {"w0": [0.0, 1.0]}
+    assert not hasattr(migrated, "dynamic")
+
+    normalized = InferenceConfig.from_dict({
+        "ext_batch_mode": "cartesian",
+        "sim_batch_mode": "explicit_rows",
+        "combine_mode": "cross",
+    })
+    assert normalized.ext_batch_mode == "product"
+    assert normalized.sim_batch_mode == "rows"
+    assert normalized.combine_mode == "cross_product"
 
 
 def test_registry_lazy_adapter_is_qt_free():

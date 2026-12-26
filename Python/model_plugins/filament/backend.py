@@ -102,12 +102,20 @@ def run_forward(payload: dict, progress: Callable[[str], None] | None = None):
 
 
 def _make_data_filter(filter_kind):
-    """Build a data_filter callable(w0) -> bool from a kind string."""
+    """Build a data_filter from a kind string while preserving callables.
+
+    ``w0_min`` stays a named filter so :func:`inference.passes.run_passes`
+    can resolve it against the minimum selected ``w0`` in the dataset.
+    """
+    if callable(filter_kind) or filter_kind is None:
+        return filter_kind
+    if filter_kind == "w0_min":
+        return "w0_min"
     if filter_kind == "w0_eq_0":
-        return lambda w0: w0 == 0.0
+        return lambda w0: abs(float(w0)) <= 1e-12
     if filter_kind == "w0_gt_0":
-        return lambda w0: w0 != 0.0
-    if filter_kind == "all" or filter_kind is None:
+        return lambda w0: float(w0) > 1e-12
+    if filter_kind == "all":
         return None
     raise ValueError(f"Unknown data_filter kind: {filter_kind!r}")
 
@@ -158,6 +166,45 @@ def _approx_tasks(int_ranges, ext_ranges):
     return n
 
 
+def _approx_batch_conditions(config):
+    """Estimate the number of resolved batch conditions for timeout sizing."""
+    def _mode_count(mode, ranges, rows):
+        if str(mode or "product").strip().lower() in (
+            "rows", "row", "explicit", "explicit_rows",
+        ):
+            return max(1, len(rows or []))
+        n = 1
+        for values in (ranges or {}).values():
+            n *= max(
+                1,
+                len(values) if isinstance(values, (list, tuple)) else 1,
+            )
+        return max(1, n)
+
+    ext_mode = config.get("ext_batch_mode", "product")
+    if config.get("ext_batch_mode") is None and config.get("ext_param_rows") and not config.get("ext_param_ranges"):
+        ext_mode = "rows"
+    ext_ranges = config.get("ext_param_ranges")
+    if ext_ranges is None and config.get("ext_batch_mode") is None:
+        ext_ranges = config.get("ext_param_ranges", None)
+    n_ext = _mode_count(
+        ext_mode, ext_ranges, config.get("ext_param_rows")
+    )
+    sim_mode = config.get("sim_batch_mode", "product")
+    if config.get("sim_batch_mode") is None and config.get("sim_param_rows") and not config.get("sim_param_ranges"):
+        sim_mode = "rows"
+    n_sim = _mode_count(
+        sim_mode, config.get("sim_param_ranges"), config.get("sim_param_rows")
+    )
+    combine = str(config.get("combine_mode", "one_to_one") or "").strip().lower()
+    if combine in (
+        "cross_product", "cross", "crossproduct", "product", "cartesian",
+        "cartesian_product",
+    ):
+        return n_ext * n_sim
+    return max(n_ext, n_sim)
+
+
 def run_inference(config: dict, progress: Callable[[str], None] | None = None) -> dict:
     """Backend entry point for one cancellable inverse workflow run."""
     config = dict(config)
@@ -182,7 +229,9 @@ def run_inference(config: dict, progress: Callable[[str], None] | None = None) -
         if progress is not None:
             progress(text)
 
-    n_tasks = max(1, _approx_tasks(int_ranges, ext_ranges))
+    n_int_tasks = max(1, _approx_tasks(int_ranges, {}))
+    n_conditions = _approx_batch_conditions(config)
+    n_tasks = max(1, n_int_tasks * n_conditions)
     n_passes = max(1, len(passes) if passes is not None else 2)
     timeout = max(60.0, t_sim_max * n_tasks * n_passes * 2.0)
 
@@ -217,6 +266,12 @@ def run_inference(config: dict, progress: Callable[[str], None] | None = None) -
                 sim_time_params=sim_time_params,
                 t_sim_max=t_sim_max,
                 progress_callback=emit,
+                ext_batch_mode=config.get("ext_batch_mode", None),
+                ext_param_rows=config.get("ext_param_rows", None),
+                sim_batch_mode=config.get("sim_batch_mode", None),
+                sim_param_ranges=config.get("sim_param_ranges", None),
+                sim_param_rows=config.get("sim_param_rows", None),
+                combine_mode=config.get("combine_mode", None),
             )
     finally:
         if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
@@ -229,6 +284,7 @@ def run_inference(config: dict, progress: Callable[[str], None] | None = None) -
         "int_param_ranges": result.get("int_param_ranges"),
         "ext_param_ranges": result.get("ext_param_ranges"),
         "inference_mode": "single_inference",
+        "n_conditions": result.get("n_conditions"),
         "passed": result.get("passed", 0),
         "failed": result.get("failed", 0),
         "log": captured.getvalue(),

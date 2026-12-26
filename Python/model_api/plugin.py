@@ -58,6 +58,15 @@ class ModelAdapter(Protocol):
     def sim_params_for_w0(self, w0: float, t_sim_max: float = 300.0):
         ...
 
+    def sim_params_for_condition(
+        self,
+        w0: float,
+        sim_params: Mapping[str, Any] | None = None,
+        *,
+        t_sim_max: float | None = None,
+    ):
+        ...
+
     def compose_model(self, int_params, param_keys_to_infer,
                       model_class=None):
         ...
@@ -222,7 +231,19 @@ class InverseModelPlugin(Protocol):
     def pass_presets(self) -> Mapping[str, Sequence[dict]]:
         ...
 
-    def pass_preset_buttons(self) -> Sequence[tuple[str, str | None]]:
+    def pass_preset_options(self) -> Sequence[tuple[str, str]]:
+        ...
+
+    def external_batch_specs(self) -> Sequence[ParamSpec]:
+        ...
+
+    def simulation_batch_specs(self) -> Sequence[ParamSpec]:
+        ...
+
+    def ground_truth_presets(self) -> Mapping[str, Mapping[str, Any]]:
+        ...
+
+    def batch_config_from_config(self, config: Any) -> Mapping[str, Any]:
         ...
 
     def populate_result_views(self, host: Any, result: Mapping[str, Any],
@@ -240,12 +261,20 @@ class InverseModelPlugin(Protocol):
         true_params: Mapping[str, Any],
         passes: Sequence[dict],
         initial_kind: str,
-        dynamic: bool,
         compute_hessian: bool,
         optimizer: str,
         checkpoint_str: str,
         ground_truth_mode: str,
         ground_truth_file: str,
+        ext_batch_mode: str = "product",
+        ext_param_ranges: Mapping[str, Sequence[float]] | None = None,
+        ext_param_rows: Sequence[Mapping[str, Any]] | None = None,
+        sim_batch_mode: str = "product",
+        sim_param_ranges: Mapping[str, Sequence[float]] | None = None,
+        sim_param_rows: Sequence[Mapping[str, Any]] | None = None,
+        combine_mode: str = "one_to_one",
+        int_param_ranges: Mapping[str, Sequence[float]] | None = None,
+        initial_guess: Mapping[str, float] | None = None,
     ) -> dict:
         ...
 

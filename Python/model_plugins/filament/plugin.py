@@ -26,7 +26,8 @@ from forward.forward_gui.schema import (
     FORWARD_SCHEMA,
     STATIC_SOLVER_METHODS,
     STATIC_SOLVER_OPTION_KEYS,
-    TRUE_PARAM_SCHEMA,
+    INVERSE_TRUE_SCHEMA,
+    PARAM_SPECS,
 )
 from forward.forward_gui.simulator import MAX_SIMULATION_SAMPLES
 from forward.forward_gui.trace_io import load_trace, save_trace
@@ -1134,22 +1135,175 @@ class FilamentInversePlugin:
     model_id = "filament"
     display_title = "Inverse Viscoelastic Filament (Parameter Inference)"
     backend_entry = FILAMENT_INFERENCE_BACKEND_ENTRY
-    true_panel_schema = TRUE_PARAM_SCHEMA
+    true_panel_schema = INVERSE_TRUE_SCHEMA
+
+    # ------------------------------------------------------------------ specs
+    def external_batch_specs(self):
+        """External parameters edited by the batch external-parameters UI."""
+        keys = ("A", "w0", "psi")
+        by_key = {spec.key: spec for spec in PARAM_SPECS}
+        return [by_key[key] for key in keys if key in by_key]
+
+    def simulation_batch_specs(self):
+        """Simulation parameters edited by the batch simulation-parameters UI."""
+        keys = ("T_min", "T_max", "N_T", "T_sim_max")
+        by_key = {spec.key: spec for spec in PARAM_SPECS}
+        return [by_key[key] for key in keys if key in by_key]
+
+    # ------------------------------------------------------------------ presets
+    def ground_truth_presets(self):
+        psi = 0.5 * math.pi
+        return {
+            "simple": {
+                "label": "Simple (single static condition)",
+                "ext_batch_mode": "product",
+                "ext_param_ranges": {
+                    "A": [1e-3],
+                    "w0": [0.0],
+                    "psi": [psi],
+                },
+                "ext_param_rows": [],
+                "sim_batch_mode": "product",
+                "sim_param_ranges": {
+                    "T_min": [0.0],
+                    "T_max": [10.0],
+                    "N_T": [200],
+                    "T_sim_max": [20.0],
+                },
+                "sim_param_rows": [],
+                "combine_mode": "one_to_one",
+            },
+            "batch": {
+                "label": "Batch (rows: w0 = 0, 1, 2)",
+                "ext_batch_mode": "rows",
+                "ext_param_ranges": {},
+                "ext_param_rows": [
+                    {"A": 1e-3, "w0": 0.0, "psi": psi},
+                    {"A": 1e-3, "w0": 1.0, "psi": psi},
+                    {"A": 1e-3, "w0": 2.0, "psi": psi},
+                ],
+                "sim_batch_mode": "rows",
+                "sim_param_ranges": {},
+                "sim_param_rows": [
+                    {
+                        "T_min": 0.0,
+                        "T_max": 10.0,
+                        "N_T": 200,
+                        "T_sim_max": 20.0,
+                    },
+                    {
+                        "T_min": 20.0 * math.pi,
+                        "T_max": 40.0 * math.pi,
+                        "N_T": 101,
+                        "T_sim_max": 20.0,
+                    },
+                    {
+                        "T_min": 10.0 * math.pi,
+                        "T_max": 20.0 * math.pi,
+                        "N_T": 101,
+                        "T_sim_max": 20.0,
+                    },
+                ],
+                "combine_mode": "one_to_one",
+            },
+        }
 
     def default_config(self):
         from inference.inverse_gui.schema import InferenceConfig
-        from forward.forward_gui.schema import default_values
 
-        presets = self.pass_presets()
+        preset = self.ground_truth_presets()["simple"]
+        true_vals = self.true_panel_schema.default_values()
         return InferenceConfig(
-            true_params=default_values(),
-            passes=[dict(p) for p in presets["two_pass"]],
+            true_params=true_vals,
+            initial_kind=str(true_vals.get("initial_kind", "Straight")),
+            passes=[dict(p) for p in self.pass_presets()["two_pass"]],
+            ext_batch_mode=preset["ext_batch_mode"],
             ext_param_ranges={
-                "A": [1e-3],
-                "psi": [float(np.pi / 2.0)],
-                "w0": [0.0],
+                key: list(values)
+                for key, values in preset["ext_param_ranges"].items()
             },
+            ext_param_rows=[],
+            sim_batch_mode=preset["sim_batch_mode"],
+            sim_param_ranges={
+                key: list(values)
+                for key, values in preset["sim_param_ranges"].items()
+            },
+            sim_param_rows=[],
+            combine_mode=preset["combine_mode"],
+            t_sim_max=20.0,
         )
+
+    def batch_config_from_config(self, config):
+        """Extract batch editor state from a config, with legacy fallback."""
+        def _get(name, default=None):
+            if isinstance(config, dict):
+                return config.get(name, default)
+            return getattr(config, name, default)
+
+        from inference.inverse_gui.schema import (
+            normalize_batch_mode,
+            normalize_combine_mode,
+        )
+
+        true_vals = dict(_get("true_params", {}) or {})
+        base_int = dict(_get("base_int_params", {}) or {})
+        base_ext = dict(_get("base_ext_params", {}) or {})
+        sim_time = dict(_get("sim_time_params", {}) or {})
+
+        raw_ext_mode = _get("ext_batch_mode", None)
+        if raw_ext_mode is None:
+            legacy_grid = str(_get("ext_grid_mode", "") or "").lower()
+            raw_ext_mode = "rows" if legacy_grid == "rows" else "product"
+        ext_mode = normalize_batch_mode(raw_ext_mode, default="product")
+        ext_ranges = dict(_get("ext_param_ranges", {}) or {})
+        ext_rows = [
+            dict(row) for row in (_get("ext_param_rows", []) or [])
+            if isinstance(row, dict)
+        ]
+
+        raw_sim_mode = _get("sim_batch_mode", None)
+        if raw_sim_mode is None:
+            legacy_grid = str(_get("ext_grid_mode", "") or "").lower()
+            raw_sim_mode = "rows" if legacy_grid == "rows_sim" else "product"
+        sim_mode = normalize_batch_mode(raw_sim_mode, default="product")
+        sim_ranges = dict(_get("sim_param_ranges", {}) or {})
+        sim_rows = [
+            dict(row) for row in (_get("sim_param_rows", []) or [])
+            if isinstance(row, dict)
+        ]
+        combine = normalize_combine_mode(
+            _get("combine_mode", None), default="one_to_one"
+        )
+
+        # Legacy configs only carried values in true/base/sim-time dicts.
+        if not ext_ranges and not ext_rows:
+            merged_ext = {**true_vals, **base_ext}
+            ext_ranges = {
+                "A": [float(merged_ext.get("A", 1e-3))],
+                "w0": [float(merged_ext.get("w0", 0.0))],
+                "psi": [float(merged_ext.get("psi", math.pi / 2.0))],
+            }
+        if not sim_ranges and not sim_rows:
+            merged_sim = {**base_int, **true_vals, **sim_time}
+            wall = merged_sim.get(
+                "T_sim_max", _get("t_sim_max", 20.0)
+            )
+            sim_ranges = {
+                "T_min": [float(merged_sim.get("T_min", 0.0))],
+                "T_max": [float(merged_sim.get("T_max", 10.0))],
+                "N_T": [int(round(float(merged_sim.get("N_T", 200))))],
+                "T_sim_max": [float(wall)],
+            }
+
+        return {
+            "ext_batch_mode": ext_mode,
+            "ext_param_ranges": ext_ranges,
+            "ext_param_rows": ext_rows,
+            "sim_batch_mode": sim_mode,
+            "sim_param_ranges": sim_ranges,
+            "sim_param_rows": sim_rows,
+            "combine_mode": combine,
+        }
 
     def _legacy_true_schema(self):
         return self.true_panel_schema
@@ -1158,6 +1312,9 @@ class FilamentInversePlugin:
         return {"dial": FlowDirectionDial}
 
     def initial_conditions(self):
+        for spec in self.true_panel_schema.specs:
+            if getattr(spec, "key", "") == "initial_kind":
+                return list(getattr(spec, "choices", ()) or ())
         return ["Straight", "Proximal bend"]
 
     def configure_true_panel(self, host, panel):
@@ -1171,21 +1328,22 @@ class FilamentInversePlugin:
             "identity_optimizer",
         ]
 
+    # ------------------------------------------------------------------ passes
     def pass_filter_options(self):
         return [
+            ("w0_min", "w0 = min(w0s) (elastic)"),
             ("w0_eq_0", "w0 = 0 (elastic)"),
             ("w0_gt_0", "w0 > 0 (viscous)"),
             ("all", "all data"),
         ]
 
     def pass_presets(self):
-        true_vals = self.true_panel_schema.default_values()
         return {
             "two_pass": [
                 {
                     "name": "Elastic",
                     "params": ["Sp4"],
-                    "data_filter": "w0_eq_0",
+                    "data_filter": "w0_min",
                     "fixed_params": {"tau_b": 0.0, "tau_s": 0.0},
                 },
                 {
@@ -1205,149 +1363,52 @@ class FilamentInversePlugin:
             ],
         }
 
-    def pass_preset_buttons(self):
+    def pass_preset_options(self):
         return [
             ("Two-pass (elastic + viscous)", "two_pass"),
-            ("Single pass", "single_pass"),
-            ("Clear / custom", None),
+            ("Single pass (all parameters)", "single_pass"),
         ]
 
-    def populate_result_views(self, host, result, rows, param_keys):
-        """Draw the parameter-error view for the populated result rows."""
-        ax = host.ax
-        ax.clear()
-        if ax.legend is not None:
-            ax.legend.clear()
-        if rows and param_keys:
-            if ax.legend is None:
-                ax.addLegend(
-                    offset=(10, 10),
-                    brush=pg.mkBrush(SURFACE),
-                    pen=pg.mkPen(BORDER),
-                    labelTextColor=TEXT,
-                )
-            ax.legend.setVisible(True)
-            xs = np.arange(len(rows), dtype=float)
-            colors = list(PALETTE)
-            state = host.plot_settings.state("inference_results")
-            line_width = trace_line_width(state, "standard")
-            marker_size = trace_marker_size(state)
-            for idx, pk in enumerate(param_keys):
-                color = colors[idx % len(colors)]
-                ys = []
-                for r in rows:
-                    raw = r.get(pk + "_rel_error")
-                    try:
-                        val = float(raw)
-                        ys.append(val if np.isfinite(val) else np.nan)
-                    except (TypeError, ValueError):
-                        ys.append(np.nan)
-                curve = ax.plot(
-                    xs,
-                    np.asarray(ys, dtype=float),
-                    pen=pg.mkPen(color, width=line_width),
-                    symbol="o" if len(rows) <= 300 else None,
-                    symbolSize=marker_size,
-                    symbolBrush=color,
-                    symbolPen=color,
-                    name=pk,
-                )
-                curve._trace_role = "standard"
-                # Log-mapped non-positive values become NaN; disable the
-                # view-range re-mapping pass so panning does not recreate an
-                # all-NaN scatter dataset after it has been pruned.
-                curve.setDynamicRangeLimit(None)
-            apply_plot_trace_style(ax, state)
-            prune_all_nan_scatters(ax)
-            ticks = [[
-                (i, f"({r.get('int_idx')}, {r.get('ext_idx')})")
-                for i, r in enumerate(rows)
-            ]]
-            ax.getAxis("bottom").setTicks(ticks)
-            ax.setLabel("bottom", "condition (int_idx, ext_idx)")
-            ax.setLabel("left", "relative error")
-            ax.setTitle("Relative error per parameter")
-            ax.setXRange(-0.5, len(rows) - 0.5, padding=0.0)
-        else:
-            if ax.legend is not None:
-                ax.legend.setVisible(False)
-            ax.getAxis("bottom").setTicks([])
-            ax.setLabel("bottom", "condition")
-            ax.setLabel("left", "relative error")
-            ax.setTitle("Inference results")
-
-    def render_selected_result(self, host, row):
-        """Draw the selected condition's optimizer trajectory."""
-        ax = host.traj_ax
-        key = getattr(host, "_trajectory_target_key", "trajectory")
-        ax.clear()
-        traj = row.get("trajectory")
-        F = None
-        if isinstance(traj, dict):
-            raw_f = traj.get("F_global")
-            if raw_f is not None:
-                try:
-                    F = np.asarray(raw_f, dtype=float).ravel()
-                except (TypeError, ValueError):
-                    F = None
-        condition = f"({row.get('int_idx')}, {row.get('ext_idx')})"
-        if F is not None and F.size > 0:
-            xs = np.arange(F.size, dtype=float)
-            state = host.plot_settings.state(key)
-            curve = ax.plot(
-                xs,
-                F,
-                pen=pg.mkPen(
-                    ORANGE, width=trace_line_width(state, "standard")
-                ),
-                symbol="o" if F.size <= 300 else None,
-                symbolSize=trace_marker_size(state),
-                symbolBrush=ORANGE,
-                symbolPen=ORANGE,
-            )
-            curve._trace_role = "standard"
-            curve.setDynamicRangeLimit(None)
-            apply_plot_trace_style(ax, state)
-            prune_all_nan_scatters(ax)
-            ax.setLabel("bottom", "global step")
-            ax.setLabel("left", "loss")
-            ax.setTitle(f"Loss vs global step — condition {condition}")
-            host.step_slider.blockSignals(True)
-            host.step_slider.setRange(0, F.size - 1)
-            host.step_slider.setValue(0)
-            host.step_slider.blockSignals(False)
-            host.step_label.setText("0")
-        else:
-            ax.setLabel("bottom", "global step")
-            ax.setLabel("left", "loss")
-            ax.setTitle(f"No trajectory — condition {condition}")
-            host.step_slider.blockSignals(True)
-            host.step_slider.setRange(0, 0)
-            host.step_slider.setValue(0)
-            host.step_slider.blockSignals(False)
-            host.step_label.setText("0")
-
+    # ------------------------------------------------------------------ payload
     def build_workflow_payload(
-        self, *, true_params, passes, initial_kind, dynamic,
-        compute_hessian, optimizer, checkpoint_str,
-        ground_truth_mode, ground_truth_file,
+        self,
+        *,
+        true_params,
+        passes,
+        initial_kind=None,
+        compute_hessian=True,
+        optimizer="basinhopping_optimizer",
+        checkpoint_str="./checkpoints_inverse",
+        ground_truth_mode="synthetic",
+        ground_truth_file="",
+        ext_batch_mode=None,
+        ext_param_ranges=None,
+        ext_param_rows=None,
+        sim_batch_mode=None,
+        sim_param_ranges=None,
+        sim_param_rows=None,
+        combine_mode=None,
+        int_param_ranges=None,
+        initial_guess=None,
+        dynamic=None,
+        ext_grid_mode=None,
+        **legacy,
     ):
-        true_vals = dict(true_params)
-        panel_w0 = float(true_vals.get("w0", 0.0))
-        filters = [p.get("data_filter", "all") for p in passes]
-        w0_conditions = []
+        from inference.inverse_gui.schema import (
+            normalize_batch_mode,
+            normalize_combine_mode,
+        )
 
-        def add_w0(value):
-            value = float(value)
-            if all(abs(value - existing) > 1e-12 for existing in w0_conditions):
-                w0_conditions.append(value)
-
-        if "w0_eq_0" in filters:
-            add_w0(0.0)
-        if "w0_gt_0" in filters:
-            add_w0(panel_w0 if panel_w0 > 0.0 else 1.0)
-        if "all" in filters or not w0_conditions:
-            add_w0(panel_w0)
+        true_vals = dict(true_params or {})
+        initial_kind = (
+            str(initial_kind)
+            if initial_kind is not None
+            else str(true_vals.get("initial_kind", "Straight") or "Straight")
+        )
+        if initial_kind not in ("Straight", "Proximal bend"):
+            initial_kind = (
+                "Proximal bend" if initial_kind == "Curved" else "Straight"
+            )
 
         base_int_params = {
             "N": int(round(float(true_vals.get("N", 10)))),
@@ -1365,14 +1426,89 @@ class FilamentInversePlugin:
             "Lambdas": None,
             "Zetas": None,
             "A": float(true_vals.get("A", 1e-3)),
-            "w0": panel_w0,
-            "psi": float(true_vals.get("psi", np.pi / 2.0)),
+            "w0": float(true_vals.get("w0", 0.0)),
+            "psi": float(true_vals.get("psi", math.pi / 2.0)),
         }
+
+        if ext_batch_mode is None:
+            ext_mode = (
+                "rows"
+                if ext_param_rows is not None and not ext_param_ranges
+                else "product"
+            )
+        else:
+            ext_mode = normalize_batch_mode(
+                ext_batch_mode, default="product"
+            )
+        if ext_param_ranges is None:
+            if ext_mode == "product":
+                ext_ranges = {
+                    "A": [base_ext_params["A"]],
+                    "w0": [base_ext_params["w0"]],
+                    "psi": [base_ext_params["psi"]],
+                }
+            else:
+                ext_ranges = {}
+        else:
+            ext_ranges = {
+                str(key): [float(v) for v in values]
+                for key, values in dict(ext_param_ranges).items()
+                if isinstance(values, (list, tuple))
+            }
+        ext_rows = [
+            dict(row) for row in (ext_param_rows or [])
+            if isinstance(row, dict)
+        ]
+
+        if sim_batch_mode is None:
+            sim_mode = (
+                "rows"
+                if sim_param_rows is not None and not sim_param_ranges
+                else "product"
+            )
+        else:
+            sim_mode = normalize_batch_mode(sim_batch_mode, default="product")
         t_sim_max = float(true_vals.get("T_sim_max", 20.0))
+        t_min_default = float(true_vals.get("T_min", 0.0))
+        t_max_default = float(true_vals.get("T_max", 10.0))
+        nt_default = int(round(float(true_vals.get("N_T", 200))))
+        if sim_param_ranges is None:
+            if sim_mode == "product":
+                sim_ranges = {
+                    "T_min": [t_min_default],
+                    "T_max": [t_max_default],
+                    "N_T": [nt_default],
+                    "T_sim_max": [t_sim_max],
+                }
+            else:
+                sim_ranges = {}
+        else:
+            sim_ranges = {
+                str(key): [float(v) for v in values]
+                for key, values in dict(sim_param_ranges).items()
+                if isinstance(values, (list, tuple))
+            }
+        sim_rows = [
+            dict(row) for row in (sim_param_rows or [])
+            if isinstance(row, dict)
+        ]
+        if "T_sim_max" in sim_ranges and sim_ranges["T_sim_max"]:
+            try:
+                t_sim_max = float(sim_ranges["T_sim_max"][0])
+            except (TypeError, ValueError):
+                pass
+        combine = normalize_combine_mode(combine_mode, default="one_to_one")
+
+        int_ranges = {}
+        if isinstance(int_param_ranges, dict):
+            for key, values in int_param_ranges.items():
+                if isinstance(values, (list, tuple)) and values:
+                    int_ranges[str(key)] = [float(v) for v in values]
+
         sim_time_params = {
-            "T_min": float(true_vals.get("T_min", 0.0)),
-            "T_max": float(true_vals.get("T_max", 10.0)),
-            "N_T": int(round(float(true_vals.get("N_T", 200)))),
+            "T_min": t_min_default,
+            "T_max": t_max_default,
+            "N_T": nt_default,
             "T_sim_max": t_sim_max,
         }
         return {
@@ -1380,19 +1516,20 @@ class FilamentInversePlugin:
             "ground_truth_file": ground_truth_file,
             "true_params": true_vals,
             "initial_kind": initial_kind,
-            "dynamic": bool(dynamic),
-            "passes": [dict(p) for p in passes],
+            "passes": [dict(p) for p in (passes or [])],
             "compute_hessian": bool(compute_hessian),
             "base_int_params": base_int_params,
             "base_ext_params": base_ext_params,
+            "int_param_ranges": int_ranges,
+            "ext_batch_mode": ext_mode,
+            "ext_param_ranges": ext_ranges,
+            "ext_param_rows": ext_rows,
+            "sim_batch_mode": sim_mode,
+            "sim_param_ranges": sim_ranges,
+            "sim_param_rows": sim_rows,
+            "combine_mode": combine,
             "sim_time_params": sim_time_params,
-            "int_param_ranges": {},
-            "ext_param_ranges": {
-                "A": [float(base_ext_params["A"])],
-                "psi": [float(base_ext_params["psi"])],
-                "w0": w0_conditions,
-            },
-            "initial_guess": None,
+            "initial_guess": initial_guess,
             "optimizer": optimizer,
             "optimizer_kwargs": None,
             "n_jobs_simulation": 1,
@@ -1403,20 +1540,36 @@ class FilamentInversePlugin:
         }
 
     def config_to_panel_values(self, config):
-        panel_vals = {}
-        if isinstance(config.base_int_params, dict):
-            panel_vals.update(config.base_int_params)
-        if isinstance(config.base_ext_params, dict):
-            panel_vals.update(config.base_ext_params)
-        if isinstance(config.sim_time_params, dict):
-            panel_vals.update(config.sim_time_params)
-        if isinstance(config.true_params, dict):
-            panel_vals.update(config.true_params)
-        panel_vals.setdefault("T_sim_max", config.t_sim_max)
-        return panel_vals
+        """Return only internal true values plus the initial condition."""
+        schema = self.true_panel_schema
+        allowed = {spec.key for spec in schema.specs}
+        defaults = schema.default_values()
+        out = {key: defaults[key] for key in allowed}
+        base_int = getattr(config, "base_int_params", None)
+        if isinstance(base_int, dict):
+            for key, value in base_int.items():
+                if key in allowed and key != "initial_kind":
+                    out[key] = value
+        true_params = getattr(config, "true_params", None)
+        if isinstance(true_params, dict):
+            for key, value in true_params.items():
+                if key in allowed:
+                    out[key] = value
+        initial_kind = self.initial_kind_from_config(config)
+        if "initial_kind" in allowed:
+            out["initial_kind"] = initial_kind
+        return out
 
     def initial_kind_from_config(self, config):
-        initial_kind = config.initial_kind or "Straight"
+        true_params = getattr(config, "true_params", None)
+        if not isinstance(true_params, dict):
+            true_params = {}
+        initial_kind = (
+            true_params.get("initial_kind")
+            or getattr(config, "initial_kind", None)
+            or "Straight"
+        )
+        initial_kind = str(initial_kind)
         if initial_kind not in ("Straight", "Proximal bend"):
             initial_kind = (
                 "Proximal bend" if initial_kind == "Curved" else "Straight"
@@ -1458,6 +1611,140 @@ class FilamentInversePlugin:
                 "plot": "trajectory",
             },
         ]
+
+    # ------------------------------------------------------------------ plots
+    @staticmethod
+    def _row_condition_label(row):
+        int_idx = row.get("int_idx", "?")
+        pass_name = str(row.get("pass_name") or row.get("pass") or "")
+        n_cond = row.get("n_conditions")
+        if n_cond is None:
+            ext_list = row.get("ext_params_list")
+            if isinstance(ext_list, (list, tuple)):
+                n_cond = len(ext_list)
+        if pass_name and n_cond is not None:
+            return f"int {int_idx} · {pass_name} ({n_cond} cond.)"
+        if pass_name:
+            return f"int {int_idx} · {pass_name}"
+        return f"int {int_idx}"
+
+    def populate_result_views(self, host, result, rows, param_keys):
+        """Draw the parameter-error view for the populated batch result rows."""
+        ax = host.ax
+        ax.clear()
+        if ax.legend is not None:
+            ax.legend.clear()
+        if rows and param_keys:
+            if ax.legend is None:
+                ax.addLegend(
+                    offset=(10, 10),
+                    brush=pg.mkBrush(SURFACE),
+                    pen=pg.mkPen(BORDER),
+                    labelTextColor=TEXT,
+                )
+            ax.legend.setVisible(True)
+            xs = np.arange(len(rows), dtype=float)
+            colors = list(PALETTE)
+            state = host.plot_settings.state("inference_results")
+            line_width = trace_line_width(state, "standard")
+            marker_size = trace_marker_size(state)
+            for idx, pk in enumerate(param_keys):
+                color = colors[idx % len(colors)]
+                ys = []
+                for r in rows:
+                    raw = r.get(pk + "_rel_error")
+                    try:
+                        val = float(raw)
+                        ys.append(val if np.isfinite(val) else np.nan)
+                    except (TypeError, ValueError):
+                        ys.append(np.nan)
+                curve = ax.plot(
+                    xs,
+                    np.asarray(ys, dtype=float),
+                    pen=pg.mkPen(color, width=line_width),
+                    symbol="o" if len(rows) <= 300 else None,
+                    symbolSize=marker_size,
+                    symbolBrush=color,
+                    symbolPen=color,
+                    name=pk,
+                )
+                curve._trace_role = "standard"
+                curve.setDynamicRangeLimit(None)
+            apply_plot_trace_style(ax, state)
+            prune_all_nan_scatters(ax)
+            ticks = [[
+                (i, self._row_condition_label(r))
+                for i, r in enumerate(rows)
+            ]]
+            ax.getAxis("bottom").setTicks(ticks)
+            ax.setLabel("bottom", "internal condition / pass (combined batch)")
+            ax.setLabel("left", "relative error")
+            ax.setTitle("Relative error per parameter (combined batch fits)")
+            ax.setXRange(-0.5, len(rows) - 0.5, padding=0.0)
+        else:
+            if ax.legend is not None:
+                ax.legend.setVisible(False)
+            ax.getAxis("bottom").setTicks([])
+            ax.setLabel("bottom", "internal condition / pass")
+            ax.setLabel("left", "relative error")
+            ax.setTitle("Inference results")
+
+    def render_selected_result(self, host, row):
+        """Draw the selected combined-batch fit's optimizer trajectory."""
+        ax = host.traj_ax
+        key = getattr(host, "_trajectory_target_key", "trajectory")
+        ax.clear()
+        traj = row.get("trajectory")
+        F = None
+        if isinstance(traj, dict):
+            raw_f = traj.get("F_global")
+            if raw_f is not None:
+                try:
+                    F = np.asarray(raw_f, dtype=float).ravel()
+                except (TypeError, ValueError):
+                    F = None
+        int_idx = row.get("int_idx", "?")
+        pass_name = str(row.get("pass_name") or row.get("pass") or "")
+        n_cond = row.get("n_conditions", "?")
+        condition = (
+            f"int_idx={int_idx}, pass={pass_name or '—'} "
+            f"({n_cond} condition(s))"
+        )
+        if F is not None and F.size > 0:
+            xs = np.arange(F.size, dtype=float)
+            state = host.plot_settings.state(key)
+            curve = ax.plot(
+                xs,
+                F,
+                pen=pg.mkPen(
+                    ORANGE, width=trace_line_width(state, "standard")
+                ),
+                symbol="o" if F.size <= 300 else None,
+                symbolSize=trace_marker_size(state),
+                symbolBrush=ORANGE,
+                symbolPen=ORANGE,
+            )
+            curve._trace_role = "standard"
+            curve.setDynamicRangeLimit(None)
+            apply_plot_trace_style(ax, state)
+            prune_all_nan_scatters(ax)
+            ax.setLabel("bottom", "global step")
+            ax.setLabel("left", "loss")
+            ax.setTitle(f"Loss vs global step — {condition}")
+            host.step_slider.blockSignals(True)
+            host.step_slider.setRange(0, F.size - 1)
+            host.step_slider.setValue(0)
+            host.step_slider.blockSignals(False)
+            host.step_label.setText("0")
+        else:
+            ax.setLabel("bottom", "global step")
+            ax.setLabel("left", "loss")
+            ax.setTitle(f"No trajectory — {condition}")
+            host.step_slider.blockSignals(True)
+            host.step_slider.setRange(0, 0)
+            host.step_slider.setValue(0)
+            host.step_slider.blockSignals(False)
+            host.step_label.setText("0")
 
 
 __all__ = ["FilamentForwardPlugin", "FilamentInversePlugin"]

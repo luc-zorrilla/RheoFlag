@@ -126,11 +126,10 @@ class FilamentModelAdapter:
             "n_L": [0, 0],
             "m_L": 0,
         }
-        out = {}
+        out = {"X_0": np.asarray(merged["X_0"], dtype=float)}
         for key, default in defaults.items():
             out[key] = merged.get(key, default)
         out["N"] = int(round(float(out["N"])))
-        out["X_0"] = np.asarray(out["X_0"], dtype=float)
         return out
 
     @staticmethod
@@ -169,6 +168,50 @@ class FilamentModelAdapter:
             "method": merged.get("method", "hybr"),
             "T_sim_max": merged.get("T_sim_max", 300.0),
         }
+
+    def sim_params_for_condition(
+        self,
+        w0: float,
+        sim_params: Dict[str, Any] | None = None,
+        *,
+        t_sim_max: Optional[float] = None,
+    ):
+        """Build one simulation configuration from batch time-grid values.
+
+        Conditions with ``w0 == 0`` are static and use the static solver.
+        Conditions with ``w0 > 0`` are dynamic and use the supplied
+        ``T_min`` / ``T_max`` / ``N_T`` grid with the BDF solver.
+        """
+        spec = dict(sim_params or {})
+        wall = spec.get("T_sim_max", t_sim_max if t_sim_max is not None else 20.0)
+        wall = float(wall)
+        if not math.isfinite(wall) or wall <= 0.0:
+            raise ValueError("T_sim_max must be a positive finite number.")
+        w0 = float(w0)
+        if not math.isfinite(w0) or w0 < 0.0:
+            raise ValueError("w0 must be a non-negative finite number.")
+        if w0 == 0.0:
+            return self.build_sim_params({
+                "T_span": (0.0, 0.0),
+                "T_eval": np.array([0.0], dtype=float),
+                "method": "hybr",
+                "T_sim_max": wall,
+            })
+        t_min = float(spec.get("T_min", 0.0))
+        t_max = float(spec.get("T_max", 10.0))
+        n_t = int(round(float(spec.get("N_T", 200))))
+        if not (math.isfinite(t_min) and math.isfinite(t_max)):
+            raise ValueError("T_min and T_max must be finite.")
+        if t_max <= t_min:
+            raise ValueError("T_max must be greater than T_min for dynamic w0 > 0.")
+        if n_t < 2:
+            raise ValueError("N_T must be at least 2 for dynamic w0 > 0.")
+        return self.build_sim_params({
+            "T_span": (t_min, t_max),
+            "T_eval": np.linspace(t_min, t_max, n_t),
+            "method": "BDF",
+            "T_sim_max": wall,
+        })
 
     def sim_params_for_w0(self, w0: float, t_sim_max: float = 300.0):
         if w0 == 0.0:

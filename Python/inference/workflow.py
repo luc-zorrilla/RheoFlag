@@ -58,6 +58,10 @@ class ResultsTableRow:
     trajectory: Optional[Any] = None
     optimizer_result: Optional[Any] = None
     param_keys: Optional[List[str]] = None
+    # Batch metadata: joint inference over all selected ground-truth traces.
+    n_conditions: int = 1
+    ext_params_list: List[Dict[str, Any]] = field(default_factory=list)
+    sim_params_list: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -92,6 +96,9 @@ class ResultsTable:
                 "rel_error": r.rel_error,
                 "converged": r.converged,
                 "loss": r.loss,
+                "n_conditions": r.n_conditions,
+                "ext_params_list": r.ext_params_list,
+                "sim_params_list": r.sim_params_list,
             }
             for r in self.rows
         ]
@@ -183,25 +190,25 @@ def infer_grid(
     progress_callback: Optional[Callable[[str], None]] = None,
     model_adapter: Any = None,
 ) -> ResultsTable:
-    """Run inference over every internal-parameter combination in a dataset.
+    """Run joint inference over every selected batch trace per internal model.
 
-    For each ``int_idx``, all passes are run against that int_params' ground
-    truths. Inferred parameters from all passes are merged, and a flat row is
-    emitted per inferred parameter.
-
-    Each ``(int_idx, ext_idx)`` pair is inferred independently (single-inference
-    semantics): a row is emitted per inferred parameter per external condition.
+    For each ``int_idx``, all matching ground-truth entries (the full batch of
+    external/simulation conditions) are inferred together in one call per
+    inference pass. Flat rows are emitted per ``(int_idx, pass, param)`` and
+    carry that pass's :class:`InferenceResult` details plus batch metadata
+    (``n_conditions``, ``ext_params_list``, ``sim_params_list``); combined
+    batch rows use ``ext_idx = -1``.
 
     Args:
         dataset: Cached :class:`GroundTruthDataset`.
-        pass_specs: List of :class:`PassSpec` (default: two-pass elastic+viscous).
+        pass_specs: List of :class:`PassSpec` (default: adapter default).
         engine_kwargs: Extra kwargs for :class:`InferenceEngine`
             (optimizer, optimizer_kwargs, compute_hessian, n_jobs).
         initial_guess: Starting values for parameters to infer.
         rel_error_threshold: Threshold below which a result counts as "passed".
 
     Returns:
-        A :class:`ResultsTable` with one row per (int_idx, ext_idx, param).
+        A :class:`ResultsTable` with one row per ``(int_idx, pass, param)``.
     """
     adapter = _resolve_model_adapter(model_adapter)
 
@@ -210,34 +217,25 @@ def infer_grid(
     compute_hessian = engine_kwargs.pop("compute_hessian", False)
     n_jobs = engine_kwargs.pop("n_jobs", 1)
     optimizer_kwargs = engine_kwargs.pop("optimizer_kwargs", None)
+    loss_fn = engine_kwargs.pop("loss_fn", _default_loss_fn)
 
     # Normalize pass_specs to a flat list of PassSpec (accept nested lists)
     if pass_specs is None:
         pass_specs = adapter.default_pass_specs()
     pass_specs = [
-        ps for spec in pass_specs for ps in (spec if isinstance(spec, (list, tuple)) else [spec])
+        ps
+        for spec in pass_specs
+        for ps in (spec if isinstance(spec, (list, tuple)) else [spec])
     ]
-
-    if optimizer_kwargs is None:
-        # Default bounds will be built per-run based on param_keys_to_infer
-        optimizer_kwargs = {}
 
     rows: List[ResultsTableRow] = []
 
-    # Determine all params to infer across passes
-    all_param_keys = []
+    all_param_keys: List[str] = []
     for spec in pass_specs:
         for p in spec.params:
             if p not in all_param_keys:
                 all_param_keys.append(p)
 
-    # Map each parameter to the pass that inferred it
-    pass_name_map: Dict[str, str] = {}
-    for spec in pass_specs:
-        for p in spec.params:
-            pass_name_map[p] = spec.name
-
-    # Build initial guess (once)
     if initial_guess is None:
         initial_guess = dict(adapter.default_initial_guess(all_param_keys))
 
@@ -250,7 +248,7 @@ def infer_grid(
             ground_truths=gt_list,
             ext_params_list=ext_list,
             sim_params_list=sim_list,
-            loss_fn=engine_kwargs.get("loss_fn", _default_loss_fn),
+            loss_fn=loss_fn,
             optimizer=optimizer,
             optimizer_kwargs=optimizer_kwargs,
             compute_hessian=compute_hessian,
@@ -258,8 +256,21 @@ def infer_grid(
             bounds_fn=getattr(adapter, "bounds", None),
         )
 
-    def _run_and_merge(entries, int_params):
-        """Run all passes on the given entries and merge inferred params."""
+    batch_ext_all = list(getattr(dataset, "ext_params_list", []) or [])
+    batch_sim_all = list(getattr(dataset, "sim_params_list", []) or [])
+
+    int_indices = sorted({e.int_idx for e in dataset.entries})
+    n_tasks = len(int_indices)
+    for task_no, int_idx in enumerate(int_indices, start=1):
+        entries = dataset.by_int(int_idx)
+        if not entries:
+            continue
+        if progress_callback is not None:
+            progress_callback(
+                f"Inference task {task_no}/{n_tasks}: int_idx={int_idx} "
+                f"over {len(entries)} condition(s)"
+            )
+        int_params = entries[0].int_params
         engine = _build_engine(entries)
         pass_results = run_passes(
             engine=engine,
@@ -268,86 +279,72 @@ def infer_grid(
             initial_guess=initial_guess,
             ground_truth_int_params=int_params,
         )
-        merged_inferred: Dict[str, float] = {}
-        merged_converged = True
-        merged_loss = 0.0
+
+        meta = (
+            dataset.int_params_metadata[int_idx]
+            if int_idx < len(dataset.int_params_metadata)
+            else {}
+        )
         for result in pass_results:
-            merged_inferred.update(result.params)
-            merged_converged = merged_converged and result.converged
-            merged_loss += result.loss
-
-        # Per-param sigma
-        sigma_map: Dict[str, Optional[float]] = {}
-        for result in reversed(pass_results):
-            keys = list(result.params.keys())
-            for i, p in enumerate(keys):
-                if p in sigma_map:
-                    continue
-                if result.std_errors is not None and i < len(result.std_errors):
-                    sigma_map[p] = float(result.std_errors[i])
-                else:
-                    sigma_map[p] = None
-
-        meta = {}  # filled by caller via int_params
-        last_pass = pass_results[-1] if pass_results else None
-        opt_result = getattr(last_pass, "optimizer_result", None) if last_pass else None
-        hess_inv = getattr(opt_result, "hess_inv", None) if opt_result is not None else None
-        return (merged_inferred, merged_converged, merged_loss, sigma_map,
-                pass_results, last_pass, hess_inv)
-
-    def _emit_rows(int_idx, entries_used, int_params, ext_idx, ext_params,
-                   merged_inferred, merged_converged, merged_loss, sigma_map,
-                   params_to_emit, last_pass=None, hess_inv=None):
-        meta = dataset.int_params_metadata[int_idx] if int_idx < len(dataset.int_params_metadata) else {}
-        param_keys = list(last_pass.params.keys()) if last_pass is not None else []
-        for param in params_to_emit:
-            true_value = meta.get(param)
-            inferred_value = merged_inferred.get(param)
-            re = _rel_error(true_value, inferred_value)
-            rows.append(
-                ResultsTableRow(
-                    int_idx=int_idx,
-                    ext_idx=ext_idx,
-                    int_params=int_params,
-                    ext_params=ext_params,
-                    pass_name=pass_name_map.get(param, ""),
-                    param=param,
-                    true=true_value,
-                    inferred=inferred_value,
-                    sigma=sigma_map.get(param),
-                    rel_error=re,
-                    converged=merged_converged and (re is None or re < rel_error_threshold),
-                    loss=merged_loss,
-                    hessian=getattr(last_pass, "hessian", None) if last_pass is not None else None,
-                    covariance=getattr(last_pass, "covariance", None) if last_pass is not None else None,
-                    hess_inv=hess_inv,
-                    trajectory=getattr(last_pass, "trajectory", None) if last_pass is not None else None,
-                    optimizer_result=getattr(last_pass, "optimizer_result", None) if last_pass is not None else None,
-                    param_keys=param_keys,
-                )
+            pass_name = str(getattr(result, "pass_name", "") or "")
+            param_keys = list(result.params.keys())
+            pass_ext = getattr(result, "ext_params_list", None)
+            pass_sim = getattr(result, "sim_params_list", None)
+            batch_ext = (
+                list(pass_ext) if pass_ext is not None else list(batch_ext_all)
             )
-
-    # One inference per (int_idx, ext_idx) pair, using only that condition.
-    n_tasks = len(dataset.entries)
-    task_no = 0
-    for int_idx in sorted({e.int_idx for e in dataset.entries}):
-        for entry in dataset.by_int(int_idx):
-            task_no += 1
-            if progress_callback is not None:
-                progress_callback(
-                    f"Inference task {task_no}/{n_tasks}: "
-                    f"int_idx={entry.int_idx}, ext_idx={entry.ext_idx}"
+            batch_sim = (
+                list(pass_sim) if pass_sim is not None else list(batch_sim_all)
+            )
+            n_conditions = int(
+                getattr(result, "n_conditions", len(batch_ext) or len(entries))
+            )
+            hess_inv = (
+                getattr(result.optimizer_result, "hess_inv", None)
+                if result.optimizer_result is not None else None
+            )
+            std_errors = result.std_errors
+            for i, param in enumerate(param_keys):
+                true_value = meta.get(param, int_params.get(param))
+                inferred_value = result.params.get(param)
+                sigma = None
+                if std_errors is not None and i < len(std_errors):
+                    try:
+                        sigma = float(std_errors[i])
+                    except (TypeError, ValueError):
+                        sigma = None
+                re = _rel_error(true_value, inferred_value)
+                row_converged = bool(
+                    result.converged and
+                    (re is None or re < rel_error_threshold)
                 )
-            int_params = entry.int_params
-            merged_inferred, merged_converged, merged_loss, sigma_map, _, last_pass, hess_inv = \
-                _run_and_merge([entry], int_params)
-            _emit_rows(int_idx, [entry], int_params, entry.ext_idx, entry.ext_params,
-                       merged_inferred, merged_converged, merged_loss, sigma_map,
-                       params_to_emit=list(merged_inferred.keys()),
-                       last_pass=last_pass, hess_inv=hess_inv)
+                rows.append(
+                    ResultsTableRow(
+                        int_idx=int_idx,
+                        ext_idx=-1,
+                        int_params=int_params,
+                        ext_params=dict(batch_ext[0]) if batch_ext else {},
+                        pass_name=pass_name,
+                        param=param,
+                        true=true_value,
+                        inferred=inferred_value,
+                        sigma=sigma,
+                        rel_error=re,
+                        converged=row_converged,
+                        loss=float(result.loss),
+                        hessian=result.hessian,
+                        covariance=result.covariance,
+                        hess_inv=hess_inv,
+                        trajectory=result.trajectory,
+                        optimizer_result=result.optimizer_result,
+                        param_keys=param_keys,
+                        n_conditions=n_conditions,
+                        ext_params_list=[dict(x) for x in batch_ext],
+                        sim_params_list=[dict(x) for x in batch_sim],
+                    )
+                )
 
     return ResultsTable(rows=rows)
-
 
 def _dense_hess_inv(hess_inv):
     """Dense-convert an optimizer ``hess_inv`` (LinearOperator or array)."""
@@ -393,6 +390,12 @@ def run_workflow(
     t_sim_max: float = 300.0,
     progress_callback: Optional[Callable[[str], None]] = None,
     model_adapter: Any = None,
+    ext_batch_mode: Optional[str] = None,
+    ext_param_rows: Optional[List[Dict[str, Any]]] = None,
+    sim_batch_mode: Optional[str] = None,
+    sim_param_ranges: Optional[Dict[str, List]] = None,
+    sim_param_rows: Optional[List[Dict[str, Any]]] = None,
+    combine_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run simulation + inference and return results plus a flat ResultsTable.
 
@@ -431,6 +434,12 @@ def run_workflow(
         t_sim_max=t_sim_max,
         progress_callback=progress_callback,
         model_adapter=adapter,
+        ext_batch_mode=ext_batch_mode,
+        ext_param_rows=ext_param_rows,
+        sim_batch_mode=sim_batch_mode,
+        sim_param_ranges=sim_param_ranges,
+        sim_param_rows=sim_param_rows,
+        combine_mode=combine_mode,
     )
     if progress_callback is not None:
         progress_callback(
@@ -471,6 +480,9 @@ def run_workflow(
         "passed": passed,
         "failed": failed,
         "total_models": dataset.n_int * dataset.n_ext,
+        "n_conditions": len(dataset.ext_params_list),
+        "ext_params_list": dataset.ext_params_list,
+        "sim_params_list": dataset.sim_params_list,
     }
 
 
@@ -499,6 +511,12 @@ def workflow_elastic_viscous_general(
     t_sim_max: float = 300.0,
     progress_callback: Optional[Callable[[str], None]] = None,
     model_adapter: Any = None,
+    ext_batch_mode: Optional[str] = None,
+    ext_param_rows: Optional[List[Dict[str, Any]]] = None,
+    sim_batch_mode: Optional[str] = None,
+    sim_param_ranges: Optional[Dict[str, List]] = None,
+    sim_param_rows: Optional[List[Dict[str, Any]]] = None,
+    combine_mode: Optional[str] = None,
 ):
     """Backward-compatible wrapper around :func:`run_workflow`.
 
@@ -557,25 +575,40 @@ def workflow_elastic_viscous_general(
         t_sim_max=t_sim_max,
         progress_callback=progress_callback,
         model_adapter=adapter,
+        ext_batch_mode=ext_batch_mode,
+        ext_param_rows=ext_param_rows,
+        sim_batch_mode=sim_batch_mode,
+        sim_param_ranges=sim_param_ranges,
+        sim_param_rows=sim_param_rows,
+        combine_mode=combine_mode,
     )
 
-    # Rebuild old-style results_summary: one entry per (int_idx, ext_idx).
+    # Rebuild results_summary grouped per (int_idx, pass_name): each entry is
+    # one joint batch fit over all selected external/simulation conditions.
     rt = out["results_table"]
     groups: Dict[tuple, List[ResultsTableRow]] = {}
+    order: List[tuple] = []
     for r in rt.rows:
-        groups.setdefault((r.int_idx, r.ext_idx), []).append(r)
-    task_rows = [groups[k] for k in sorted(groups.keys())]
+        key = (r.int_idx, r.pass_name)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(r)
 
     results_summary = []
-    for rows in task_rows:
+    for key in order:
+        rows = groups[key]
         first = rows[0]
         entry = {
             "int_idx": first.int_idx,
-            "ext_idx": first.ext_idx,
+            "pass_name": first.pass_name,
             "int_params": dict(first.int_params or {}),
-            "ext_params": dict(first.ext_params or {}),
+            "n_conditions": first.n_conditions,
+            "ext_params_list": [dict(x) for x in first.ext_params_list],
+            "sim_params_list": [dict(x) for x in first.sim_params_list],
             "converged": all(r.converged for r in rows),
-            "final_loss": sum(r.loss for r in rows),
+            "loss": first.loss,
+            "final_loss": first.loss,
             "param_keys": list(first.param_keys or []),
         }
         for r in rows:
@@ -583,13 +616,17 @@ def workflow_elastic_viscous_general(
             entry[f"{r.param}_inferred"] = r.inferred
             entry[f"{r.param}_sigma"] = r.sigma
             entry[f"{r.param}_rel_error"] = r.rel_error
-        # Per-task optimizer/Hessian data (shared across the task's param rows)
+        # Per-pass optimizer/Hessian data (shared across the pass's param rows)
         entry["trajectory"] = first.trajectory
         entry["optimizer_result"] = first.optimizer_result
         entry["hessian"] = first.hessian
         entry["covariance"] = first.covariance
         entry["hess_inv"] = _dense_hess_inv(first.hess_inv)
-        ok = all(r.converged and (r.rel_error is None or r.rel_error < 0.1) for r in rows)
+        ok = all(
+            r.converged and
+            (r.rel_error is None or r.rel_error < 0.1)
+            for r in rows
+        )
         entry["status"] = "✓ PASS" if ok else "✗ FAIL"
         results_summary.append(entry)
 
@@ -598,6 +635,7 @@ def workflow_elastic_viscous_general(
     out["viscous_params_list"] = viscous_params_list
     out["num_int_params"] = len({r.int_idx for r in rt.rows})
     out["num_ext_params"] = len(out["dataset"].ext_params_list)
+    out["num_conditions"] = len(out["dataset"].ext_params_list)
     return out
 
 

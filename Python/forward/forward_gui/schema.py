@@ -147,6 +147,26 @@ FORWARD_SCHEMA = ParameterSchema(
     links=(TimeGridLink(),),
 )
 
+# Inverse-GUI true panel: internal parameters plus the initial condition.
+# External and simulation amounts are supplied by the batch editors instead.
+INTERNAL_PARAM_SPECS = tuple(
+    spec for spec in PARAM_SPECS if spec.group == "Internal"
+)
+INITIAL_CONDITION_SPEC = ChoiceParamSpec(
+    "initial_kind",
+    "Internal",
+    "Initial condition",
+    ("Straight", "Proximal bend"),
+    "Straight",
+    tooltip="Initial filament shape used by the ground-truth simulations.",
+)
+INVERSE_TRUE_PARAM_SPECS = (*INTERNAL_PARAM_SPECS, INITIAL_CONDITION_SPEC)
+INVERSE_TRUE_SCHEMA = ParameterSchema(
+    specs=INVERSE_TRUE_PARAM_SPECS,
+    links=(),
+)
+
+# Keep the legacy all-parameter truth schema available for older callers.
 TRUE_PARAM_SPECS = tuple(PARAM_SPECS)
 TRUE_PARAM_SCHEMA = ParameterSchema(
     specs=TRUE_PARAM_SPECS,

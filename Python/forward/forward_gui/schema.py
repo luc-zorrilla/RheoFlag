@@ -35,7 +35,7 @@ _DEFAULT_DT = _DEFAULT_T_MAX / (_DEFAULT_N_T - 1)
 #     left end of the slider.
 PARAM_SPECS = [
     # Internal parameters
-    ParamSpec("N", "Internal", "Segments $N$", 10, 100, 10, integer=True),
+    ParamSpec("N", "Internal", "Segments $N$", 2, 10_000, 10, integer=True),
     ParamSpec("Sp4", "Internal", r"Hydrodynamic timescale $\mathrm{Sp}^4$",
               1e-12, 1e12, 1.0, log=True),
     ParamSpec("k0", "Internal", r"Base elasticity $k_0$",
@@ -46,7 +46,8 @@ PARAM_SPECS = [
               1e-12, 1e12, 0.0, log=True, allow_zero=True),
     ParamSpec("tau_s", "Internal", r"Shear viscosity $\tau_s$",
               1e-12, 1e12, 0.0, log=True, allow_zero=True),
-    ParamSpec("gamma", "Internal", r"Drag ratio $\gamma$", 1.0, 10.0, 2.0),
+    ParamSpec("gamma", "Internal", r"Drag ratio $\gamma$",
+              1e-3, 1e3, 2.0, log=True),
 
     # External parameters
     ParamSpec("A", "External", "Flow amplitude $A$",
@@ -61,16 +62,16 @@ PARAM_SPECS = [
 
     # Simulation parameters
     ParamSpec("T_min", "Simulation", r"Start time $T_{\mathrm{min}}$",
-              0.0, 1000.0, 0.0, decimals=4),
+              1e-12, 1e12, 0.0, log=True, allow_zero=True),
     ParamSpec("T_max", "Simulation", r"End time $T_{\mathrm{max}}$",
-              0.001, 1000.0, _DEFAULT_T_MAX, decimals=4),
+              1e-12, 1e12, _DEFAULT_T_MAX, log=True, allow_zero=True),
     ParamSpec("N_T", "Simulation", r"Number of samples $N_T$",
-              2, 5000, _DEFAULT_N_T, integer=True),
+              2, 1e12, _DEFAULT_N_T, integer=True, log=True),
     ParamSpec("dT", "Simulation", r"Time step $\Delta T$",
-              1e-9, 1e4, _DEFAULT_DT, log=True),
+              1e-12, 1e12, _DEFAULT_DT, log=True),
     ParamSpec("T_sim_max", "Simulation",
               r"Max simulation time $T_{\mathrm{sim,max}}$",
-              0.1, 100000.0, 20.0, log=True, decimals=2),
+              1e-12, 1e12, 20.0, log=True, decimals=2),
 ]
 
 

@@ -1,15 +1,21 @@
 """Qt-free simulation adapter around the viscoelastic filament model."""
 
 from dataclasses import dataclass
+import math
 import time
 
 import numpy as np
 
 from models.filament import (
     ProximalBend,
+    SecondBend,
     StraightLine,
     ViscoElasticFilament_FlowParams_ScalarBending,
 )
+from .initial_position import validate_x0
+
+# Guard against accidentally launching an enormous dynamic time grid.
+MAX_SIMULATION_SAMPLES = 1_000_000
 
 
 @dataclass
@@ -21,13 +27,27 @@ class SimulatedTrace:
     static: bool
     elapsed_s: float
     params: dict
+    warning: str | None = None
+    verbose: str = ""
 
 
-def initial_state(N: int, kind: str = "Proximal bend"):
+def initial_state(
+    N: int,
+    kind: str = "Proximal bend",
+    initial_position=None,
+) -> np.ndarray:
+    if initial_position is not None:
+        return validate_x0(initial_position, int(N))
     if kind == "Straight":
         return StraightLine(N)
     if kind == "Proximal bend":
         return ProximalBend(N)
+    if kind == "Second bend":
+        return SecondBend(N)
+    if kind == "Custom script":
+        raise ValueError(
+            "Custom initial position requires an explicit initial_position vector."
+        )
     raise ValueError(f"Unknown initial condition: {kind}")
 
 
@@ -50,11 +70,13 @@ def states_to_geometry(states: np.ndarray, N: int):
 def run_simulation(
     params: dict,
     initial_kind: str = "Proximal bend",
+    initial_position=None,
 ) -> SimulatedTrace:
     """Run one forward simulation and return centerlines for all frames."""
     started = time.perf_counter()
     N = int(params["N"])
     dynamic = bool(params.get("dynamic", False))
+    x0 = initial_state(N, initial_kind, initial_position)
 
     int_params = {
         "N": N,
@@ -67,18 +89,26 @@ def run_simulation(
         "gamma": float(params["gamma"]),
         "n_L": [0.0, 0.0],
         "m_L": 0.0,
-        "X_0": initial_state(N, initial_kind),
+        "X_0": x0,
     }
 
-    n_t = max(2, int(params.get("N_T", params.get("n_samples", 200))))
-    t_min = float(params.get("T_min", 0.0))
-    t_max = float(params.get("T_max", params.get("T_end", 10.0)))
-    if t_max <= t_min:
-        raise ValueError("T_max must be greater than T_min.")
-
-    t_sim_max = max(0.01, float(params.get("T_sim_max", 20.0)))
+    t_sim_max = max(1e-12, float(params.get("T_sim_max", 20.0)))
 
     if dynamic:
+        n_t = int(round(float(params.get("N_T", params.get("n_samples", 200)))))
+        if n_t < 2:
+            raise ValueError("N_T must be at least 2.")
+        if n_t > MAX_SIMULATION_SAMPLES:
+            raise ValueError(
+                f"N_T={n_t} exceeds the safe limit of "
+                f"{MAX_SIMULATION_SAMPLES} samples for the dynamic solver."
+            )
+        t_min = float(params.get("T_min", 0.0))
+        t_max = float(params.get("T_max", params.get("T_end", 10.0)))
+        if not (math.isfinite(t_min) and math.isfinite(t_max)):
+            raise ValueError("T_min and T_max must be finite.")
+        if t_max <= t_min:
+            raise ValueError("T_max must be greater than T_min.")
         t_eval = np.linspace(t_min, t_max, n_t)
         sim_params = {
             "T_span": (t_min, t_max),
@@ -87,17 +117,30 @@ def run_simulation(
             "T_sim_max": t_sim_max,
         }
         w0 = float(params["w0"])
+        effective_t = {
+            "T_min": t_min,
+            "T_max": t_max,
+            "N_T": n_t,
+            "dT": float((t_max - t_min) / max(1, n_t - 1)),
+        }
     else:
-        # A single output time selects the equilibrium root solver when the
-        # flow is time-independent. Static mode ignores the flow frequency.
-        t_eval = np.array([t_max], dtype=float)
+        # Static equilibrium ignores the (disabled) time-grid controls.  A
+        # single zero evaluation time makes the flow time-independent and the
+        # model uses its root solver instead of integrating in time.
+        t_eval = np.array([0.0], dtype=float)
         sim_params = {
-            "T_span": (t_max, t_max),
+            "T_span": (0.0, 0.0),
             "T_eval": t_eval,
             "method": "hybr",
             "T_sim_max": t_sim_max,
         }
         w0 = 0.0
+        effective_t = {
+            "T_min": 0.0,
+            "T_max": 0.0,
+            "N_T": 1,
+            "dT": 0.0,
+        }
 
     ext_params = {
         "Lambdas": None,
@@ -113,13 +156,20 @@ def run_simulation(
         sim_params=sim_params,
     )
     result = model.simulate_single()
-    values = result.get("value") if isinstance(result, dict) else None
+    warning = None
+    error = None
+    if isinstance(result, dict):
+        warning = result.get("warning")
+        error = result.get("error")
+        values = result.get("value")
+    else:
+        values = result
     if values is None:
-        raise RuntimeError("Simulation aborted before producing output.")
+        raise RuntimeError(error or "Simulation aborted before producing output.")
 
     array = np.asarray(values, dtype=float)
     if not np.isfinite(array).all():
-        raise RuntimeError("Simulation failed or returned non-finite values.")
+        raise RuntimeError(error or "Simulation failed or returned non-finite values.")
 
     if array.ndim == 1:
         states = array[:, None]
@@ -140,5 +190,14 @@ def run_simulation(
         states=states,
         static=static,
         elapsed_s=time.perf_counter() - started,
-        params={**dict(params), "N": N, "dynamic": dynamic, "w0": w0},
+        params={
+            **dict(params),
+            **effective_t,
+            "N": N,
+            "dynamic": dynamic,
+            "w0": w0,
+            "X_0": x0.tolist(),
+            "initial_kind": initial_kind,
+        },
+        warning=str(warning) if warning else None,
     )

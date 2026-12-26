@@ -173,6 +173,7 @@ def infer_grid(
     engine_kwargs: Optional[Dict[str, Any]] = None,
     initial_guess: Optional[Dict[str, float]] = None,
     rel_error_threshold: float = 0.1,
+    progress_callback: Optional[Callable[[str], None]] = None,
 ) -> ResultsTable:
     """Run inference over every internal-parameter combination in a dataset.
 
@@ -320,8 +321,16 @@ def infer_grid(
             )
 
     # One inference per (int_idx, ext_idx) pair, using only that condition.
+    n_tasks = len(dataset.entries)
+    task_no = 0
     for int_idx in sorted({e.int_idx for e in dataset.entries}):
         for entry in dataset.by_int(int_idx):
+            task_no += 1
+            if progress_callback is not None:
+                progress_callback(
+                    f"Inference task {task_no}/{n_tasks}: "
+                    f"int_idx={entry.int_idx}, ext_idx={entry.ext_idx}"
+                )
             int_params = entry.int_params
             merged_inferred, merged_converged, merged_loss, sigma_map, _, last_pass, hess_inv = \
                 _run_and_merge([entry], int_params)
@@ -369,6 +378,13 @@ def run_workflow(
     initial_guess: Optional[Dict[str, float]] = None,
     checkpoint_str: str = "./test_checkpoints_vef_elastic_viscous_general",
     rel_error_threshold: float = 0.1,
+    base_int_params: Optional[Dict[str, Any]] = None,
+    base_ext_params: Optional[Dict[str, Any]] = None,
+    initial_kind: str = "Straight",
+    force_dynamic: bool = False,
+    sim_time_params: Optional[Dict[str, Any]] = None,
+    t_sim_max: float = 300.0,
+    progress_callback: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Run simulation + inference and return results plus a flat ResultsTable.
 
@@ -391,15 +407,30 @@ def run_workflow(
         pass_specs = elastic_viscous_passes(["Sp4"], ["tau_b"])
 
     # --- Phase 1: simulate once ---
+    if progress_callback is not None:
+        progress_callback("Phase 1/2: generating forward simulation dataset...")
     dataset = simulate_grid(
         model_class=model_class,
         int_param_ranges=int_param_ranges,
         ext_param_ranges=ext_param_ranges,
         n_jobs=n_jobs_simulation,
         checkpoint_str=checkpoint_str,
+        base_int_params=base_int_params,
+        base_ext_params=base_ext_params,
+        initial_kind=initial_kind,
+        force_dynamic=force_dynamic,
+        sim_time_params=sim_time_params,
+        t_sim_max=t_sim_max,
+        progress_callback=progress_callback,
     )
+    if progress_callback is not None:
+        progress_callback(
+            f"Forward dataset ready: {len(dataset.entries)} ground-truth trace(s)."
+        )
 
     # --- Phase 2: infer ---
+    if progress_callback is not None:
+        progress_callback("Phase 2/2: running inference passes...")
     results_table = infer_grid(
         dataset=dataset,
         pass_specs=pass_specs,
@@ -412,7 +443,10 @@ def run_workflow(
         },
         initial_guess=initial_guess,
         rel_error_threshold=rel_error_threshold,
+        progress_callback=progress_callback,
     )
+    if progress_callback is not None:
+        progress_callback("Inference complete.")
 
     rows = results_table.to_dicts()
     passed = sum(1 for r in results_table.rows if r.converged)
@@ -446,6 +480,14 @@ def workflow_elastic_viscous_general(
     n_jobs_simulation: int = 1,
     n_jobs_inference: int = 1,
     checkpoint_str = "./test_checkpoints_vef_elastic_viscous_general",
+    initial_guess: Optional[Dict[str, float]] = None,
+    base_int_params: Optional[Dict[str, Any]] = None,
+    base_ext_params: Optional[Dict[str, Any]] = None,
+    initial_kind: str = "Straight",
+    force_dynamic: bool = False,
+    sim_time_params: Optional[Dict[str, Any]] = None,
+    t_sim_max: float = 300.0,
+    progress_callback: Optional[Callable[[str], None]] = None,
 ):
     """Backward-compatible wrapper around :func:`run_workflow`.
 
@@ -470,7 +512,15 @@ def workflow_elastic_viscous_general(
         compute_hessian=compute_hessian,
         n_jobs_simulation=n_jobs_simulation,
         n_jobs_inference=n_jobs_inference,
+        initial_guess=initial_guess,
         checkpoint_str=checkpoint_str,
+        base_int_params=base_int_params,
+        base_ext_params=base_ext_params,
+        initial_kind=initial_kind,
+        force_dynamic=force_dynamic,
+        sim_time_params=sim_time_params,
+        t_sim_max=t_sim_max,
+        progress_callback=progress_callback,
     )
 
     # Rebuild old-style results_summary: one entry per (int_idx, ext_idx).
@@ -486,6 +536,8 @@ def workflow_elastic_viscous_general(
         entry = {
             "int_idx": first.int_idx,
             "ext_idx": first.ext_idx,
+            "int_params": dict(first.int_params or {}),
+            "ext_params": dict(first.ext_params or {}),
             "converged": all(r.converged for r in rows),
             "final_loss": sum(r.loss for r in rows),
             "param_keys": list(first.param_keys or []),

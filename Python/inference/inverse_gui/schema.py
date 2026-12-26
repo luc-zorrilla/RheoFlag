@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict, dataclass, field, fields
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 # Reuse forward ParamSpec for true-parameter editing
 from forward.forward_gui.schema import PARAM_SPECS, ParamSpec, default_values
@@ -10,12 +10,15 @@ from forward.forward_gui.schema import PARAM_SPECS, ParamSpec, default_values
 
 @dataclass
 class InferenceConfig:
-    # Ground truth source
+    # Ground truth source. The true-parameter panel is authoritative; loading
+    # a parameter file simply populates that panel.
     ground_truth_mode: str = "synthetic"  # "synthetic" or "file"
     ground_truth_file: str = ""
-    # True parameters (used for synthetic ground truth)
+    # Complete panel true parameters (internal, external and simulation)
     true_params: Dict[str, Any] = field(default_factory=default_values)
     initial_kind: str = "Straight"
+    # Force dynamic (BDF) integration for every external condition; when off,
+    # conditions are simulated statically/dynamically according to w0.
     dynamic: bool = False
     # Passes: list of {name, params, data_filter, fixed_params}
     #   data_filter: "w0_eq_0" (elastic), "w0_gt_0" (viscous), "all" (single pass)
@@ -26,14 +29,22 @@ class InferenceConfig:
          "fixed_params": {}},
     ])
     compute_hessian: bool = True
-    int_param_ranges: Dict[str, List] = field(default_factory=lambda: {"Sp4": [1.0]})
-    ext_param_ranges: Dict[str, List] = field(default_factory=lambda: {"A": [1e-6], "w0": [0.0, 1.0]})
+    # Single panel-authoritative internal condition and derived external grid.
+    int_param_ranges: Dict[str, List] = field(default_factory=dict)
+    ext_param_ranges: Dict[str, List] = field(default_factory=lambda: {
+        "A": [1e-3], "psi": [1.5707963267948966], "w0": [0.0],
+    })
+    base_int_params: Dict[str, Any] = field(default_factory=dict)
+    base_ext_params: Dict[str, Any] = field(default_factory=dict)
+    sim_time_params: Dict[str, Any] = field(default_factory=dict)
+    initial_guess: Optional[Dict[str, float]] = None
     optimizer: str = "basinhopping_optimizer"
+    optimizer_kwargs: Optional[Dict[str, Any]] = None
     n_jobs_simulation: int = 1
     n_jobs_inference: int = 1
     n_jobs_per_pass: int = -1
     checkpoint_str: str = "./checkpoints_inverse"
-    t_sim_max: float = 300.0
+    t_sim_max: float = 20.0
 
     # ------------------------------------------------------------------ serialisation
     def to_dict(self) -> Dict[str, Any]:

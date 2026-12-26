@@ -22,7 +22,7 @@ def main():
     from .theme import apply_app_theme
 
     app = QApplication(sys.argv)
-    app.setApplicationName("Live Viscoelastic Filament Simulator")
+    app.setApplicationName("RheoFlag")
     font = QFont()
     font.setPointSize(10)
     app.setFont(font)

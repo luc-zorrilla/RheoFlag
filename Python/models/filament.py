@@ -672,8 +672,12 @@ def ViscoElasticFilament_Simulate(int_params, ext_params, sim_params):
             # Warning: excluded the first two coordinates because they are numerically fixed to 0 to avoid error propagation # TODO: use g_no_basal_translation instead
 
             # Method "hybr" seems to be the only one that works, because it handles metastable eigenvalues (i.e., lambda = 0)
-            sol = root(lambda x:g(0, np.hstack(([0,0], x)).reshape(int_params['N']+2,), *Args)[2:], int_params['X_0'][2:], method=sim_params["method"]) 
-            
+            sol = root(lambda x:g(0, np.hstack(([0,0], x)).reshape(int_params['N']+2,), *Args)[2:], int_params['X_0'][2:], method=sim_params["method"])
+            if not sol.success:
+                raise RuntimeError(
+                    f"Root solve did not converge: {sol.message}"
+                )
+
             # Stability analysis
             ## Jacobian
             epsilon = np.sqrt(np.finfo(float).eps) * (1 + np.abs(sol.x))
@@ -682,17 +686,33 @@ def ViscoElasticFilament_Simulate(int_params, ext_params, sim_params):
 
             ## Sign of eigenvalues
             tol = 1e-6 # Tolerance for numerical precision (before, we had tol = 0)
-            is_stable = np.all(np.real(eigenvalues) <= tol) # (Meta-)stable if all Re(λ) <(=) 0. Equality means meta-stable.        
-            assert is_stable, f"NOT Meta-stable equilibrium: np.real(eigenvalues) {np.real(eigenvalues)} <= 0"# and Sp4 = {int_params['Sp4']}" #, {np.real(eigenvalues) <= 0}, {is_stable}"
-            
+            is_stable = bool(np.all(np.real(eigenvalues) <= tol)) # (Meta-)stable if all Re(λ) <(=) 0. Equality means meta-stable.
+            warning = None
+            if not is_stable:
+                max_re = float(np.max(np.real(eigenvalues))) if eigenvalues.size else 0.0
+                warning = (
+                    "Static equilibrium is unstable "
+                    f"(max Re(eigenvalue) = {max_re:.3g}); "
+                    "showing the converged equilibrium anyway."
+                )
+
             sol.x = np.hstack(([0,0], sol.x)).reshape(int_params['N']+2,)
-            sim_output = {"value": sol.x, "shape": sol.x.shape}
+            sim_output = {
+                "value": sol.x,
+                "shape": sol.x.shape,
+                "warning": warning,
+            }
 
     except Exception as ex:
         T_sim = np.inf
         mistake = np.array([str(ex)])
         print(mistake)
-        sim_output = {"value": np.nan, "shape": np.nan}
+        sim_output = {
+            "value": np.nan,
+            "shape": np.nan,
+            "warning": None,
+            "error": str(ex),
+        }
 
     return sim_output
 

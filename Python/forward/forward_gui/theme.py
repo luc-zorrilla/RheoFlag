@@ -42,6 +42,42 @@ QMainWindow, QDialog {{
     background-color: {BG};
 }}
 
+QWidget#appHeader {{
+    background-color: #0e1722;
+    border-bottom: 1px solid #1c2a3a;
+}}
+
+QLabel#appTitle {{
+    color: #e6edf3;
+    font-size: 15px;
+    font-weight: 700;
+}}
+
+QLabel#appSubtitle {{
+    color: {MUTED};
+    font-size: 12px;
+}}
+
+QWidget#noticeBanner {{
+    background-color: #162432;
+    border: 1px solid #2b3d52;
+    border-radius: 7px;
+}}
+
+QLabel#warningLabel {{
+    color: {RED};
+    background: transparent;
+    font-size: 12px;
+    padding: 1px 4px;
+}}
+
+QLabel#statusLabel {{
+    color: #a3b4c9;
+    background: transparent;
+    font-size: 12px;
+    padding: 1px 4px;
+}}
+
 QGroupBox {{
     background-color: {PANEL};
     border: 1px solid {BORDER};
@@ -242,8 +278,27 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
 }}
 
 QSplitter::handle {{
-    background-color: #121a25;
-    width: 3px;
+    background-color: #1b2a3d;
+    border-left: 1px solid #2d425d;
+    border-right: 1px solid #2d425d;
+}}
+
+QSplitter::handle:hover {{
+    background-color: #3b82f6;
+    border-left: 1px solid #6cb6ff;
+    border-right: 1px solid #6cb6ff;
+}}
+
+QSplitter::handle:pressed {{
+    background-color: #6cb6ff;
+}}
+
+QSplitter::handle:horizontal {{
+    width: 12px;
+}}
+
+QSplitter::handle:vertical {{
+    height: 12px;
 }}
 
 QStatusBar {{

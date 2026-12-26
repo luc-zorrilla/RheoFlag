@@ -8,6 +8,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -96,7 +97,9 @@ class MainWindow(QMainWindow):
 
         self.config = InferenceConfig()
         self.result = None
-        self.file_true_params = None  # parsed from a loaded ground-truth file
+        self._result_rows = []
+        self._active_result_index = -1
+        self._render_legend = None
         self.controller = InferenceController(self)
         self.controller.started.connect(self._on_started)
         self.controller.finished.connect(self._on_finished)
@@ -108,6 +111,7 @@ class MainWindow(QMainWindow):
         self._connect_controls()
         # Initialise the passes table with the two-pass default
         self._set_two_pass()
+        self._on_gt_mode_changed()
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
@@ -122,26 +126,39 @@ class MainWindow(QMainWindow):
         gt_box = QGroupBox("Ground truth")
         gt_layout = QVBoxLayout(gt_box)
         self.gt_mode_combo = QComboBox()
-        self.gt_mode_combo.addItems(["Synthetic", "Load file"])
+        self.gt_mode_combo.addItems(["Synthetic (panel)", "Load parameters file"])
+        self.gt_mode_combo.setToolTip(
+            "Synthetic uses the true-parameter panel below directly. "
+            "A parameter file populates that panel when parsed."
+        )
         gt_layout.addWidget(_rich_label("**Source:**", font_px=13))
         gt_layout.addWidget(self.gt_mode_combo)
 
         # file row
         self.gt_file_edit = QLineEdit("")
+        self.gt_file_edit.setPlaceholderText("Path to .pkl, .npz or .json parameters")
         self.gt_browse_btn = QPushButton("Browse...")
-        self.gt_parse_btn = QPushButton("Parse true params")
+        self.gt_parse_btn = QPushButton("Parse into panel")
         self.gt_parse_btn.setEnabled(False)
+        self.gt_parse_btn.setToolTip(
+            "Read the parameter file and populate matching rows of the true panel"
+        )
         fr = QHBoxLayout()
         fr.addWidget(self.gt_file_edit, 1)
         fr.addWidget(self.gt_browse_btn)
         fr.addWidget(self.gt_parse_btn)
         gt_layout.addLayout(fr)
 
+        gt_layout.addWidget(_rich_label("**True parameters (panel-authoritative):**", font_px=12))
         self.true_panel = FwdParameterPanel()
         scroll_tp = QScrollArea()
         scroll_tp.setWidgetResizable(True)
         scroll_tp.setWidget(self.true_panel)
         scroll_tp.setMinimumWidth(460)
+        scroll_tp.setToolTip(
+            "These values define the synthetic ground truth used by simulation "
+            "and inference, including internal, external and simulation settings."
+        )
         gt_layout.addWidget(scroll_tp, 1)
 
         self.gt_hint = QLabel("")
@@ -150,19 +167,32 @@ class MainWindow(QMainWindow):
         gt_layout.addWidget(self.gt_hint)
         left_layout.addWidget(gt_box, 2)
 
-        # ---------- Numerical settings (collapsible-ish, compact) ----------
+        # ---------- Numerical settings (compact) ----------
         num_box = QGroupBox("Numerical settings")
         num_layout = QVBoxLayout(num_box)
         self.init_kind_combo = QComboBox()
-        self.init_kind_combo.addItems(["Straight", "Curved", "Random"])
+        self.init_kind_combo.addItems(["Straight", "Proximal bend"])
+        self.init_kind_combo.setToolTip(
+            "Initial filament shape used for the forward ground-truth simulation"
+        )
         num_layout.addWidget(_rich_label("**Initial condition:**", font_px=12))
         num_layout.addWidget(self.init_kind_combo)
-        self.dynamic_cb = QCheckBox("Dynamic simulation")
+        self.dynamic_cb = QCheckBox("Force dynamic ODE for all conditions")
         self.dynamic_cb.setChecked(self.config.dynamic)
+        self.dynamic_cb.setToolTip(
+            "When checked, every external condition is integrated with the "
+            "dynamic BDF solver over the panel's T_min/T_max/N_T. When "
+            "unchecked, w0 = 0 conditions use the static solver and w0 > 0 "
+            "conditions use the dynamic solver automatically."
+        )
         num_layout.addWidget(self.dynamic_cb)
-        self.tmax_edit = QLineEdit(str(self.config.t_sim_max))
-        num_layout.addWidget(_rich_label("**T_sim_max:**", font_px=12))
-        num_layout.addWidget(self.tmax_edit)
+        sim_hint = QLabel(
+            "Simulation time settings (T_min, T_max, N_T, dT, T_sim_max) "
+            "are taken from the matching rows in the true-parameter panel."
+        )
+        sim_hint.setWordWrap(True)
+        sim_hint.setStyleSheet(f"color: {MUTED}; font-size: 9pt;")
+        num_layout.addWidget(sim_hint)
         left_layout.addWidget(num_box, 0)
 
         # ---------- Passes ----------
@@ -275,6 +305,19 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         # Results table tab
         self.results_table = QTableWidget()
+        self.results_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.results_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.results_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.results_table.setToolTip(
+            "Select a row to inspect its optimizer trajectory, Hessian and "
+            "uncertainties on the Trajectory/Hessian tab."
+        )
         self.tabs.addTab(self.results_table, "Results")
         # Plot tab
         self.plot_widget = pg.GraphicsLayoutWidget()
@@ -300,16 +343,16 @@ class MainWindow(QMainWindow):
         traj_layout.addLayout(step_row)
         self.hess_text = QTextEdit()
         self.hess_text.setReadOnly(True)
-        self.hess_text.setMaximumHeight(210)
+        self.hess_text.setMaximumHeight(230)
         traj_layout.addWidget(self.hess_text)
-        hess_btn_row = QHBoxLayout()
-        self.hess_final_btn = QPushButton("Recompute Hessian (final)")
-        self.hess_step_btn = QPushButton("Compute Hessian (selected step)")
-        for b in (self.hess_final_btn, self.hess_step_btn):
-            b.setMinimumHeight(30)
-        hess_btn_row.addWidget(self.hess_final_btn)
-        hess_btn_row.addWidget(self.hess_step_btn)
-        traj_layout.addLayout(hess_btn_row)
+        hess_hint = QLabel(
+            "The selected result row's stored numerical Hessian/covariance "
+            "(or optimizer inverse Hessian when no numerical Hessian is available) "
+            "is shown above; step selection applies to that same condition."
+        )
+        hess_hint.setWordWrap(True)
+        hess_hint.setStyleSheet(f"color: {MUTED}; font-size: 9pt;")
+        traj_layout.addWidget(hess_hint)
         self.tabs.addTab(traj_widget, "Trajectory/Hessian")
         # Log tab
         self.log_edit = QTextEdit()
@@ -342,15 +385,18 @@ class MainWindow(QMainWindow):
         self.btn_add_pass.clicked.connect(self._add_pass_row)
         self.btn_rem_pass.clicked.connect(self._remove_pass_row)
         self.step_slider.valueChanged.connect(self._on_step_changed)
-        self.hess_final_btn.clicked.connect(self._recompute_hessian_final)
-        self.hess_step_btn.clicked.connect(self._compute_hessian_step)
+        self.results_table.itemSelectionChanged.connect(
+            self._on_result_selection_changed
+        )
         self.btn_save_cfg.clicked.connect(self._save_config)
         self.btn_load_cfg.clicked.connect(self._load_config)
         self.gt_file_edit.textChanged.connect(self._on_gt_file_changed)
 
-    def _on_gt_file_changed(self):
-        is_file = self.gt_mode_combo.currentText() == "Load file"
-        self.gt_parse_btn.setEnabled(is_file and bool(self.gt_file_edit.text().strip()))
+    def _on_gt_file_changed(self, *_args):
+        is_file = self.gt_mode_combo.currentIndex() == 1
+        self.gt_parse_btn.setEnabled(
+            is_file and bool(self.gt_file_edit.text().strip())
+        )
 
     # ------------------------------------------------------------------ passes table
     def _clear_table(self):
@@ -446,68 +492,151 @@ class MainWindow(QMainWindow):
         return passes
 
     # ------------------------------------------------------------------ ground truth
-    def _on_gt_mode_changed(self):
-        is_file = self.gt_mode_combo.currentText() == "Load file"
+    def _on_gt_mode_changed(self, *_args):
+        is_file = self.gt_mode_combo.currentIndex() == 1
         self.gt_file_edit.setEnabled(is_file)
         self.gt_browse_btn.setEnabled(is_file)
-        self.gt_parse_btn.setEnabled(is_file and bool(self.gt_file_edit.text().strip()))
+        self.gt_parse_btn.setEnabled(
+            is_file and bool(self.gt_file_edit.text().strip())
+        )
+        if is_file:
+            self.gt_hint.setText(
+                "Choose a parameter file (.pkl/.npz/.json) and press "
+                "Parse into panel. Parsed values are written into the true "
+                "panel, which remains the single ground-truth source."
+            )
+            self.gt_hint.setStyleSheet(f"color: {MUTED}; font-size: 10pt;")
+        else:
+            self.gt_hint.setText(
+                "Panel values below define the synthetic ground truth "
+                "(internal, external and simulation parameters)."
+            )
+            self.gt_hint.setStyleSheet(f"color: {MUTED}; font-size: 10pt;")
 
     def _browse_gt(self):
         fn, _ = QFileDialog.getOpenFileName(
-            self, "Load ground truth", "",
-            "Ground truth (*.pkl *.npz *.json);;All (*)"
+            self, "Load parameters file", "",
+            "Parameter files (*.pkl *.npz *.json);;All (*)"
         )
         if fn:
             self.gt_file_edit.setText(fn)
-            self.gt_parse_btn.setEnabled(True)
+            self._on_gt_file_changed()
 
     def _parse_gt(self):
         try:
             params = _parse_gt_file(self.gt_file_edit.text())
         except Exception as exc:
-            QMessageBox.critical(self, "Parse error", f"Could not parse ground-truth file:\n{exc}")
+            QMessageBox.critical(
+                self, "Parse error",
+                f"Could not parse parameters file:\n{exc}",
+            )
             return
-        self.file_true_params = params
-        # Populate the true-parameter panel where names match
-        try:
-            panel_vals = {}
-            for spec in PARAM_SPECS:
-                if spec.key in params:
-                    panel_vals[spec.key] = params[spec.key]
-            self.true_panel.set_values(panel_vals)
-        except Exception:
-            pass
+        panel_vals = {
+            spec.key: params[spec.key]
+            for spec in PARAM_SPECS
+            if spec.key in params
+        }
+        if not panel_vals:
+            QMessageBox.warning(
+                self, "Parse error",
+                "The file did not contain any recognized parameter names.",
+            )
+            self._show_status("Parameters file had no recognized parameters.")
+            return
+        self.true_panel.set_values(panel_vals, emit=False)
         self.gt_hint.setText(
-            f"Loaded {len(params)} true parameter(s) from {Path(self.gt_file_edit.text()).name}"
+            f"Loaded {len(panel_vals)} parameter(s) into the true panel from "
+            f"{Path(self.gt_file_edit.text()).name}."
         )
         self.gt_hint.setStyleSheet(f"color: {GREEN}; font-size: 10pt;")
+        self._show_status(
+            f"Loaded {len(panel_vals)} parameter(s) into the true panel."
+        )
 
     # ------------------------------------------------------------------ config
     def _build_config(self) -> dict:
-        true_vals = self.true_panel.values()
-        # If a file was parsed, those true values take precedence for comparison
-        if self.file_true_params:
-            true_vals = dict(self.file_true_params)
+        true_vals = dict(self.true_panel.values())
+        passes = self._table_to_passes()
+        panel_w0 = float(true_vals.get("w0", 0.0))
+        filters = [p.get("data_filter", "all") for p in passes]
+
+        # The true panel defines the single internal condition. External
+        # conditions include the w0 values required by the configured passes.
+        w0_conditions = []
+
+        def add_w0(value):
+            value = float(value)
+            if all(abs(value - existing) > 1e-12 for existing in w0_conditions):
+                w0_conditions.append(value)
+
+        if "w0_eq_0" in filters:
+            add_w0(0.0)
+        if "w0_gt_0" in filters:
+            add_w0(panel_w0 if panel_w0 > 0.0 else 1.0)
+        if "all" in filters or not w0_conditions:
+            add_w0(panel_w0)
+
+        base_int_params = {
+            "N": int(round(float(true_vals.get("N", 10)))),
+            "Sp4": float(true_vals.get("Sp4", 1.0)),
+            "k0": float(true_vals.get("k0", 1e12)),
+            "bool_EI": True,
+            "Beta": float(true_vals.get("Beta", 0.0)),
+            "tau_b": float(true_vals.get("tau_b", 0.0)),
+            "tau_s": float(true_vals.get("tau_s", 0.0)),
+            "gamma": float(true_vals.get("gamma", 2.0)),
+            "n_L": [0.0, 0.0],
+            "m_L": 0.0,
+        }
+        base_ext_params = {
+            "Lambdas": None,
+            "Zetas": None,
+            "A": float(true_vals.get("A", 1e-3)),
+            "w0": panel_w0,
+            "psi": float(true_vals.get("psi", np.pi / 2.0)),
+        }
+        t_sim_max = float(true_vals.get("T_sim_max", self.config.t_sim_max))
+        sim_time_params = {
+            "T_min": float(true_vals.get("T_min", 0.0)),
+            "T_max": float(true_vals.get("T_max", 10.0)),
+            "N_T": int(round(float(true_vals.get("N_T", 200)))),
+            "T_sim_max": t_sim_max,
+        }
         return {
-            "ground_truth_mode": self.gt_mode_combo.currentText().lower(),
+            "ground_truth_mode": (
+                "synthetic" if self.gt_mode_combo.currentIndex() == 0 else "file"
+            ),
             "ground_truth_file": self.gt_file_edit.text().strip(),
             "true_params": true_vals,
             "initial_kind": self.init_kind_combo.currentText(),
-            "dynamic": self.dynamic_cb.isChecked(),
-            "passes": self._table_to_passes(),
-            "compute_hessian": self.compute_hess_cb.isChecked(),
-            "int_param_ranges": self.config.int_param_ranges,
-            "ext_param_ranges": self.config.ext_param_ranges,
+            "dynamic": bool(self.dynamic_cb.isChecked()),
+            "passes": passes,
+            "compute_hessian": bool(self.compute_hess_cb.isChecked()),
+            "base_int_params": base_int_params,
+            "base_ext_params": base_ext_params,
+            "sim_time_params": sim_time_params,
+            "int_param_ranges": {},
+            "ext_param_ranges": {
+                "A": [float(base_ext_params["A"])],
+                "psi": [float(base_ext_params["psi"])],
+                "w0": w0_conditions,
+            },
+            "initial_guess": None,
             "optimizer": self.opt_combo.currentText(),
+            "optimizer_kwargs": None,
             "n_jobs_simulation": 1,
             "n_jobs_inference": 1,
             "n_jobs_per_pass": -1,
-            "checkpoint_str": self.ckpt_edit.text().strip() or "./checkpoints_inverse",
-            "t_sim_max": float(self.tmax_edit.text() or self.config.t_sim_max),
+            "checkpoint_str": (
+                self.ckpt_edit.text().strip() or "./checkpoints_inverse"
+            ),
+            "t_sim_max": t_sim_max,
         }
 
     def _save_config(self):
-        fn, _ = QFileDialog.getSaveFileName(self, "Save config", "inference_config.json", "JSON (*.json)")
+        fn, _ = QFileDialog.getSaveFileName(
+            self, "Save config", "inference_config.json", "JSON (*.json)"
+        )
         if fn:
             try:
                 self.config = InferenceConfig.from_dict(self._build_config())
@@ -529,15 +658,32 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Load error", str(exc))
 
     def _apply_config_to_ui(self, cfg):
-        idx = 0 if cfg.ground_truth_mode == "synthetic" else 1
+        mode = str(getattr(cfg, "ground_truth_mode", "synthetic")).lower()
+        idx = 1 if mode in (
+            "file", "load file", "load parameters file", "parameters file"
+        ) else 0
         self.gt_mode_combo.setCurrentIndex(idx)
         self.gt_file_edit.setText(cfg.ground_truth_file or "")
-        self.true_panel.set_values(dict(cfg.true_params))
-        self.init_kind_combo.setCurrentText(cfg.initial_kind)
-        self.dynamic_cb.setChecked(cfg.dynamic)
-        self.tmax_edit.setText(str(cfg.t_sim_max))
+
+        panel_vals = {}
+        if isinstance(cfg.base_int_params, dict):
+            panel_vals.update(cfg.base_int_params)
+        if isinstance(cfg.base_ext_params, dict):
+            panel_vals.update(cfg.base_ext_params)
+        if isinstance(cfg.sim_time_params, dict):
+            panel_vals.update(cfg.sim_time_params)
+        if isinstance(cfg.true_params, dict):
+            panel_vals.update(cfg.true_params)
+        panel_vals.setdefault("T_sim_max", cfg.t_sim_max)
+        self.true_panel.set_values(panel_vals, emit=False)
+
+        initial_kind = cfg.initial_kind or "Straight"
+        if initial_kind not in ("Straight", "Proximal bend"):
+            initial_kind = "Proximal bend" if initial_kind == "Curved" else "Straight"
+        self.init_kind_combo.setCurrentText(initial_kind)
+        self.dynamic_cb.setChecked(bool(cfg.dynamic))
         self.opt_combo.setCurrentText(cfg.optimizer)
-        self.compute_hess_cb.setChecked(cfg.compute_hessian)
+        self.compute_hess_cb.setChecked(bool(cfg.compute_hessian))
         self.ckpt_edit.setText(cfg.checkpoint_str or "./checkpoints_inverse")
         self._clear_table()
         for p in cfg.passes:
@@ -547,10 +693,38 @@ class MainWindow(QMainWindow):
                 self._filter_to_subset(p.get("data_filter", "all")),
                 self._fixed_to_text(p.get("fixed_params", {})),
             )
+        self._on_gt_mode_changed()
+        self._on_gt_file_changed()
+
+    def _validate_passes(self, passes):
+        if not passes:
+            return "Add at least one inference pass before running."
+        for idx, p in enumerate(passes):
+            name = str(p.get("name") or f"Pass {idx + 1}")
+            params = p.get("params") or []
+            if not params:
+                return f"Pass '{name}' has no parameters to infer."
+            for key, value in (p.get("fixed_params") or {}).items():
+                try:
+                    float(value)
+                except (TypeError, ValueError):
+                    return (
+                        f"Pass '{name}' fixed parameter {key!r} must be numeric."
+                    )
+        return None
 
     # ------------------------------------------------------------------ run
     def _request_run(self):
+        if self.controller.is_busy:
+            self._show_status("Inference is already running.")
+            return
         config = self._build_config()
+        passes = config.get("passes") or []
+        problem = self._validate_passes(passes)
+        if problem:
+            self._show_status(f"Cannot run: {problem}")
+            QMessageBox.warning(self, "Invalid inference passes", problem)
+            return
         self.controller.request(config)
 
     def _cancel(self):
@@ -583,82 +757,230 @@ class MainWindow(QMainWindow):
         self.log_edit.append(f"ERROR: {message}")
 
     def _on_progress(self, text):
-        self.log_edit.append(text)
+        text = str(text)
+        if text.strip():
+            self.log_edit.append(text)
 
     def _on_finished(self, seq, result):
         self.run_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.result = result
         self._populate_results(result)
+        log_text = result.get("log")
+        if log_text and str(log_text).strip():
+            self.log_edit.append(str(log_text).rstrip())
         self._show_status(
             f"Inference #{seq} finished. Passed: {result.get('passed', 0)}, "
             f"Failed: {result.get('failed', 0)}"
         )
 
     # ------------------------------------------------------------------ results
+    @staticmethod
+    def _format_value(value, *, sigma: bool = False):
+        if value is None:
+            return "—"
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+        if np.isnan(v):
+            return "nan"
+        if np.isposinf(v):
+            return "∞"
+        if np.isneginf(v):
+            return "-∞"
+        if v == 0:
+            return "0"
+        if sigma or abs(v) >= 1e4 or abs(v) < 1e-3:
+            return f"{v:.3e}" if sigma else f"{v:.4g}"
+        return f"{v:.5g}"
+
+    @staticmethod
+    def _result_param_keys(rows):
+        keys = []
+        suffixes = ("_true", "_inferred", "_rel_error", "_sigma")
+        for r in rows:
+            for key in r.keys():
+                for suffix in suffixes:
+                    if key.endswith(suffix) and len(key) > len(suffix):
+                        param = key[: -len(suffix)]
+                        if param not in keys:
+                            keys.append(param)
+                        break
+        return keys
+
     def _populate_results(self, result):
-        rs = result.get("results_summary", [])
-        # Determine param keys from the *_true columns
-        param_keys = []
-        if rs:
-            for k in rs[0].keys():
-                if k.endswith("_true") and not k.startswith("_"):
-                    param_keys.append(k[:-5])
-        # Table
-        cols = ["int_idx", "status", "converged"] \
-            + [f"{p} true" for p in param_keys] \
-            + [f"{p} inferred" for p in param_keys] \
-            + [f"{p} err%" for p in param_keys] \
-            + [f"{p} σ" for p in param_keys]
+        rs = list(result.get("results_summary", []) or [])
+        self._result_rows = rs
+        self._active_result_index = 0 if rs else -1
+        param_keys = self._result_param_keys(rs)
+
+        cols = ["int_idx", "ext_idx", "status", "converged"]
+        cols += [f"{p} true" for p in param_keys]
+        cols += [f"{p} inferred" for p in param_keys]
+        cols += [f"{p} err%" for p in param_keys]
+        cols += [f"{p} σ" for p in param_keys]
+
+        self.results_table.blockSignals(True)
+        self.results_table.clearContents()
         self.results_table.setColumnCount(len(cols))
         self.results_table.setHorizontalHeaderLabels(cols)
         self.results_table.setRowCount(len(rs))
         for i, r in enumerate(rs):
-            self.results_table.setItem(i, 0, QTableWidgetItem(str(r.get("int_idx"))))
-            self.results_table.setItem(i, 1, QTableWidgetItem(str(r.get("status"))))
-            self.results_table.setItem(i, 2, QTableWidgetItem(str(r.get("converged"))))
-            off = 3
+            values = [
+                str(r.get("int_idx", "—")),
+                str(r.get("ext_idx", "—")),
+                str(r.get("status", "—")),
+                str(r.get("converged", "—")),
+            ]
             for p in param_keys:
-                self.results_table.setItem(i, off, QTableWidgetItem(
-                    f"{r.get(p+'_true')}" if r.get(p+'_true') is not None else "—"))
-                off += 1
+                values.append(self._format_value(r.get(p + "_true")))
             for p in param_keys:
-                self.results_table.setItem(i, off, QTableWidgetItem(
-                    f"{r.get(p+'_inferred')}" if r.get(p+'_inferred') is not None else "—"))
-                off += 1
+                values.append(self._format_value(r.get(p + "_inferred")))
             for p in param_keys:
                 e = r.get(p + "_rel_error")
-                self.results_table.setItem(i, off, QTableWidgetItem(
-                    f"{(e*100 if e is not None else float('nan')):.2f}%" if e is not None else "—"))
-                off += 1
+                if e is None:
+                    values.append("—")
+                else:
+                    try:
+                        e = float(e)
+                        values.append(
+                            f"{e * 100.0:.2f}%" if np.isfinite(e) else "nan"
+                        )
+                    except (TypeError, ValueError):
+                        values.append("—")
             for p in param_keys:
-                s = r.get(p + "_sigma")
-                self.results_table.setItem(i, off, QTableWidgetItem(
-                    f"{s:.3e}" if s is not None else "—"))
-                off += 1
-
-        # Plot: rel error vs index
-        self.ax.clear()
-        for pk in param_keys:
-            xs = [r.get("int_idx") for r in rs]
-            ys = [r.get(pk + "_rel_error") for r in rs]
-            self.ax.plot(xs, ys, pen=BLUE, symbol="o", name=pk)
-        self.ax.setLabel("bottom", "int idx")
-        self.ax.setLabel("left", "rel error")
-
-        # Trajectory plot
-        self.traj_ax.clear()
+                values.append(
+                    self._format_value(r.get(p + "_sigma"), sigma=True)
+                )
+            for col, value in enumerate(values):
+                self.results_table.setItem(i, col, QTableWidgetItem(value))
         if rs:
-            r = rs[0]
-            traj = r.get("trajectory")
-            if traj and "F_global" in traj:
-                F = traj["F_global"]
-                self.traj_ax.plot(list(range(len(F))), F, pen=BLUE, symbol="o")
-                self.step_slider.setRange(0, max(0, len(F) - 1))
-                self._show_step(0)
-            else:
-                self.step_slider.setRange(0, 0)
-                self.hess_text.setPlainText("No trajectory available for this run.")
+            self.results_table.selectRow(0)
+        self.results_table.blockSignals(False)
+
+        # Plot: relative error per parameter across conditions.
+        self.ax.clear()
+        if self.ax.legend is not None:
+            self.ax.legend.clear()
+        if rs and param_keys:
+            if self.ax.legend is None:
+                self.ax.addLegend(
+                    offset=(10, 10),
+                    brush=pg.mkBrush(17, 25, 35, 230),
+                    pen=pg.mkPen(BORDER),
+                    labelTextColor=TEXT,
+                )
+            self.ax.legend.setVisible(True)
+            xs = np.arange(len(rs), dtype=float)
+            colors = list(PALETTE)
+            for idx, pk in enumerate(param_keys):
+                color = colors[idx % len(colors)]
+                ys = []
+                for r in rs:
+                    raw = r.get(pk + "_rel_error")
+                    try:
+                        val = float(raw)
+                        ys.append(val if np.isfinite(val) else np.nan)
+                    except (TypeError, ValueError):
+                        ys.append(np.nan)
+                self.ax.plot(
+                    xs,
+                    np.asarray(ys, dtype=float),
+                    pen=pg.mkPen(color, width=2),
+                    symbol="o" if len(rs) <= 300 else None,
+                    symbolSize=6,
+                    symbolBrush=color,
+                    symbolPen=color,
+                    name=pk,
+                )
+            ticks = [[
+                (i, f"({r.get('int_idx')}, {r.get('ext_idx')})")
+                for i, r in enumerate(rs)
+            ]]
+            self.ax.getAxis("bottom").setTicks(ticks)
+            self.ax.setLabel("bottom", "condition (int_idx, ext_idx)")
+            self.ax.setLabel("left", "relative error")
+            self.ax.setTitle("Relative error per parameter")
+            self.ax.setXRange(-0.5, len(rs) - 0.5, padding=0.0)
+        else:
+            if self.ax.legend is not None:
+                self.ax.legend.setVisible(False)
+            self.ax.getAxis("bottom").setTicks([])
+            self.ax.setLabel("bottom", "condition")
+            self.ax.setLabel("left", "relative error")
+            self.ax.setTitle("Inference results")
+
+        if rs:
+            self._set_active_result(0)
+        else:
+            self.traj_ax.clear()
+            self.traj_ax.setTitle("Loss vs global step")
+            self.step_slider.blockSignals(True)
+            self.step_slider.setRange(0, 0)
+            self.step_slider.setValue(0)
+            self.step_slider.blockSignals(False)
+            self.step_label.setText("0")
+            self.hess_text.setPlainText("No results available.")
+
+    def _on_result_selection_changed(self):
+        selection = self.results_table.selectionModel()
+        rows = selection.selectedRows() if selection is not None else []
+        if rows:
+            row = rows[0].row()
+        else:
+            row = self.results_table.currentRow()
+        if row >= 0:
+            self._set_active_result(row)
+
+    def _set_active_result(self, index: int):
+        rows = getattr(self, "_result_rows", [])
+        if not rows:
+            return
+        index = min(max(int(index), 0), len(rows) - 1)
+        self._active_result_index = index
+        r = rows[index]
+
+        self.traj_ax.clear()
+        traj = r.get("trajectory")
+        F = None
+        if isinstance(traj, dict):
+            raw_f = traj.get("F_global")
+            if raw_f is not None:
+                try:
+                    F = np.asarray(raw_f, dtype=float).ravel()
+                except (TypeError, ValueError):
+                    F = None
+        condition = f"({r.get('int_idx')}, {r.get('ext_idx')})"
+        if F is not None and F.size > 0:
+            xs = np.arange(F.size, dtype=float)
+            self.traj_ax.plot(
+                xs,
+                F,
+                pen=pg.mkPen(BLUE, width=2),
+                symbol="o" if F.size <= 300 else None,
+                symbolSize=4,
+                symbolBrush=BLUE,
+                symbolPen=BLUE,
+            )
+            self.traj_ax.setLabel("bottom", "global step")
+            self.traj_ax.setLabel("left", "loss")
+            self.traj_ax.setTitle(f"Loss vs global step — condition {condition}")
+            self.step_slider.blockSignals(True)
+            self.step_slider.setRange(0, F.size - 1)
+            self.step_slider.setValue(0)
+            self.step_slider.blockSignals(False)
+            self.step_label.setText("0")
+        else:
+            self.traj_ax.setLabel("bottom", "global step")
+            self.traj_ax.setLabel("left", "loss")
+            self.traj_ax.setTitle(f"No trajectory — condition {condition}")
+            self.step_slider.blockSignals(True)
+            self.step_slider.setRange(0, 0)
+            self.step_slider.setValue(0)
+            self.step_slider.blockSignals(False)
+            self.step_label.setText("0")
+        self._show_step(0)
 
     # ------------------------------------------------------------------ hessian tab
     def _on_step_changed(self, value):
@@ -668,107 +990,93 @@ class MainWindow(QMainWindow):
     def _show_step(self, step):
         if self.result is None:
             return
-        rs = self.result.get("results_summary", [])
-        if not rs:
+        rows = getattr(self, "_result_rows", [])
+        if not rows:
+            self.hess_text.setPlainText("No results available.")
             return
-        r = rs[0]
+        idx = self._active_result_index
+        if idx < 0 or idx >= len(rows):
+            idx = 0
+        r = rows[idx]
+        condition = f"int_idx={r.get('int_idx')}, ext_idx={r.get('ext_idx')}"
+        lines = [f"Condition: {condition}"]
         traj = r.get("trajectory")
-        lines = []
-        if traj and "F_global" in traj:
-            F = traj["F_global"]
-            X = traj.get("X_global", [])
-            step = min(max(step, 0), len(F) - 1)
-            lines.append(f"Step {step}: loss = {F[step]:.6e}")
-            if step < len(X):
-                lines.append(f"x = {[float(v) for v in np.asarray(X[step]).ravel()]}")
-        else:
-            lines.append("No trajectory available for this run.")
+        has_traj = False
+        if isinstance(traj, dict):
+            raw_f = traj.get("F_global")
+            if raw_f is not None:
+                try:
+                    F = np.asarray(raw_f, dtype=float).ravel()
+                except (TypeError, ValueError):
+                    F = np.array([])
+                if F.size > 0:
+                    has_traj = True
+                    step_i = min(max(int(step), 0), F.size - 1)
+                    lines.append(f"Step {step_i}: loss = {F[step_i]:.6e}")
+                    X = traj.get("X_global", [])
+                    try:
+                        if step_i < len(X):
+                            vals = [
+                                float(v)
+                                for v in np.asarray(X[step_i]).ravel()
+                            ]
+                            lines.append(f"x = {vals}")
+                    except Exception:
+                        pass
+        if not has_traj:
+            lines.append("No trajectory available for this condition.")
 
-        # Hessian info per requirement 7.1
-        opt = r.get("optimizer_result")
-        hess_inv = r.get("hess_inv")
-        hessian = r.get("hessian")
-        covariance = r.get("covariance")
+        def _as_array(value):
+            if value is None:
+                return None
+            try:
+                return np.asarray(value, dtype=float)
+            except (TypeError, ValueError):
+                return None
+
+        hessian = _as_array(r.get("hessian"))
+        covariance = _as_array(r.get("covariance"))
+        hess_inv = _as_array(r.get("hess_inv"))
 
         lines.append("")
-        lines.append("--- Hessian ---")
-        if hess_inv is not None:
-            # Quasi-Newton: show the optimizer-provided inverse Hessian estimate
-            lines.append("Source: optimizer inverse Hessian (quasi-Newton estimate)")
-            lines.append(f"hess_inv =\n{np.asarray(hess_inv)}")
-        elif hessian is not None:
-            lines.append("Source: numerical Hessian (final step)")
-            lines.append(f"hessian =\n{np.asarray(hessian)}")
-            if covariance is not None:
-                lines.append(f"covariance =\n{np.asarray(covariance)}")
-        else:
-            lines.append("No Hessian available. Enable 'Compute numerical Hessian' or "
-                         "use a quasi-Newton optimizer.")
-
-        self.hess_text.setPlainText("\n".join(lines))
-
-    def _recompute_hessian_final(self):
-        """Display the numerical Hessian at the final optimum (default step)."""
-        if self.result is None:
-            return
-        rs = self.result.get("results_summary", [])
-        if not rs:
-            return
-        r = rs[0]
-        hessian = r.get("hessian")
-        covariance = r.get("covariance")
-        opt = r.get("optimizer_result")
-        hess_inv = r.get("hess_inv")
-        lines = ["Numerical Hessian at final optimum:"]
-        if hess_inv is not None:
-            lines.append("(Quasi-Newton hess_inv shown instead:)")
-            lines.append(f"hess_inv =\n{np.asarray(hess_inv)}")
+        lines.append("--- Hessian / uncertainty ---")
         if hessian is not None:
-            lines.append(f"hessian =\n{np.asarray(hessian)}")
+            lines.append("Source: stored numerical Hessian (final optimum)")
+            lines.append(f"hessian =\n{hessian}")
             if covariance is not None:
-                lines.append(f"covariance =\n{np.asarray(covariance)}")
-            se = np.sqrt(np.abs(np.diag(covariance))) if covariance is not None else None
-            if se is not None:
-                lines.append(f"std_errors = {se}")
-        if hessian is None and hess_inv is None:
-            lines.append("No Hessian computed (compute_hessian off or not quasi-Newton).")
-        self.hess_text.setPlainText("\n".join(lines))
-
-    def _compute_hessian_step(self):
-        """On-demand numerical Hessian, defaulting to the final step."""
-        if self.result is None:
-            return
-        rs = self.result.get("results_summary", [])
-        if not rs:
-            return
-        r = rs[0]
-        step = self.step_slider.value()
-        traj = r.get("trajectory")
-        opt = r.get("optimizer_result")
-        hess_inv = r.get("hess_inv")
-
-        lines = []
-        if hess_inv is not None:
-            lines.append("Quasi-Newton optimizer: showing optimizer inverse Hessian (hess_inv).")
-            lines.append(f"hess_inv =\n{np.asarray(hess_inv)}")
-        else:
-            # On-demand numerical Hessian defaults to final step
-            hessian = r.get("hessian")
-            covariance = r.get("covariance")
-            lines.append("On-demand numerical Hessian (defaulting to final step):")
-            if hessian is not None:
-                lines.append(f"hessian =\n{np.asarray(hessian)}")
-                if covariance is not None:
-                    lines.append(f"covariance =\n{np.asarray(covariance)}")
+                lines.append(f"covariance =\n{covariance}")
+                if covariance.ndim == 2:
+                    try:
+                        se = np.sqrt(np.abs(np.diag(covariance)))
+                        lines.append(f"std_errors = {se}")
+                    except Exception:
+                        pass
+            else:
+                lines.append("covariance not available.")
+        elif covariance is not None:
+            lines.append("Source: stored covariance (inverse numerical Hessian)")
+            lines.append(f"covariance =\n{covariance}")
+            if covariance.ndim == 2:
+                try:
                     se = np.sqrt(np.abs(np.diag(covariance)))
                     lines.append(f"std_errors = {se}")
-            else:
-                lines.append("No numerical Hessian available. Re-run with "
-                             "'Compute numerical Hessian' enabled.")
-        if traj and "X_global" in traj:
-            X = traj["X_global"]
-            step = min(max(step, 0), len(X) - 1)
-            lines.append(f"Selected step {step}: x = {[float(v) for v in np.asarray(X[step]).ravel()]}")
+                except Exception:
+                    pass
+        elif hess_inv is not None:
+            lines.append(
+                "Source: optimizer inverse Hessian (quasi-Newton estimate; "
+                "no numerical Hessian was stored)"
+            )
+            lines.append(f"hess_inv =\n{hess_inv}")
+            lines.append(
+                "Standard errors unavailable without a stored numerical covariance."
+            )
+        else:
+            lines.append(
+                "No Hessian/covariance stored for this condition. Enable "
+                "'Compute numerical Hessian (uncertainties)' and re-run."
+            )
+
         self.hess_text.setPlainText("\n".join(lines))
 
     def closeEvent(self, event):

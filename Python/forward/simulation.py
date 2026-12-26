@@ -19,10 +19,33 @@ import dill as pickle
 import numpy as np
 
 from models.filament import (
+    ProximalBend,
     StraightLine,
     ViscoElasticFilament_FlowParams_ScalarBending,
 )
 from models.core import Model, ModelList
+
+
+def _initial_state(N: int, initial_kind: str = "Straight"):
+    """Build an initial filament state from the GUI-friendly kind name."""
+    kind = (initial_kind or "Straight").strip().lower()
+    if kind in ("straight", "straight line", "straightline"):
+        return StraightLine(N)
+    if kind in ("proximal bend", "proximal", "proximalbend"):
+        return ProximalBend(N)
+    raise ValueError(
+        f"Unsupported initial condition {initial_kind!r}; "
+        "use 'Straight' or 'Proximal bend'."
+    )
+
+
+def _emit_progress(callback, message: str) -> None:
+    if callback is None:
+        return
+    try:
+        callback(str(message))
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +121,7 @@ def make_ground_truth_sim_params(
     }
 
 
-def make_sim_params_for_w0(w0: float) -> Dict[str, Any]:
+def make_sim_params_for_w0(w0: float, T_sim_max: float = 300.0) -> Dict[str, Any]:
     """Create simulation parameters based on the flow frequency ``w0``.
 
     Static flow (w0 == 0) uses a short hybrid integration; oscillatory flow
@@ -109,6 +132,7 @@ def make_sim_params_for_w0(w0: float) -> Dict[str, Any]:
             "T_span": (1e6, 2e6),
             "T_eval": np.linspace(1e6, 2e6, int(1e0)),
             "method": "hybr",
+            "T_sim_max": float(T_sim_max),
         }
     else:
         T0 = 2.0 * np.pi / w0
@@ -120,6 +144,7 @@ def make_sim_params_for_w0(w0: float) -> Dict[str, Any]:
             "T_span": (T_start, T_end),
             "T_eval": np.linspace(T_start, T_end, N_T),
             "method": "BDF",
+            "T_sim_max": float(T_sim_max),
         }
     return make_ground_truth_sim_params(**sim_params_dict)
 
@@ -240,6 +265,13 @@ def simulate_grid(
     sim_param_ranges: Dict[str, List] = None,
     n_jobs: int = 1,
     checkpoint_str: Optional[str] = None,
+    base_int_params: Optional[Dict[str, Any]] = None,
+    base_ext_params: Optional[Dict[str, Any]] = None,
+    initial_kind: str = "Straight",
+    force_dynamic: bool = False,
+    sim_time_params: Optional[Dict[str, Any]] = None,
+    t_sim_max: float = 300.0,
+    progress_callback: Optional[Callable[[str], None]] = None,
 ) -> GroundTruthDataset:
     """Run forward simulations over the Cartesian product of internal and external
     parameters, producing a cached :class:`GroundTruthDataset`.
@@ -247,7 +279,8 @@ def simulate_grid(
     Args:
         model_class: Model subclass (defaults to
             ``ViscoElasticFilament_FlowParams_ScalarBending``).
-        int_param_ranges: Dict mapping param names to lists of values.
+        int_param_ranges: Dict mapping param names to lists of values. An empty
+            dict produces a single ground truth using ``base_int_params``.
         ext_param_ranges: Dict mapping param names to lists of values.
         param_keys_to_infer: Parameters tracked for inference.
             Defaults to all keys in ``int_param_ranges``.
@@ -255,13 +288,23 @@ def simulate_grid(
         n_jobs: Parallel jobs across internal-parameter combinations (-1 = all cores).
         checkpoint_str: Base path for checkpoint directory (default:
             ``./test_checkpoints_simulations_only``).
+        base_int_params: Full internal-parameter defaults (e.g. from a GUI
+            truth panel); range entries override these values.
+        base_ext_params: Full external-parameter defaults; range entries
+            override these values.
+        initial_kind: Initial filament shape (``"Straight"`` or
+            ``"Proximal bend"``).
+        force_dynamic: Integrate all conditions dynamically (BDF) over
+            ``sim_time_params`` instead of choosing static/dynamic by w0.
+        sim_time_params: ``T_min``, ``T_max``, ``N_T`` used when
+            ``force_dynamic`` is true.
+        t_sim_max: Per-simulation wall-clock limit forwarded to the model.
+        progress_callback: Optional ``callback(message: str)``.
 
     Returns:
         A :class:`GroundTruthDataset` with one entry per (int_idx, ext_idx) pair.
     """
     from itertools import product
-
-    from joblib import Parallel, delayed
 
     if model_class is None:
         model_class = ViscoElasticFilament_FlowParams_ScalarBending
@@ -273,16 +316,37 @@ def simulate_grid(
     if param_keys_to_infer is None:
         param_keys_to_infer = list(int_param_ranges.keys())
 
+    base_int = dict(base_int_params or {})
+    base_ext = dict(base_ext_params or {})
+
     # --- Build internal parameter grid ---
     int_param_names = list(int_param_ranges.keys())
     int_param_values = [int_param_ranges[name] for name in int_param_names]
     int_params_raw = [
         dict(zip(int_param_names, combo)) for combo in product(*int_param_values)
     ]
-    int_params_list = [make_ground_truth_int_params(**p) for p in int_params_raw]
-    int_params_metadata = [
-        {name: p[name] for name in int_param_names} for p in int_params_raw
-    ]
+    _int_keys = (
+        "Sp4", "N", "k0", "bool_EI", "Beta", "tau_b", "tau_s", "gamma",
+        "n_L", "m_L", "X_0",
+    )
+    int_params_list = []
+    for combo in int_params_raw:
+        merged = dict(base_int)
+        merged.update(combo)
+        N = int(merged.get("N", 10))
+        if not merged.get("X_0"):
+            merged["X_0"] = _initial_state(N, initial_kind)
+        kwargs = {k: v for k, v in merged.items() if k in _int_keys}
+        int_params_list.append(make_ground_truth_int_params(**kwargs))
+    int_params_metadata = []
+    for ip in int_params_list:
+        meta = {}
+        for key, value in ip.items():
+            if key in ("n_L", "X_0") or isinstance(value, (str, bytes, list, dict)):
+                continue
+            if isinstance(value, (bool, int, float, np.number)):
+                meta[key] = value.item() if isinstance(value, np.generic) else value
+        int_params_metadata.append(meta)
 
     # --- Build external parameter grid ---
     ext_param_names = list(ext_param_ranges.keys())
@@ -290,7 +354,13 @@ def simulate_grid(
     ext_params_raw = [
         dict(zip(ext_param_names, combo)) for combo in product(*ext_param_values)
     ]
-    ext_params_list = [make_ground_truth_ext_params(**p) for p in ext_params_raw]
+    _ext_keys = ("Lambdas", "Zetas", "A", "w0", "psi")
+    ext_params_list = []
+    for combo in ext_params_raw:
+        merged = dict(base_ext)
+        merged.update(combo)
+        kwargs = {k: v for k, v in merged.items() if k in _ext_keys}
+        ext_params_list.append(make_ground_truth_ext_params(**kwargs))
 
     # --- Build simulation parameters ---
     if sim_param_ranges is not None:
@@ -299,15 +369,37 @@ def simulate_grid(
         sim_params_raw = [
             dict(zip(sim_param_names, combo)) for combo in product(*sim_param_values)
         ]
+        for p in sim_params_raw:
+            p.setdefault("T_sim_max", float(t_sim_max))
         sim_params_list = [make_ground_truth_sim_params(**p) for p in sim_params_raw]
-    elif "w0" in ext_param_ranges:
+    elif force_dynamic:
+        tp = sim_time_params or {}
+        t_min = float(tp.get("T_min", 0.0))
+        t_max = float(tp.get("T_max", 10.0))
+        n_t = max(2, int(tp.get("N_T", 200)))
+        if t_max <= t_min:
+            raise ValueError("T_max must be greater than T_min.")
+        wall = float(tp.get("T_sim_max", t_sim_max))
         sim_params_list = [
-            make_sim_params_for_w0(ep.get("w0", 0.0)) for ep in ext_params_list
+            {
+                "T_span": (t_min, t_max),
+                "T_eval": np.linspace(t_min, t_max, n_t),
+                "method": "BDF",
+                "T_sim_max": wall,
+            }
+            for _ in ext_params_list
         ]
     else:
         sim_params_list = [
-            make_sim_params_for_w0(0.0) for _ in ext_params_list
+            make_sim_params_for_w0(ep.get("w0", 0.0), T_sim_max=t_sim_max)
+            for ep in ext_params_list
         ]
+
+    _emit_progress(
+        progress_callback,
+        f"Forward simulations: {len(int_params_list)} internal × "
+        f"{len(ext_params_list)} external condition(s)",
+    )
 
     # --- Reduced model class per int_params combination ---
     reduced_model_list = [
@@ -346,6 +438,10 @@ def simulate_grid(
             )
             model_list.simulate(n_jobs=n_jobs, parallel=(n_jobs != 1))
             model_lists[int_idx] = model_list
+            _emit_progress(
+                progress_callback,
+                f"Simulated internal grid {int_idx + 1}/{len(int_params_list)}",
+            )
 
     # --- Flatten into GroundTruthEntry list ---
     entries: List[GroundTruthEntry] = []

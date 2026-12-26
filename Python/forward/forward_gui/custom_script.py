@@ -1,6 +1,10 @@
 """Loader and result normaliser for user-provided compression/transformation scripts."""
 
+import base64
 import importlib.util
+import pickle
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +14,10 @@ _PALETTE = [
     "#6cb6ff", "#ffb86c", "#7ee787", "#ff7b8a",
     "#c4a7f5", "#f78fb3", "#5ed6e6", "#f7d774",
 ]
+MAX_SERIES = 64
+MAX_POINTS = 200_000
+MAX_LABEL_CHARS = 300
+DEFAULT_SCRIPT_TIMEOUT_S = 10.0
 
 
 def default_script_path() -> str:
@@ -46,6 +54,8 @@ def _normalise_series(raw_series, default_x, trace):
         ]
     if not isinstance(raw_series, (list, tuple)):
         raise ValueError("'series' must be a list or dict of series definitions.")
+    if len(raw_series) > MAX_SERIES:
+        raise ValueError(f"Too many series returned (max {MAX_SERIES}).")
 
     normalised = []
     for idx, entry in enumerate(raw_series):
@@ -56,11 +66,16 @@ def _normalise_series(raw_series, default_x, trace):
         y = np.asarray(entry["y"], dtype=float)
         if y.ndim != 1:
             raise ValueError("Series 'y' arrays must be one-dimensional.")
+        if y.size > MAX_POINTS:
+            raise ValueError(
+                f"Series 'y' is too large ({y.size} points; max {MAX_POINTS})."
+            )
         x = np.asarray(entry.get("x", default_x), dtype=float)
         if x.ndim != 1 or len(x) != len(y):
             raise ValueError("Each series needs 'x' with the same length as 'y'.")
+        label = str(entry.get("label", entry.get("name", f"series {idx + 1}")))
         normalised.append({
-            "label": str(entry.get("label", entry.get("name", f"series {idx + 1}"))),
+            "label": label[:MAX_LABEL_CHARS],
             "x": x,
             "y": y,
             "color": str(entry.get("color", _PALETTE[idx % len(_PALETTE)])),
@@ -119,3 +134,40 @@ def run_compression(fn, trace) -> dict:
         "ylabel": ylabel,
         "series": series,
     }
+
+
+def run_compression_isolated(
+    script_path,
+    trace,
+    timeout_s: float = DEFAULT_SCRIPT_TIMEOUT_S,
+) -> dict:
+    """Execute a custom script in a child process so it cannot freeze/crash the GUI."""
+    child = Path(__file__).resolve().parent / "remote_compress.py"
+    payload = pickle.dumps(
+        {"script_path": str(script_path), "trace": trace},
+        protocol=pickle.HIGHEST_PROTOCOL,
+    )
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-u", str(child)],
+            input=payload,
+            capture_output=True,
+            timeout=float(timeout_s),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(
+            f"Custom script timed out after {float(timeout_s):.1f} s."
+        ) from exc
+    stdout = completed.stdout.decode("utf-8", errors="replace")
+    stderr = completed.stderr.decode("utf-8", errors="replace")
+    for line in stdout.splitlines():
+        if line.startswith("__RESULT__"):
+            try:
+                return pickle.loads(base64.b64decode(line[len("__RESULT__"):]))
+            except Exception as exc:
+                raise RuntimeError(f"Could not decode custom script result: {exc}") from exc
+    detail = stderr.strip().splitlines()[-1] if stderr.strip() else ""
+    if completed.returncode != 0:
+        raise RuntimeError(detail or f"Custom script exited with code {completed.returncode}.")
+    raise RuntimeError("Custom script produced no result.")

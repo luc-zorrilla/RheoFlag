@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from ..markdown_math import md_latex
 from ..schema import PARAM_SPECS, ParamSpec
-from ..theme import MUTED, TEXT
+from ..theme import TEXT
 from .direction_dial import FlowDirectionDial
 
 
@@ -38,13 +38,24 @@ class ParameterPanel(QWidget):
         self._spec_by_key = {spec.key: spec for spec in self.specs}
         self._rows = {}
         self._values = {}
+        self._group_boxes = {}
+        self._group_layouts = {}
         self._building = True
         self._build_ui()
         self._building = False
 
     # ---- Coordinate mapping ------------------------------------------------
     @staticmethod
-    def _ticks() -> int:
+    def _ticks(spec: ParamSpec | None = None) -> int:
+        # Linear integer slider spans (e.g. N in [2, 10000]) get one tick per
+        # integer so every integer value is directly selectable.
+        if (
+            spec is not None
+            and spec.integer
+            and not spec.log
+            and not spec.periodic
+        ):
+            return max(1, int(round(spec.hi - spec.lo)))
         return 5000
 
     @staticmethod
@@ -59,20 +70,18 @@ class ParameterPanel(QWidget):
 
     def _value_to_tick(self, spec: ParamSpec, value: float) -> int:
         """Map an actual physical value to slider tick coordinates."""
-        ticks = self._ticks()
+        ticks = self._ticks(spec)
         display = value / spec.display_scale
         if spec.periodic:
             display = self._wrap_display(spec, display)
             frac = (display - spec.lo) / (spec.hi - spec.lo)
             tick = int(round(frac * ticks))
             return max(0, min(ticks - 1, tick))
-        if spec.integer:
-            lo, hi = spec.lo, spec.hi
-            frac = (display - lo) / (hi - lo)
-            return int(round(max(0.0, min(1.0, frac)) * ticks))
         if spec.log:
             if display <= 0.0:
-                return 0 if spec.allow_zero else 1
+                if spec.allow_zero:
+                    return 0
+                display = spec.lo
             display = min(max(display, spec.lo), spec.hi)
             frac = (math.log(display) - math.log(spec.lo)) / (
                 math.log(spec.hi) - math.log(spec.lo)
@@ -86,48 +95,50 @@ class ParameterPanel(QWidget):
 
     def _tick_to_value(self, spec: ParamSpec, tick: int) -> float:
         """Map slider tick coordinates to an actual physical value."""
-        ticks = self._ticks()
+        ticks = self._ticks(spec)
         if spec.periodic:
             display = spec.lo + (tick / ticks) * (spec.hi - spec.lo)
             return float(display * spec.display_scale)
-        if spec.integer:
-            lo, hi = spec.lo, spec.hi
-            display = lo + (tick / ticks) * (hi - lo)
-            actual = min(max(display, lo), hi) * spec.display_scale
-            return int(round(actual))
         if spec.log:
-            if spec.allow_zero and tick == 0:
+            if spec.allow_zero and tick <= 0:
                 return 0.0
             if spec.allow_zero:
-                frac = (tick - 1) / (ticks - 1)
+                frac = (tick - 1) / max(1, ticks - 1)
             else:
                 frac = tick / ticks
+            frac = max(0.0, min(1.0, frac))
             display = math.exp(
-                math.log(spec.lo) + frac * (math.log(spec.hi) - math.log(spec.lo))
+                math.log(spec.lo)
+                + frac * (math.log(spec.hi) - math.log(spec.lo))
             )
-            return float(display * spec.display_scale)
+            actual = display * spec.display_scale
+            if spec.integer:
+                lo_i = int(round(spec.lo * spec.display_scale))
+                hi_i = int(round(spec.hi * spec.display_scale))
+                return int(round(min(max(actual, lo_i), hi_i)))
+            return float(actual)
         display = spec.lo + (tick / ticks) * (spec.hi - spec.lo)
         display = min(max(display, spec.lo), spec.hi)
-        return float(display * spec.display_scale)
+        actual = display * spec.display_scale
+        if spec.integer:
+            return int(round(actual))
+        return float(actual)
 
     def _coerce_input(self, spec: ParamSpec, raw_display: float) -> float:
         """Clamp a typed display value and convert it to the physical value."""
         if spec.periodic:
             display = self._wrap_display(spec, raw_display)
             return float(display * spec.display_scale)
-        if spec.integer:
-            display = min(max(raw_display, spec.lo), spec.hi)
-            return float(int(round(display)))
         if spec.log:
-            if spec.allow_zero and raw_display == 0.0:
-                return 0.0
             if raw_display <= 0.0:
                 if spec.allow_zero:
                     return 0.0
                 raw_display = spec.lo
             display = min(max(raw_display, spec.lo), spec.hi)
-            return float(display * spec.display_scale)
-        display = min(max(raw_display, spec.lo), spec.hi)
+        else:
+            display = min(max(raw_display, spec.lo), spec.hi)
+        if spec.integer:
+            return float(int(round(display)))
         return float(display * spec.display_scale)
 
     # ---- UI construction ---------------------------------------------------
@@ -136,34 +147,18 @@ class ParameterPanel(QWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(10)
 
-        group_layouts = {}
         for group_name in ("Internal", "External", "Simulation"):
             box = QGroupBox(group_name)
             layout = QVBoxLayout(box)
             layout.setSpacing(6)
             root.addWidget(box)
-            group_layouts[group_name] = layout
+            self._group_boxes[group_name] = box
+            self._group_layouts[group_name] = layout
 
         for spec in self.specs:
             row = self._create_row(spec)
-            group_layouts[spec.group].addWidget(row)
+            self._group_layouts[spec.group].addWidget(row)
 
-        hint = QLabel()
-        hint.setTextFormat(Qt.TextFormat.RichText)
-        hint.setText(md_latex(
-            "**Simulation note:** "
-            r"$\Delta T = (T_{\mathrm{max}} - T_{\mathrm{min}}) / (N_T - 1)$. "
-            r"Changing $\Delta T$ updates $N_T$; changing $N_T$, "
-            r"$T_{\mathrm{min}}$ or $T_{\mathrm{max}}$ updates $\Delta T$. "
-            r"The flow angle $\psi$ is entered in units of $\pi$ on $[-1, 1)$ "
-            r"(the full circle, with $+\pi$ excluded).",
-            color=MUTED,
-            font_px=13,
-            block=True,
-        ))
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #8fa1b7; background: transparent;")
-        root.addWidget(hint)
         root.addStretch(1)
 
     def _create_row(self, spec: ParamSpec) -> QWidget:
@@ -189,25 +184,35 @@ class ParameterPanel(QWidget):
             range_text = f"[{format_value(spec.lo)}, {format_value(spec.hi)}]"
         tooltip = f"**`{spec.key}`** — range {range_text}"
         if spec.log:
-            tooltip += " (log scale)"
+            tooltip += " (log scale"
+            if spec.integer:
+                tooltip += ", integer"
+            tooltip += ")"
+        elif spec.integer:
+            tooltip += " (integer)"
         if spec.display_scale != 1.0:
-            tooltip += r"; displayed in units of $\times$" + f"{spec.display_scale:g}" \
-                + r" (actual value = shown $\times$ " + f"{spec.display_scale:g})"
+            tooltip += (
+                r"; displayed in units of $\times$"
+                + f"{spec.display_scale:g}"
+                + r" (actual value = shown $\times$ "
+                + f"{spec.display_scale:g})"
+            )
         if spec.dial:
             tooltip += "; drag on the circle to set the flow direction"
         label.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
         layout.addWidget(label)
 
+        ticks = self._ticks(spec)
         if spec.dial:
             control = FlowDirectionDial()
-            control.setRange(0, self._ticks() - 1)
+            control.setRange(0, ticks - 1)
             control.setValue(self._value_to_tick(spec, spec.default))
             layout.addWidget(control, 1, Qt.AlignmentFlag.AlignCenter)
         else:
             control = QSlider(Qt.Orientation.Horizontal)
-            control.setRange(0, self._ticks())
+            control.setRange(0, ticks)
             control.setSingleStep(1)
-            control.setPageStep(max(1, self._ticks() // 100))
+            control.setPageStep(max(1, ticks // 100))
             control.setValue(self._value_to_tick(spec, spec.default))
             layout.addWidget(control, 1)
 
@@ -231,6 +236,7 @@ class ParameterPanel(QWidget):
             "spec": spec,
             "slider": control,
             "editor": editor,
+            "frame": frame,
         }
 
         control.valueChanged.connect(
@@ -240,6 +246,29 @@ class ParameterPanel(QWidget):
             lambda key=spec.key: self._on_editor(key)
         )
         return frame
+
+    def insert_group_widget(self, group_name: str, widget: QWidget,
+                            after_key: str | None = None,
+                            index: int | None = None):
+        """Insert an extra widget into a named parameter group box."""
+        layout = self._group_layouts.get(group_name)
+        if layout is None:
+            raise KeyError(f"Unknown parameter group: {group_name}")
+        if after_key is not None and after_key in self._rows:
+            target = self._rows[after_key]["frame"]
+            for pos in range(layout.count()):
+                if layout.itemAt(pos).widget() is target:
+                    layout.insertWidget(pos + 1, widget)
+                    return
+        if index is None:
+            index = layout.count()
+        layout.insertWidget(max(0, min(int(index), layout.count())), widget)
+
+    def group_box(self, group_name: str):
+        return self._group_boxes.get(group_name)
+
+    def group_layout(self, group_name: str):
+        return self._group_layouts.get(group_name)
 
     # ---- Event handlers ----------------------------------------------------
     def _editor_text(self, spec: ParamSpec, value: float) -> str:
@@ -294,44 +323,64 @@ class ParameterPanel(QWidget):
         tmin = float(self._values["T_min"])
         tmax = float(self._values["T_max"])
         nt = int(round(float(self._values["N_T"])))
+        nt = max(int(round(nt_spec.lo)), min(int(round(nt_spec.hi)), nt))
         dt = float(self._values["dT"])
 
+        def _order_time_bounds(changed: str):
+            nonlocal tmin, tmax
+            if tmax > tmin:
+                return
+            eps = max(1e-12, abs(tmin) * 1e-6)
+            if changed == "T_max":
+                if tmax > tmin_spec.lo:
+                    tmin = max(
+                        tmin_spec.lo,
+                        min(tmin_spec.hi, tmax - eps, tmax * 0.5
+                            if tmax > 0 else 0.0),
+                    )
+                if tmax <= tmin:
+                    tmax = min(tmax_spec.hi, max(tmin + eps, tmax_spec.lo))
+                if tmax <= tmin:
+                    tmin = max(tmin_spec.lo, tmax - eps)
+            else:
+                if tmin < tmax_spec.hi:
+                    tmax = min(tmax_spec.hi, max(tmax_spec.lo, tmin + eps))
+                if tmax <= tmin:
+                    tmin = max(tmin_spec.lo, min(tmin_spec.hi, tmax - eps))
+            self._set_row_value("T_min", tmin)
+            self._set_row_value("T_max", tmax)
+
         if changed_key == "dT":
-            span = max(tmax - tmin, 1e-12)
+            _order_time_bounds(changed_key)
+            span = max(tmax - tmin, 0.0)
             dt_input = max(dt, dt_spec.lo)
-            nt_raw = int(round(span / dt_input)) + 1
-            nt = max(int(nt_spec.lo), min(int(nt_spec.hi), nt_raw))
+            if span <= 0.0:
+                nt = max(int(round(nt_spec.lo)), 2)
+            else:
+                nt_float = span / dt_input + 1.0
+                nt_hi = int(round(nt_spec.hi))
+                if not math.isfinite(nt_float) or nt_float >= nt_hi:
+                    nt = nt_hi
+                else:
+                    nt = int(round(nt_float))
+                nt = max(int(round(nt_spec.lo)), min(nt_hi, nt))
             self._set_row_value("N_T", nt)
-            tmin = float(self._values["T_min"])
-            tmax = float(self._values["T_max"])
-            span = max(tmax - tmin, 1e-12)
+            span = max(tmax - tmin, 0.0)
             dt_actual = span / max(1, nt - 1)
+            if not math.isfinite(dt_actual) or dt_actual <= 0.0:
+                dt_actual = dt_spec.lo
             dt_actual = min(max(dt_actual, dt_spec.lo), dt_spec.hi)
             self._set_row_value("dT", dt_actual)
             return
 
         # T_min, T_max or N_T changed: keep T_max > T_min and recompute dT.
-        if tmax <= tmin:
-            gap = max(1e-6, (tmax_spec.hi - tmin_spec.lo) / 5000.0)
-            if changed_key == "T_max":
-                tmin = max(tmin_spec.lo, tmax - gap)
-                if tmax <= tmin:
-                    tmax = min(tmax_spec.hi, tmin + gap)
-                self._set_row_value("T_min", tmin)
-            else:
-                tmax = min(tmax_spec.hi, tmin + gap)
-                if tmax <= tmin:
-                    tmin = max(tmin_spec.lo, tmax - gap)
-                    self._set_row_value("T_min", tmin)
-                self._set_row_value("T_max", tmax)
-
-        tmin = float(self._values["T_min"])
-        tmax = float(self._values["T_max"])
-        nt = int(round(float(self._values["N_T"])))
-        nt = max(int(nt_spec.lo), min(int(nt_spec.hi), nt))
+        _order_time_bounds(changed_key)
+        nt = max(int(round(nt_spec.lo)), min(int(round(nt_spec.hi)), nt))
         self._set_row_value("N_T", nt)
-        span = max(tmax - tmin, 1e-12)
+        span = max(tmax - tmin, 0.0)
         dt_actual = span / max(1, nt - 1)
+        if not math.isfinite(dt_actual) or dt_actual <= 0.0:
+            dt_actual = dt_spec.lo
         dt_actual = min(max(dt_actual, dt_spec.lo), dt_spec.hi)
         self._set_row_value("dT", dt_actual)
 
@@ -339,9 +388,85 @@ class ParameterPanel(QWidget):
         if not self._building:
             self.valueChanged.emit(self.values())
 
+    def _coerce_physical(self, spec: ParamSpec, raw_value):
+        """Clamp/coerce a physical-unit value to a valid value for ``spec``."""
+        try:
+            raw = float(raw_value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(raw):
+            return None
+        if spec.periodic:
+            display = self._wrap_display(spec, raw / spec.display_scale)
+            return float(display * spec.display_scale)
+        display_raw = raw / spec.display_scale
+        if spec.log:
+            if display_raw <= 0.0:
+                if spec.allow_zero:
+                    return 0.0
+                display_raw = spec.lo
+            display = min(max(display_raw, spec.lo), spec.hi)
+        else:
+            display = min(max(display_raw, spec.lo), spec.hi)
+        if spec.integer:
+            return float(int(round(display)))
+        return float(display * spec.display_scale)
+
     # ---- Public API --------------------------------------------------------
     def values(self) -> dict:
         return dict(self._values)
+
+    def value(self, key: str):
+        return self._values.get(key)
+
+    def slider(self, key: str):
+        """Return the slider/dial widget for a parameter key, if present."""
+        row = self._rows.get(key)
+        return None if row is None else row["slider"]
+
+    def set_values(self, values: dict, emit: bool = True):
+        """Apply physical-unit values to matching rows without firing each row.
+
+        Unknown keys and non-numeric values are ignored. Linked simulation
+        parameters are re-derived after the update.
+        """
+        if not values:
+            return
+        linked_sim = False
+        linked_dt = False
+        self._building = True
+        try:
+            for key, raw in values.items():
+                if key not in self._rows:
+                    continue
+                if isinstance(raw, (list, tuple, dict, bool)):
+                    continue
+                coerced = self._coerce_physical(self._rows[key]["spec"], raw)
+                if coerced is None:
+                    continue
+                self._set_row_value(key, coerced)
+                if key in ("T_min", "T_max", "N_T"):
+                    linked_sim = True
+                elif key == "dT":
+                    linked_dt = True
+            if linked_sim:
+                self._relink_simulation("T_min")
+            elif linked_dt:
+                self._relink_simulation("dT")
+        finally:
+            self._building = False
+        if emit:
+            self.valueChanged.emit(self.values())
+
+    def set_row_enabled(self, key: str, enabled: bool):
+        row = self._rows.get(key)
+        if row is not None:
+            # Disabling the frame also greys out/blurs both slider and editor.
+            row["frame"].setEnabled(bool(enabled))
+
+    def set_keys_enabled(self, keys, enabled: bool):
+        for key in keys:
+            self.set_row_enabled(key, enabled)
 
     def reset(self):
         self._building = True

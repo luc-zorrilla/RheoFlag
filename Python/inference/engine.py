@@ -92,7 +92,8 @@ class InferenceEngine:
         # Resolve optimizer kwargs: auto-generate defaults when not supplied, and
         # rebuild bounds to match this run's parameter count.
         optimizer_kwargs = dict(self.optimizer_kwargs) if self.optimizer_kwargs else _default_optimizer_kwargs(self.optimizer)
-        if "bounds" in optimizer_kwargs and len(optimizer_kwargs["bounds"].lb) != len(param_keys):
+        bounds = optimizer_kwargs.get("bounds")
+        if bounds is not None and len(bounds.lb) != len(param_keys):
             optimizer_kwargs["bounds"] = _make_bounds(param_keys)
 
         # Build reduced model: only param_keys_to_infer are variable,

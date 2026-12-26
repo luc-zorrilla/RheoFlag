@@ -79,8 +79,7 @@ PARAM_SPECS = [
               2, 1e12, _DEFAULT_N_T, integer=True, log=True),
     ParamSpec("dT", "Simulation", r"Time step $\Delta T$",
               1e-12, 1e12, _DEFAULT_DT, log=True),
-    ParamSpec("T_sim_max", "Simulation",
-              r"Max simulation time $T_{\mathrm{sim,max}}$",
+    ParamSpec("T_sim_max", "Simulation", "Max simulation time",
               1e-12, 1e12, 20.0, log=True, decimals=2),
 ]
 

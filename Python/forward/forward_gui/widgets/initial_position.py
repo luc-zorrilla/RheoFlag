@@ -70,17 +70,17 @@ class InitialPositionControl(QFrame):
     # ---- UI ----------------------------------------------------------------
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 2, 0, 2)
-        root.setSpacing(4)
+        root.setContentsMargins(0, 1, 0, 1)
+        root.setSpacing(2)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(6)
+        top.setSpacing(4)
         label = QLabel()
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setText(md_latex("Initial position $X_0$", color=TEXT, font_px=14))
-        label.setMinimumWidth(110)
-        label.setMinimumHeight(26)
+        label.setMinimumWidth(104)
+        label.setMinimumHeight(22)
         label.setToolTip(md_latex(
             "Starting filament shape: a named shape, a persistent saved "
             "script, or a script loaded for this session. Loaded scripts "
@@ -107,7 +107,7 @@ class InitialPositionControl(QFrame):
         top.addWidget(self.combo)
 
         self.load_button = QPushButton("Load")
-        self.load_button.setMinimumHeight(28)
+        self.load_button.setMinimumHeight(24)
         self.load_button.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
@@ -121,7 +121,7 @@ class InitialPositionControl(QFrame):
         top.addWidget(self.load_button)
 
         self.current_frame_button = QPushButton("Current")
-        self.current_frame_button.setMinimumHeight(28)
+        self.current_frame_button.setMinimumHeight(24)
         self.current_frame_button.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )

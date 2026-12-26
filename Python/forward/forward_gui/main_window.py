@@ -66,20 +66,33 @@ from .script_registry import (
 from .simulator import MAX_SIMULATION_SAMPLES
 from .trace_io import load_trace, save_trace
 from .theme import (
-    BG,
+    ACCENT,
+    ACCENT_DARK,
+    AXIS_COLOR,
     BLUE,
     BORDER,
-    CYAN,
     DARK_QSS,
+    DISABLED,
     GREEN,
+    INITIAL_TRACE,
     MUTED,
     ORANGE,
     PALETTE,
     PLOT_BG,
+    PRIMARY_ACTION_STYLE,
     PURPLE,
     RED,
+    SECONDARY,
+    STOP_ACTION_STYLE,
+    SURFACE,
     TEXT,
     YELLOW,
+)
+from gui_common.plot_settings import (
+    PlotSettingsController,
+    make_plot_settings_button,
+    to_plot_range,
+    visible_range,
 )
 from .widgets.direction_dial import FlowDirectionDial
 from .widgets.initial_position import InitialPositionControl
@@ -95,33 +108,8 @@ VIEW_MODES = [
     "Spatial Fourier",
 ]
 
-_SIM_IDLE_STYLE = (
-    "QPushButton {"
-    "  font-size: 14pt; font-weight: 700;"
-    "  background-color: #3b82f6; color: #ffffff;"
-    "  border: 1px solid #6cb6ff; border-radius: 8px; padding: 8px;"
-    "  min-height: 34px;"
-    "}"
-    "QPushButton:hover { background-color: #4f8cff; border-color: #9dc1ff; }"
-    "QPushButton:pressed { background-color: #2563eb; }"
-    "QPushButton:disabled {"
-    "  background-color: #1b314e; color: #7f97b5; border-color: #263f63;"
-    "}"
-)
-
-_SIM_RUNNING_STYLE = (
-    "QPushButton {"
-    "  font-size: 14pt; font-weight: 700;"
-    "  background-color: #dc2626; color: #ffffff;"
-    "  border: 1px solid #ff7b8a; border-radius: 8px; padding: 8px;"
-    "  min-height: 34px;"
-    "}"
-    "QPushButton:hover { background-color: #ef4444; border-color: #ffb3ba; }"
-    "QPushButton:pressed { background-color: #b91c1c; }"
-    "QPushButton:disabled {"
-    "  background-color: #4a1d22; color: #c98b93; border-color: #6e2f36;"
-    "}"
-)
+_SIM_IDLE_STYLE = PRIMARY_ACTION_STYLE
+_SIM_RUNNING_STYLE = STOP_ACTION_STYLE
 
 
 def _rich_label(markdown_text: str, font_px: int = 14, color: str = TEXT) -> QLabel:
@@ -153,7 +141,7 @@ def _play_icon() -> QIcon:
 
     icon = QIcon()
     icon.addPixmap(draw(GREEN), QIcon.Mode.Normal, QIcon.State.Off)
-    icon.addPixmap(draw("#566579"), QIcon.Mode.Disabled, QIcon.State.Off)
+    icon.addPixmap(draw(DISABLED), QIcon.Mode.Disabled, QIcon.State.Off)
     return icon
 
 
@@ -183,7 +171,7 @@ def _pause_icon() -> QIcon:
 
     icon = QIcon()
     icon.addPixmap(draw(YELLOW), QIcon.Mode.Normal, QIcon.State.Off)
-    icon.addPixmap(draw("#566579"), QIcon.Mode.Disabled, QIcon.State.Off)
+    icon.addPixmap(draw(DISABLED), QIcon.Mode.Disabled, QIcon.State.Off)
     return icon
 
 
@@ -191,7 +179,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("RheoFlag")
-        self.resize(1600, 1000)
+        self.resize(1440, 900)
         self.setMinimumSize(720, 520)
         self.setStyleSheet(DARK_QSS)
 
@@ -253,6 +241,7 @@ class MainWindow(QMainWindow):
         self._sync_play_button()
         self._set_simulate_idle()
         self._apply_view_layout("Full filament", force=True)
+        self._prepare_plot_settings_for_view("Full filament")
         self._show_status(
             "Set parameters and press **Simulate** to run a simulation.", 8000
         )
@@ -265,12 +254,12 @@ class MainWindow(QMainWindow):
         left = QWidget()
         left.setMinimumWidth(280)
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(8, 8, 8, 8)
-        left_layout.setSpacing(8)
+        left_layout.setContentsMargins(4, 4, 4, 4)
+        left_layout.setSpacing(5)
 
         # Full-width central Simulate / Stop Simulation button.
         self.simulate_button = QPushButton("Simulate")
-        self.simulate_button.setMinimumHeight(52)
+        self.simulate_button.setMinimumHeight(42)
         self.simulate_button.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
@@ -300,13 +289,13 @@ class MainWindow(QMainWindow):
 
         # Bottom-left actions: Reset, Save and Load on one row.
         bottom_actions = QHBoxLayout()
-        bottom_actions.setSpacing(6)
+        bottom_actions.setSpacing(4)
         self.reset_button = QPushButton("Reset")
         self.save_preset_button = QPushButton("Save")
         self.load_preset_button = QPushButton("Load")
-        self.reset_button.setMinimumHeight(28)
-        self.save_preset_button.setMinimumHeight(28)
-        self.load_preset_button.setMinimumHeight(28)
+        self.reset_button.setMinimumHeight(24)
+        self.save_preset_button.setMinimumHeight(24)
+        self.load_preset_button.setMinimumHeight(24)
         self.reset_button.setToolTip(md_latex(
             "Reset parameter values, **Static | Dynamic** mode, both solver "
             "method defaults and initial-position controls without changing "
@@ -333,11 +322,11 @@ class MainWindow(QMainWindow):
         right = QWidget()
         right.setMinimumWidth(280)
         right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(8, 8, 8, 8)
-        right_layout.setSpacing(6)
+        right_layout.setContentsMargins(6, 6, 6, 6)
+        right_layout.setSpacing(4)
 
         control_bar = QHBoxLayout()
-        control_bar.setSpacing(6)
+        control_bar.setSpacing(4)
         control_bar.addWidget(_rich_label(
             "**Output Transformation:**", font_px=13
         ))
@@ -372,6 +361,13 @@ class MainWindow(QMainWindow):
         control_bar.addWidget(self.pca_controls)
 
         control_bar.addStretch(1)
+        self.plot_settings_button = make_plot_settings_button(
+            self, color=TEXT
+        )
+        self.plot_settings_button.clicked.connect(
+            self._open_plot_settings
+        )
+        control_bar.addWidget(self.plot_settings_button)
         self.output_load_button = QPushButton("Load")
         self.output_load_button.setToolTip(md_latex(
             "Load and immediately apply a transformation/compression script "
@@ -386,10 +382,10 @@ class MainWindow(QMainWindow):
         # Playback row: icon-only play/pause on the left, time slider, time
         # label, then speed label/input on the right.
         playback_bar = QHBoxLayout()
-        playback_bar.setSpacing(6)
+        playback_bar.setSpacing(4)
         self.play_button = QPushButton("")
-        self.play_button.setFixedSize(36, 30)
-        self.play_button.setIconSize(QSize(20, 20))
+        self.play_button.setFixedSize(32, 26)
+        self.play_button.setIconSize(QSize(18, 18))
         self.play_button.setIcon(_play_icon())
         self.play_button.setToolTip(md_latex("Play/pause playback", font_px=13))
         playback_bar.addWidget(self.play_button)
@@ -401,12 +397,12 @@ class MainWindow(QMainWindow):
         self.time_label = QLabel()
         self.time_label.setTextFormat(Qt.TextFormat.RichText)
         self.time_label.setText(f"{self._t_html} = -")
-        self.time_label.setMinimumWidth(140)
+        self.time_label.setMinimumWidth(125)
         playback_bar.addWidget(self.time_label)
 
         playback_bar.addWidget(_rich_label("**Speed:**", font_px=13))
         self.speed_edit = QLineEdit("1x")
-        self.speed_edit.setFixedWidth(72)
+        self.speed_edit.setFixedWidth(56)
         self.speed_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.speed_edit.setToolTip(md_latex(
             "Playback speed multiplier (any positive number, e.g. 0.5x, 7x, "
@@ -424,52 +420,53 @@ class MainWindow(QMainWindow):
         self.ax_main.setLabel("bottom", md_latex("$x$", font_px=14))
         self.ax_main.setLabel("left", md_latex("$y$", font_px=14))
         self.ax_main.setTitle(md_latex("**Filament shape**", font_px=15))
-        self.ax_main.showGrid(x=True, y=True, alpha=0.14)
 
         self.ax_secondary = self.graphics.addPlot(row=1, col=0, title="")
-        self.ax_secondary.showGrid(x=True, y=True, alpha=0.14)
         self.ax_secondary.setVisible(False)
 
         self.main_legend = self.ax_main.addLegend(
             offset=(8, 8),
-            brush=pg.mkBrush(17, 25, 35, 230),
+            brush=pg.mkBrush(SURFACE),
             pen=pg.mkPen(BORDER),
             labelTextColor=TEXT,
         )
         self.detail_legend = self.main_legend
         self.secondary_legend = self.ax_secondary.addLegend(
             offset=(8, 8),
-            brush=pg.mkBrush(17, 25, 35, 230),
+            brush=pg.mkBrush(SURFACE),
             pen=pg.mkPen(BORDER),
             labelTextColor=TEXT,
         )
 
         # Primary-plot items. Only the active view's curves are visible.
         self.initial_curve = self.ax_main.plot(
-            pen=pg.mkPen((140, 155, 175), width=1.5, style=Qt.PenStyle.DashLine)
+            pen=pg.mkPen(
+                INITIAL_TRACE, width=1.5, style=Qt.PenStyle.DashLine
+            )
         )
         self.tip_trail = self.ax_main.plot(
-            pen=pg.mkPen(RED, width=2.5)
+            pen=pg.mkPen(PURPLE, width=2.5)
         )
         self.filament_curve = self.ax_main.plot(
-            pen=pg.mkPen(BLUE, width=4),
+            pen=pg.mkPen(ORANGE, width=4.5),
             symbol="o",
             symbolSize=6,
-            symbolBrush=BLUE,
+            symbolBrush=ORANGE,
+            symbolPen=ORANGE,
         )
         self.tip_marker = pg.ScatterPlotItem(
             size=15,
-            brush=pg.mkBrush(RED),
-            pen=pg.mkPen("#7f1d1d", width=1),
+            brush=pg.mkBrush(ACCENT),
+            pen=pg.mkPen(ACCENT_DARK, width=1.5),
         )
         self.ax_main.addItem(self.tip_marker)
 
         self.fourier_curve = self.ax_main.plot(
-            pen=pg.mkPen(CYAN, width=2.5),
+            pen=pg.mkPen(ORANGE, width=2.5),
             symbol="o",
             symbolSize=5,
-            symbolBrush=CYAN,
-            symbolPen=CYAN,
+            symbolBrush=ORANGE,
+            symbolPen=ORANGE,
         )
         self.custom_curves = [
             self.ax_main.plot(pen=pg.mkPen(color, width=2))
@@ -492,16 +489,16 @@ class MainWindow(QMainWindow):
             symbolPen=ORANGE,
         )
         self.fourier_phase_curve = self.ax_secondary.plot(
-            pen=pg.mkPen(CYAN, width=2.5),
+            pen=pg.mkPen(SECONDARY, width=2.5),
             symbol="o",
             symbolSize=5,
-            symbolBrush=CYAN,
-            symbolPen=CYAN,
+            symbolBrush=SECONDARY,
+            symbolPen=SECONDARY,
         )
         self.cursor_line = pg.InfiniteLine(
             angle=90,
             movable=False,
-            pen=pg.mkPen("#8fa1b7", style=Qt.PenStyle.DashLine),
+            pen=pg.mkPen(MUTED, style=Qt.PenStyle.DashLine),
         )
         self.ax_secondary.addItem(self.cursor_line)
         self.cursor_line.setVisible(False)
@@ -522,11 +519,20 @@ class MainWindow(QMainWindow):
         ):
             curve.setClipToView(False)
             curve.setDownsampling(auto=False)
+        self.plot_settings = PlotSettingsController(
+            self,
+            axis_color=AXIS_COLOR,
+            range_handler=self._apply_forward_plot_settings,
+            dialog_title="Plot settings",
+        )
+        self.plot_settings.changed.connect(
+            self._on_plot_settings_changed
+        )
         right_layout.addWidget(self.graphics, 1)
 
         # Trace I/O actions sit directly below the plot.
         plot_actions = QHBoxLayout()
-        plot_actions.setSpacing(6)
+        plot_actions.setSpacing(4)
         self.import_trace_button = QPushButton("Import")
         self.export_trace_button = QPushButton("Export")
         self.export_plot_button = QPushButton("Save PNG")
@@ -546,7 +552,7 @@ class MainWindow(QMainWindow):
             self.export_trace_button,
             self.export_plot_button,
         ):
-            button.setMinimumHeight(28)
+            button.setMinimumHeight(24)
             plot_actions.addWidget(button, 1)
         right_layout.addLayout(plot_actions)
 
@@ -555,10 +561,10 @@ class MainWindow(QMainWindow):
         splitter.addWidget(left)
         splitter.addWidget(right)
         splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(12)
+        splitter.setHandleWidth(8)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([460, 1140])
+        splitter.setSizes([400, 1200])
         self.splitter = splitter
 
         # Compact banner for persistent warnings and transient status text.
@@ -597,10 +603,10 @@ class MainWindow(QMainWindow):
         # Compact in-app header row (native OS title bar stays).
         header = QWidget()
         header.setObjectName("appHeader")
-        header.setFixedHeight(38)
+        header.setFixedHeight(32)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(12, 0, 12, 0)
-        header_layout.setSpacing(8)
+        header_layout.setContentsMargins(10, 0, 10, 0)
+        header_layout.setSpacing(6)
         title_label = QLabel("RheoFlag")
         title_label.setObjectName("appTitle")
         subtitle_label = QLabel("Live viscoelastic filament simulator")
@@ -622,7 +628,9 @@ class MainWindow(QMainWindow):
         try:
             for plot in (self.ax_main, self.ax_secondary):
                 plot.vb.sigRangeChangedManually.connect(
-                    self._on_user_range_changed
+                    lambda *args, p=plot: self._on_user_range_changed(
+                        p, *args
+                    )
                 )
                 plot.vb.sigResized.connect(self._on_viewbox_resized)
         except Exception:
@@ -905,6 +913,189 @@ class MainWindow(QMainWindow):
                 symbolPen=color,
             )
         curve.setData(x_arr, y_arr, **kwargs)
+
+    # --------------------------------------------------- plot settings
+    def _active_plot_target_specs(self, mode: str):
+        """Return ``(target_key, label)`` pairs for plots in *mode*."""
+        mode = str(mode or "Full filament")
+        if mode == "Full filament":
+            return [(f"{mode}::main", "Filament shape")]
+        if mode == "Filament Tip":
+            return [
+                (f"{mode}::main", "Tip trajectory"),
+                (f"{mode}::secondary", "Tip coordinates"),
+            ]
+        if mode == "PCA":
+            return [(f"{mode}::main", "PCA shape")]
+        if mode == "Spatial Fourier":
+            return [
+                (f"{mode}::main", "Magnitude"),
+                (f"{mode}::secondary", "Phase"),
+            ]
+        if mode in self._transform_entries:
+            return [(f"{mode}::main", "Script output")]
+        return [(f"{mode}::main", "Plot")]
+
+    @staticmethod
+    def _split_target_key(key: str):
+        mode, sep, role = str(key).rpartition("::")
+        if not sep:
+            return str(key), "main"
+        return mode, role or "main"
+
+    def _mode_target_keys(self, mode: str):
+        return [key for key, _label in self._active_plot_target_specs(mode)]
+
+    def _prepare_plot_settings_for_view(self, mode: str) -> bool:
+        """Register plot targets for *mode* and restore customised state."""
+        specs = self._active_plot_target_specs(mode)
+        for key, label in specs:
+            _mode, role = self._split_target_key(key)
+            plot = self.ax_main if role == "main" else self.ax_secondary
+            self.plot_settings.register_target(
+                key, label, plot, group=mode
+            )
+        for key, _label in specs:
+            self.plot_settings.prepare(key)
+        return self._view_is_customized(mode)
+
+    def _view_is_customized(self, mode: str) -> bool:
+        for key in self._mode_target_keys(mode):
+            if self.plot_settings.state(key).customized:
+                return True
+        return False
+
+    def _capture_target_range(self, key: str):
+        target = self.plot_settings.target(key)
+        if target is None:
+            return
+        state = self.plot_settings.state(key)
+        try:
+            xr, yr = visible_range(target.plot, state)
+        except Exception:
+            return
+        if all(math.isfinite(v) for v in (*xr, *yr)):
+            state.saved_x_range = (float(xr[0]), float(xr[1]))
+            state.saved_y_range = (float(yr[0]), float(yr[1]))
+
+    def _capture_view_ranges(self, mode: str):
+        if not mode:
+            return
+        for key in self._mode_target_keys(mode):
+            if self.plot_settings.target(key) is not None:
+                self._capture_target_range(key)
+
+    @staticmethod
+    def _valid_plot_range(rng, is_log: bool):
+        if rng is None:
+            return None
+        try:
+            lo, hi = float(rng[0]), float(rng[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if not (math.isfinite(lo) and math.isfinite(hi)) or not lo < hi:
+            return None
+        if is_log and (lo <= 0.0 or hi <= 0.0):
+            return None
+        return to_plot_range(lo, hi, is_log)
+
+    def _restore_forward_ranges(self, plot, state):
+        """Restore saved/manual ranges without invoking a fit or autozoom."""
+        vb = plot.vb
+        xr = self._valid_plot_range(state.saved_x_range, state.x_log)
+        yr = self._valid_plot_range(state.saved_y_range, state.y_log)
+        if xr is not None and yr is not None:
+            try:
+                vb.disableAutoRange()
+                vb.setRange(
+                    xRange=xr, yRange=yr, padding=0.0,
+                    update=True, disableAutoRange=True,
+                )
+            except Exception:
+                pass
+            return
+        x_manual = None
+        y_manual = None
+        if not state.x_auto and state.x_min is not None and state.x_max is not None:
+            x_manual = self._valid_plot_range(
+                (state.x_min, state.x_max), state.x_log
+            )
+        if not state.y_auto and state.y_min is not None and state.y_max is not None:
+            y_manual = self._valid_plot_range(
+                (state.y_min, state.y_max), state.y_log
+            )
+        try:
+            if x_manual is not None and y_manual is not None:
+                vb.setRange(
+                    xRange=x_manual, yRange=y_manual, padding=0.0,
+                    update=True, disableAutoRange=True,
+                )
+            elif x_manual is not None:
+                vb.enableAutoRange(x=False)
+                vb.setRange(
+                    xRange=x_manual, padding=0.0,
+                    disableAutoRange=False,
+                )
+            elif y_manual is not None:
+                vb.enableAutoRange(y=False)
+                vb.setRange(
+                    yRange=y_manual, padding=0.0,
+                    disableAutoRange=False,
+                )
+        except Exception:
+            pass
+
+    def _apply_forward_plot_settings(
+        self, key, old_state, new_state, changed_fields, reason
+    ):
+        target = self.plot_settings.target(key)
+        if target is None:
+            return
+        if reason == "prepare":
+            if new_state.customized:
+                self._restore_forward_ranges(target.plot, new_state)
+            return
+        if reason == "restore":
+            self._restore_forward_ranges(target.plot, new_state)
+            return
+        if reason == "reset":
+            self._fit_plot_target(key, new_state)
+            return
+        x_fields = {"x_log", "x_auto", "x_min", "x_max"}
+        y_fields = {"y_log", "y_auto", "y_min", "y_max"}
+        update_x = bool(set(changed_fields) & x_fields)
+        update_y = bool(set(changed_fields) & y_fields)
+        if not update_x and not update_y:
+            # Style-only change: keep the current trace range intact.
+            return
+        self._fit_plot_target(
+            key, new_state, update_x=update_x, update_y=update_y
+        )
+
+    def _on_plot_settings_changed(
+        self, key, old_state, new_state, changed_fields
+    ):
+        mode, _role = self._split_target_key(key)
+        if mode != self._layout_mode:
+            return
+        customized = self._view_is_customized(mode)
+        self._auto_fit_active = not customized
+        self._need_autorange = False
+        if customized:
+            self._capture_view_ranges(mode)
+        else:
+            for target_key in self._mode_target_keys(mode):
+                state = self.plot_settings.state(target_key)
+                state.saved_x_range = None
+                state.saved_y_range = None
+
+    def _open_plot_settings(self, *_args):
+        mode = self._current_view_key()
+        keys = self._mode_target_keys(mode)
+        dialog = self.plot_settings.open_dialog(self, keys)
+        if dialog is not None:
+            dialog.refresh()
+        return dialog
 
     # ------------------------------------------------------- button helpers
     def _set_simulate_idle(self):
@@ -1440,6 +1631,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------- trace handling
     def _set_trace(self, trace):
         """Install a trace (simulation result or imported file) and reset views."""
+        old_mode = self._layout_mode
+        if old_mode:
+            self._capture_view_ranges(old_mode)
         self.trace = trace
         self.tip = tip_data(trace)
         self.pca = None
@@ -1448,8 +1642,8 @@ class MainWindow(QMainWindow):
         self._displayed_initial_x0 = self._initial_x0_from_trace(trace)
         self.frame = 0
         self.frame_max = max(0, trace.nodes.shape[0] - 1)
-        self._need_autorange = True
-        self._auto_fit_active = True
+        self._need_autorange = False
+        self._auto_fit_active = False
         self._play_accumulator = 0.0
         self._last_play_time = None
         self._trace_dense = trace.time.shape[0] > 300
@@ -1498,6 +1692,9 @@ class MainWindow(QMainWindow):
             self.pca_modes.blockSignals(False)
             self._sync_pca_controls()
         self._apply_view_layout(mode, force=True)
+        customized = self._prepare_plot_settings_for_view(mode)
+        self._need_autorange = not customized
+        self._auto_fit_active = not customized
         self._update_export_actions()
         self._render()
 
@@ -1876,6 +2073,7 @@ class MainWindow(QMainWindow):
         self._render()
 
     def _on_view_changed(self, *_args):
+        old_mode = self._layout_mode
         mode = self._current_view_key()
         if mode == "PCA" and (
             self.trace is None
@@ -1886,20 +2084,25 @@ class MainWindow(QMainWindow):
             if fallback:
                 self._set_view_key(fallback)
         mode = self._current_view_key()
+        if old_mode and old_mode != mode:
+            self._capture_view_ranges(old_mode)
         if mode == "PCA":
             self._ensure_pca()
         else:
             self._sync_pca_controls()
         self._apply_view_layout(mode, force=True)
-        self._need_autorange = True
-        self._auto_fit_active = True
+        customized = self._prepare_plot_settings_for_view(mode)
+        self._need_autorange = not customized
+        self._auto_fit_active = not customized
         self._render()
 
     def _on_pca_modes_changed(self, *_args):
         if self._current_view_key() == "PCA":
             self._apply_view_layout("PCA", force=True)
-        self._need_autorange = True
-        self._auto_fit_active = True
+        mode = self._current_view_key()
+        customized = self._prepare_plot_settings_for_view(mode)
+        self._need_autorange = not customized
+        self._auto_fit_active = not customized
         self._render()
 
     # -------------------------------------------------------------- views
@@ -2093,18 +2296,53 @@ class MainWindow(QMainWindow):
 
         self._sync_pca_controls()
 
-    def _on_user_range_changed(self, *_args):
-        """Manual pan/zoom takes over; stop automatic re-centering."""
+    def _on_user_range_changed(self, plot=None, *_args):
+        """Manual pan/zoom locks the view and disables autozoom for it."""
+        mode = self._layout_mode or self._current_view_key()
+        role = None
+        if plot is self.ax_main:
+            role = "main"
+        elif plot is self.ax_secondary:
+            role = "secondary"
+        if role is None:
+            # Backwards-compatible fallback for direct calls.
+            role = "main"
+            plot = self.ax_main
+        key = f"{mode}::{role}"
+        target = self.plot_settings.target(key)
+        if target is None:
+            self._auto_fit_active = False
+            self._need_autorange = False
+            return
+        state = self.plot_settings.state(key)
+        try:
+            xr, yr = visible_range(target.plot, state)
+        except Exception:
+            xr = yr = None
+        if xr is not None and yr is not None:
+            state.x_auto = False
+            state.y_auto = False
+            state.x_min, state.x_max = float(xr[0]), float(xr[1])
+            state.y_min, state.y_max = float(yr[0]), float(yr[1])
+            state.saved_x_range = (float(xr[0]), float(xr[1]))
+            state.saved_y_range = (float(yr[0]), float(yr[1]))
+            state.customized = True
+        self._capture_view_ranges(mode)
         self._auto_fit_active = False
         self._need_autorange = False
+        dialog = self.plot_settings.dialog
+        if dialog is not None and dialog.isVisible():
+            dialog.refresh()
 
     def _on_viewbox_resized(self, *_args):
         """Keep auto-fit centered when the viewport size changes.
 
-        Only runs while auto-fit is still active; a user pan/zoom or reset
-        that leaves the view untouched must not be overridden by a resize.
+        Only runs while auto-fit is still active; a user pan/zoom, changed
+        plot settings or customised view must not be overridden by a resize.
         """
         if not self._auto_fit_active or self.trace is None:
+            return
+        if self._view_is_customized(self._current_view_key()):
             return
         if not self.ax_main.isVisible():
             return
@@ -2114,8 +2352,13 @@ class MainWindow(QMainWindow):
             pass
 
     @staticmethod
-    def _bounds_from_series(series):
-        """Return (x_lo, x_hi, y_lo, y_hi) for full finite xy arrays."""
+    def _bounds_from_series(series, log_x: bool = False,
+                            log_y: bool = False):
+        """Return (x_lo, x_hi, y_lo, y_hi) for finite xy arrays.
+
+        On logarithmic axes non-positive values cannot be plotted and are
+        excluded from the automatic fit.
+        """
         xs = []
         ys = []
         for x_data, y_data in series:
@@ -2130,6 +2373,10 @@ class MainWindow(QMainWindow):
             x_arr = x_arr[:n]
             y_arr = y_arr[:n]
             mask = np.isfinite(x_arr) & np.isfinite(y_arr)
+            if log_x:
+                mask &= x_arr > 0.0
+            if log_y:
+                mask &= y_arr > 0.0
             if not mask.any():
                 continue
             xs.append(x_arr[mask])
@@ -2146,7 +2393,8 @@ class MainWindow(QMainWindow):
         )
 
     @classmethod
-    def _data_bounds(cls, items):
+    def _data_bounds(cls, items, log_x: bool = False,
+                     log_y: bool = False):
         series = []
         for item in items:
             if not item.isVisible():
@@ -2157,14 +2405,20 @@ class MainWindow(QMainWindow):
                 continue
             if x_data is not None and y_data is not None:
                 series.append((x_data, y_data))
-        return cls._bounds_from_series(series)
+        return cls._bounds_from_series(
+            series, log_x=log_x, log_y=log_y
+        )
 
-    def _full_view_bounds(self, mode: str):
+    def _full_view_bounds(self, mode: str, log_x: bool = False,
+                          log_y: bool = False):
         """Bounds for every visible plot from the whole trace, not one frame."""
         trace = self.trace
         if trace is None:
             return None, None
         nodes = np.asarray(trace.nodes, dtype=float)
+        b = lambda series: self._bounds_from_series(
+            series, log_x=log_x, log_y=log_y
+        )
         if mode == "Full filament":
             points = nodes.reshape(-1, 2)
             series = [(points[:, 0], points[:, 1])]
@@ -2175,7 +2429,7 @@ class MainWindow(QMainWindow):
                     series.append((init_nodes[:, 0], init_nodes[:, 1]))
                 except Exception:
                     pass
-            return self._bounds_from_series(series), None
+            return b(series), None
 
         if mode == "Filament Tip":
             if self.tip is None:
@@ -2183,11 +2437,9 @@ class MainWindow(QMainWindow):
             tip_xy = np.asarray(self.tip["tip_xy"], dtype=float)
             if tip_xy.ndim != 2 or tip_xy.shape[0] == 0:
                 return None, None
-            main = self._bounds_from_series(
-                [(tip_xy[:, 0], tip_xy[:, 1])]
-            )
+            main = b([(tip_xy[:, 0], tip_xy[:, 1])])
             time_arr = np.asarray(trace.time, dtype=float).ravel()
-            secondary = self._bounds_from_series([
+            secondary = b([
                 (time_arr, tip_xy[:, 0]),
                 (time_arr, tip_xy[:, 1]),
             ])
@@ -2202,9 +2454,7 @@ class MainWindow(QMainWindow):
                 if mode_number == 0:
                     shape = np.asarray(self.pca["mean"], dtype=float)
                     if shape.ndim == 2 and shape.shape[0] > 0:
-                        main = self._bounds_from_series(
-                            [(shape[:, 0], shape[:, 1])]
-                        )
+                        main = b([(shape[:, 0], shape[:, 1])])
                 else:
                     j = mode_number - 1
                     modes = np.asarray(self.pca["modes"], dtype=float)
@@ -2228,14 +2478,10 @@ class MainWindow(QMainWindow):
                                 [s_lo * shape, s_hi * shape], axis=0
                             )
                             points = endpoints.reshape(-1, 2)
-                            main = self._bounds_from_series(
-                                [(points[:, 0], points[:, 1])]
-                            )
+                            main = b([(points[:, 0], points[:, 1])])
             if main is None:
                 points = nodes.reshape(-1, 2)
-                main = self._bounds_from_series(
-                    [(points[:, 0], points[:, 1])]
-                )
+                main = b([(points[:, 0], points[:, 1])])
             return main, None
 
         if mode == "Spatial Fourier":
@@ -2251,12 +2497,10 @@ class MainWindow(QMainWindow):
             frames = max(1, int(amplitudes.shape[0])) if amplitudes.ndim >= 2 else 1
             mode_grid = np.tile(modes, frames)
             amp_flat = amplitudes.ravel()
-            main = self._bounds_from_series([(mode_grid, amp_flat)])
+            main = b([(mode_grid, amp_flat)])
             phase_frames = max(1, int(phases.shape[0])) if phases.ndim >= 2 else 1
             phase_grid = np.tile(modes, phase_frames)
-            secondary = self._bounds_from_series([
-                (phase_grid, phases.ravel())
-            ])
+            secondary = b([(phase_grid, phases.ravel())])
             return main, secondary
 
         if mode in self._transform_entries:
@@ -2264,64 +2508,222 @@ class MainWindow(QMainWindow):
                 curve for curve in self.custom_curves
                 if curve.isVisible()
             ]
-            return self._data_bounds(items), None
+            return self._data_bounds(
+                items, log_x=log_x, log_y=log_y
+            ), None
         return None, None
+
+    @staticmethod
+    def _padded_range(lo: float, hi: float, is_log: bool = False):
+        """Pad a data/plot range; logarithmic padding stays positive."""
+        if is_log:
+            lo = math.log10(max(float(lo), 1e-300))
+            hi = math.log10(max(float(hi), 1e-300))
+        lo = float(lo)
+        hi = float(hi)
+        center = 0.5 * (lo + hi)
+        span = hi - lo
+        if span <= 1e-12:
+            pad = max(0.5, abs(center) * 0.05)
+        else:
+            pad = max(span * 0.12, abs(center) * 1e-9)
+        return center - span * 0.5 - pad, center + span * 0.5 + pad
+
+    def _fit_plot_target(self, key: str, state,
+                         update_x: bool = True,
+                         update_y: bool = True) -> bool:
+        """Fit one plot target, respecting manual limits and log scales."""
+        target = self.plot_settings.target(key)
+        if target is None:
+            return False
+        mode, role = self._split_target_key(key)
+        plot = target.plot
+        vb = plot.vb
+        geometry = (
+            role == "main"
+            and mode in ("Full filament", "Filament Tip", "PCA")
+        )
+        fixed_y = None
+        if (
+            mode == "Spatial Fourier"
+            and role == "secondary"
+            and not state.y_log
+        ):
+            fixed_y = (-math.pi, math.pi)
+
+        main_bounds, secondary_bounds = self._full_view_bounds(
+            mode, log_x=bool(state.x_log), log_y=bool(state.y_log)
+        )
+        bounds = main_bounds if role == "main" else secondary_bounds
+        fallback_unit = role == "main" or mode == "Spatial Fourier"
+
+        if bounds is None:
+            if fallback_unit:
+                if state.x_log:
+                    x_lo, x_hi = 0.1, 10.0
+                else:
+                    x_lo, x_hi = -1.0, 1.0
+                if state.y_log:
+                    y_lo, y_hi = 0.1, 10.0
+                else:
+                    y_lo, y_hi = -1.0, 1.0
+            else:
+                # No data for this secondary plot; keep whatever is visible.
+                update_x = update_y = False
+                x_lo = x_hi = y_lo = y_hi = 0.0
+        else:
+            x_lo, x_hi, y_lo, y_hi = bounds
+
+        try:
+            current = vb.viewRange()
+            cur_x = (float(current[0][0]), float(current[0][1]))
+            cur_y = (float(current[1][0]), float(current[1][1]))
+        except Exception:
+            cur_x = cur_y = (0.0, 1.0)
+
+        # X range in plot coordinates.
+        xr = cur_x
+        if update_x and bounds is not None:
+            if not state.x_auto and state.x_min is not None and state.x_max is not None:
+                xr = to_plot_range(
+                    float(state.x_min), float(state.x_max), bool(state.x_log)
+                )
+            else:
+                xr = self._padded_range(
+                    x_lo, x_hi, is_log=bool(state.x_log)
+                )
+        elif update_x and bounds is None and fallback_unit:
+            fallback_x = self._valid_plot_range((x_lo, x_hi), state.x_log)
+            xr = fallback_x if fallback_x is not None else cur_x
+
+        # Y range in plot coordinates.
+        yr = cur_y
+        if update_y and bounds is not None:
+            if not state.y_auto and state.y_min is not None and state.y_max is not None:
+                yr = to_plot_range(
+                    float(state.y_min), float(state.y_max), bool(state.y_log)
+                )
+            elif fixed_y is not None:
+                yr = (float(fixed_y[0]), float(fixed_y[1]))
+            else:
+                yr = self._padded_range(
+                    y_lo, y_hi, is_log=bool(state.y_log)
+                )
+        elif update_y and bounds is None and fallback_unit:
+            fallback_y = self._valid_plot_range((y_lo, y_hi), state.y_log)
+            yr = fallback_y if fallback_y is not None else cur_y
+
+        # Equal-aspect geometry views: expand the shorter dimension so the
+        # shape is not distorted.  Only adjust free/automatic dimensions.
+        if geometry and update_x and update_y:
+            x_locked = (
+                not state.x_auto and state.x_min is not None
+                and state.x_max is not None
+            )
+            y_locked = (
+                not state.y_auto and state.y_min is not None
+                and state.y_max is not None
+            )
+            try:
+                vw = float(vb.width())
+                vh = float(vb.height())
+            except Exception:
+                vw = vh = 0.0
+            x_span = xr[1] - xr[0]
+            y_span = yr[1] - yr[0]
+            if vw > 1.0 and vh > 1.0 and x_span > 0.0 and y_span > 0.0:
+                px_aspect = vw / vh
+                cx = 0.5 * (xr[0] + xr[1])
+                cy = 0.5 * (yr[0] + yr[1])
+                if x_span / y_span < px_aspect:
+                    new_x = y_span * px_aspect
+                    if not x_locked:
+                        xr = (cx - 0.5 * new_x, cx + 0.5 * new_x)
+                    elif not y_locked:
+                        new_y = x_span / px_aspect
+                        yr = (cy - 0.5 * new_y, cy + 0.5 * new_y)
+                elif x_span / y_span > px_aspect:
+                    new_y = x_span / px_aspect
+                    if not y_locked:
+                        yr = (cy - 0.5 * new_y, cy + 0.5 * new_y)
+                    elif not x_locked:
+                        new_x = y_span * px_aspect
+                        xr = (cx - 0.5 * new_x, cx + 0.5 * new_x)
+
+        if not (all(math.isfinite(v) for v in (*xr, *yr))
+                and xr[0] < xr[1] and yr[0] < yr[1]):
+            return False
+        try:
+            vb.disableAutoRange()
+            vb.setRange(
+                xRange=xr,
+                yRange=yr,
+                padding=0.0,
+                update=True,
+                disableAutoRange=True,
+            )
+        except Exception:
+            return False
+
+        # Remember the resulting visible data-unit ranges for view switching
+        # and manual pan/zoom persistence.
+        try:
+            state.saved_x_range = (
+                (10.0 ** xr[0], 10.0 ** xr[1])
+                if state.x_log else (float(xr[0]), float(xr[1]))
+            )
+            state.saved_y_range = (
+                (10.0 ** yr[0], 10.0 ** yr[1])
+                if state.y_log else (float(yr[0]), float(yr[1]))
+            )
+        except Exception:
+            pass
+        return True
 
     def _fit_bounds_to_viewbox(
         self, vb, bounds, *, geometry: bool = False, fixed_y=None,
         fallback_unit: bool = False,
     ) -> bool:
+        """Legacy linear-range fit helper kept for callers/tests."""
         if bounds is None:
             if not fallback_unit:
                 return False
             x_lo, x_hi, y_lo, y_hi = -1.0, 1.0, -1.0, 1.0
         else:
             x_lo, x_hi, y_lo, y_hi = bounds
-
-        def _padded(lo: float, hi: float):
-            center = 0.5 * (lo + hi)
-            span = hi - lo
-            if span <= 1e-12:
-                pad = max(0.5, abs(center) * 0.05)
-            else:
-                pad = max(span * 0.12, abs(center) * 1e-9)
-            return center - span * 0.5 - pad, center + span * 0.5 + pad
-
-        x0, x1 = _padded(x_lo, x_hi)
+        xr = self._padded_range(x_lo, x_hi)
         if fixed_y is None:
-            y0, y1 = _padded(y_lo, y_hi)
+            yr = self._padded_range(y_lo, y_hi)
         else:
-            y0, y1 = float(fixed_y[0]), float(fixed_y[1])
-
+            yr = (float(fixed_y[0]), float(fixed_y[1]))
         if geometry:
             vw = float(vb.width())
             vh = float(vb.height())
             if vw > 1.0 and vh > 1.0:
                 px_aspect = vw / vh
-                x_span = x1 - x0
-                y_span = y1 - y0
+                x_span = xr[1] - xr[0]
+                y_span = yr[1] - yr[0]
                 if y_span <= 0.0:
                     y_span = 1.0
-                data_aspect = x_span / y_span
-                cx = 0.5 * (x0 + x1)
-                cy = 0.5 * (y0 + y1)
-                if data_aspect < px_aspect:
+                cx = 0.5 * (xr[0] + xr[1])
+                cy = 0.5 * (yr[0] + yr[1])
+                if x_span / y_span < px_aspect:
                     x_span = y_span * px_aspect
-                elif data_aspect > px_aspect:
+                elif x_span / y_span > px_aspect:
                     y_span = x_span / px_aspect
-                x0, x1 = cx - 0.5 * x_span, cx + 0.5 * x_span
-                y0, y1 = cy - 0.5 * y_span, cy + 0.5 * y_span
+                xr = (cx - 0.5 * x_span, cx + 0.5 * x_span)
+                yr = (cy - 0.5 * y_span, cy + 0.5 * y_span)
         try:
             vb.disableAutoRange()
+            vb.setRange(
+                xRange=xr,
+                yRange=yr,
+                padding=0.0,
+                update=True,
+                disableAutoRange=True,
+            )
         except Exception:
-            pass
-        vb.setRange(
-            xRange=(x0, x1),
-            yRange=(y0, y1),
-            padding=0.0,
-            update=True,
-            disableAutoRange=True,
-        )
+            return False
         return True
 
     def _fit_items_to_viewbox(
@@ -2340,26 +2742,18 @@ class MainWindow(QMainWindow):
         """Fit every visible plot to the whole trace (or full script output)."""
         try:
             mode = self._current_view_key()
-            geometry = mode in ("Full filament", "Filament Tip", "PCA")
-            main_bounds, secondary_bounds = self._full_view_bounds(mode)
-            self._fit_bounds_to_viewbox(
-                self.ax_main.vb,
-                main_bounds,
-                geometry=geometry,
-                fallback_unit=True,
-            )
-            if self.ax_secondary.isVisible():
-                if mode == "Filament Tip":
-                    self._fit_bounds_to_viewbox(
-                        self.ax_secondary.vb,
-                        secondary_bounds,
-                    )
-                elif mode == "Spatial Fourier":
-                    self._fit_bounds_to_viewbox(
-                        self.ax_secondary.vb,
-                        secondary_bounds,
-                        fixed_y=(-math.pi, math.pi),
-                    )
+            for key, _label in self._active_plot_target_specs(mode):
+                target = self.plot_settings.target(key)
+                if target is None:
+                    continue
+                state = self.plot_settings.state(key)
+                if state.customized:
+                    # Customised views never autozoom.  Explicit reset calls
+                    # _fit_plot_target directly after clearing customized.
+                    continue
+                if key.endswith("::secondary") and not self.ax_secondary.isVisible():
+                    continue
+                self._fit_plot_target(key, state)
         finally:
             self._need_autorange = False
 
@@ -2467,8 +2861,10 @@ class MainWindow(QMainWindow):
 
         if mode == "Full filament":
             nodes = trace.nodes[frame]
-            self.filament_curve.setPen(pg.mkPen(BLUE, width=4))
-            self.filament_curve.setData(nodes[:, 0], nodes[:, 1])
+            self._set_curve_data(
+                self.filament_curve, nodes[:, 0], nodes[:, 1],
+                color=ORANGE, symbol="o", symbol_size=6,
+            )
             self.tip_marker.setData([], [])
             self._set_plot_title(
                 self.ax_main,
@@ -2481,7 +2877,8 @@ class MainWindow(QMainWindow):
             else:
                 self._set_curve_data(
                     self.tip_trail, path[:, 0], path[:, 1],
-                    color=RED, symbol="o" if not self._trace_dense else None,
+                    color=PURPLE,
+                    symbol="o" if not self._trace_dense else None,
                 )
             self.tip_marker.setData(
                 [path[frame, 0]],
@@ -2499,10 +2896,9 @@ class MainWindow(QMainWindow):
                 mode_number = min(max(0, mode_number), available)
                 try:
                     nodes = pca_mode_shape(self.pca, frame, mode_number)
-                    self.filament_curve.setPen(pg.mkPen(PURPLE, width=4))
                     self._set_curve_data(
                         self.filament_curve, nodes[:, 0], nodes[:, 1],
-                        color=PURPLE, symbol="o",
+                        color=PURPLE, symbol="o", symbol_size=6,
                     )
                     self.tip_marker.setData(
                         [nodes[-1, 0]], [nodes[-1, 1]]
@@ -2520,16 +2916,20 @@ class MainWindow(QMainWindow):
                         )
                 except Exception as exc:
                     nodes = trace.nodes[frame]
-                    self.filament_curve.setPen(pg.mkPen(BLUE, width=4))
-                    self.filament_curve.setData(nodes[:, 0], nodes[:, 1])
+                    self._set_curve_data(
+                        self.filament_curve, nodes[:, 0], nodes[:, 1],
+                        color=ORANGE, symbol="o", symbol_size=6,
+                    )
                     self.tip_marker.setData([nodes[-1, 0]], [nodes[-1, 1]])
                     error_text = str(exc).replace("`", "'")
                     title = f"**PCA error:** {error_text}"
                 self._set_plot_title(self.ax_main, title, 15)
             else:
                 nodes = trace.nodes[frame]
-                self.filament_curve.setPen(pg.mkPen(BLUE, width=4))
-                self.filament_curve.setData(nodes[:, 0], nodes[:, 1])
+                self._set_curve_data(
+                    self.filament_curve, nodes[:, 0], nodes[:, 1],
+                    color=ORANGE, symbol="o", symbol_size=6,
+                )
                 self.tip_marker.setData([nodes[-1, 0]], [nodes[-1, 1]])
                 if self._pca_error and not trace.static:
                     error_text = str(self._pca_error).replace("`", "'")
@@ -2548,7 +2948,7 @@ class MainWindow(QMainWindow):
                     self.fourier_curve,
                     modes,
                     self.fourier["amplitudes"][f_idx],
-                    color=CYAN,
+                    color=ORANGE,
                     symbol="o",
                     symbol_size=5,
                 )
@@ -2556,7 +2956,7 @@ class MainWindow(QMainWindow):
                     self.fourier_phase_curve,
                     modes,
                     self.fourier["phases"][f_idx],
-                    color=CYAN,
+                    color=SECONDARY,
                     symbol="o",
                     symbol_size=5,
                 )

@@ -23,6 +23,9 @@ from .direction_dial import FlowDirectionDial
 
 
 LINKED_SIM_KEYS = {"T_min", "T_max", "N_T", "dT"}
+LABEL_WIDTH = 168
+EDITOR_WIDTH = 80
+ROW_HEIGHT = 22
 
 
 def format_value(value: float) -> str:
@@ -146,13 +149,14 @@ class ParameterPanel(QWidget):
     # ---- UI construction ---------------------------------------------------
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(10)
+        root.setContentsMargins(4, 4, 4, 4)
+        root.setSpacing(6)
 
         for group_name in ("Internal", "External", "Simulation"):
             box = QGroupBox(group_name)
             layout = QVBoxLayout(box)
-            layout.setSpacing(6)
+            layout.setContentsMargins(2, 8, 2, 3)
+            layout.setSpacing(3)
             root.addWidget(box)
             self._group_boxes[group_name] = box
             self._group_layouts[group_name] = layout
@@ -172,13 +176,13 @@ class ParameterPanel(QWidget):
         frame = QFrame()
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(4)
 
         label = QLabel()
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setText(md_latex(spec.label, color=TEXT, font_px=14))
-        label.setMinimumWidth(205)
-        label.setMinimumHeight(26)
+        label.setFixedWidth(LABEL_WIDTH)
+        label.setMinimumHeight(ROW_HEIGHT)
         tooltip = spec.tooltip or f"**`{spec.key}`**"
         label.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
         layout.addWidget(label)
@@ -208,13 +212,13 @@ class ParameterPanel(QWidget):
         frame = QFrame()
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(4)
 
         label = QLabel()
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setText(md_latex(spec.label, color=TEXT, font_px=14))
-        label.setMinimumWidth(205)
-        label.setMinimumHeight(26)
+        label.setFixedWidth(LABEL_WIDTH)
+        label.setMinimumHeight(ROW_HEIGHT)
         if spec.periodic:
             range_text = (
                 f"[{format_value(spec.lo)}, {format_value(spec.hi)})"
@@ -262,7 +266,7 @@ class ParameterPanel(QWidget):
         control.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
 
         editor = QLineEdit()
-        editor.setFixedWidth(105)
+        editor.setFixedWidth(EDITOR_WIDTH)
         editor.setAlignment(Qt.AlignmentFlag.AlignRight)
         editor.setText(format_value(spec.default / spec.display_scale))
         editor.setToolTip(md_latex(

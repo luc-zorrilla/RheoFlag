@@ -7,6 +7,14 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSlider
 
 from ..markdown_math import md_latex
+from ..theme import (
+    ACCENT,
+    AXIS_COLOR,
+    BLUE,
+    BORDER,
+    MUTED,
+    SECONDARY,
+)
 
 
 class FlowDirectionDial(QSlider):
@@ -22,23 +30,23 @@ class FlowDirectionDial(QSlider):
 
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Horizontal, parent)
-        self.setFixedSize(136, 136)
+        self.setFixedSize(108, 108)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._live_angle = None
         self._live_scale = 1.0
         self._dimmed = False
         self.setToolTip(md_latex(
             "Drag on the circle to set the starting flow direction $\\psi$ "
-            "(red arrow). The cyan arrow shows the instantaneous external "
+            "(orange arrow). The blue arrow shows the instantaneous external "
             "flow direction when it is available.",
             font_px=13,
         ))
 
     def sizeHint(self):
-        return QSize(136, 136)
+        return QSize(108, 108)
 
     def minimumSizeHint(self):
-        return QSize(136, 136)
+        return QSize(108, 108)
 
     def set_live_flow(self, angle, dimmed: bool = False, scale: float = 1.0):
         """Show/hide the instantaneous external-flow arrow (does not move psi).
@@ -79,7 +87,7 @@ class FlowDirectionDial(QSlider):
         cy = self.height() / 2.0
         # Reserve room for labels on all four sides so quarter-period labels
         # are never clipped.
-        margin = max(24.0, float(self.fontMetrics().height()) + 13.0)
+        margin = 24.0
         radius = max(12.0, min(self.width(), self.height()) / 2.0 - margin)
         return cx, cy, radius
 
@@ -167,13 +175,13 @@ class FlowDirectionDial(QSlider):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         cx, cy, radius = self._metrics()
         label_font = QFont(painter.font())
-        label_font.setPointSize(8)
+        label_font.setPointSize(7)
         painter.setFont(label_font)
         fm = painter.fontMetrics()
 
         # Full circle track
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#283548"), 2))
+        painter.setPen(QPen(QColor(BORDER), 2))
         painter.drawEllipse(QPointF(cx, cy), radius, radius)
 
         # Colored full-circle arc (psi covers the whole circle)
@@ -184,11 +192,11 @@ class FlowDirectionDial(QSlider):
                 cx + radius * math.cos(angle),
                 cy - radius * math.sin(angle),
             ))
-        painter.setPen(QPen(QColor("#6cb6ff"), 4))
+        painter.setPen(QPen(QColor(SECONDARY), 4))
         painter.drawPolyline(polygon)
 
         # Cardinal tick marks
-        painter.setPen(QPen(QColor("#6f8198"), 1))
+        painter.setPen(QPen(QColor(AXIS_COLOR), 1))
         for angle in (-math.pi, -math.pi / 2.0, 0.0, math.pi / 2.0):
             x1 = cx + (radius - 6) * math.cos(angle)
             y1 = cy - (radius - 6) * math.sin(angle)
@@ -200,7 +208,7 @@ class FlowDirectionDial(QSlider):
         # instantaneous arrow remains visible even when directions coincide.
         psi = self._angle()
         alpha = 145 if self._dimmed else 255
-        start_color = QColor("#ff7b8a")
+        start_color = QColor(ACCENT)
         start_color.setAlpha(alpha)
         start_len = radius * 0.82
         self._draw_arrow(
@@ -211,7 +219,7 @@ class FlowDirectionDial(QSlider):
         # scaled by the relative flow amplitude so the direction change through
         # zero is smooth.  The psi arrow above always keeps unit norm.
         if self._live_angle is not None and self._live_scale > 1e-4:
-            live_color = QColor("#5ed6e6")
+            live_color = QColor(BLUE)
             live_color.setAlpha(175 if self._dimmed else 255)
             live_len = radius * 0.98 * self._live_scale
             lx, ly = self._draw_arrow(
@@ -227,12 +235,12 @@ class FlowDirectionDial(QSlider):
             )
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#6cb6ff"))
+        painter.setBrush(QColor(SECONDARY))
         painter.drawEllipse(QPointF(cx, cy), 4, 4)
 
         # Quarter-period labels, positioned from the font metrics so they stay
         # completely inside the widget.
-        painter.setPen(QColor("#a3b4c9"))
+        painter.setPen(QColor(MUTED))
         baseline_mid = cy + (fm.ascent() - fm.descent()) / 2.0
         zero_w = fm.horizontalAdvance("0")
         painter.drawText(

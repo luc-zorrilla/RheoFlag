@@ -29,35 +29,13 @@ class SimulationModeControl(QWidget):
         self._group.setExclusive(True)
         for button in (self.static_button, self.dynamic_button):
             button.setCheckable(True)
-            button.setMinimumHeight(30)
+            button.setMinimumHeight(26)
             button.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
             )
             self._group.addButton(button)
         self.static_button.setObjectName("simModeLeft")
         self.dynamic_button.setObjectName("simModeRight")
-        self.static_button.setStyleSheet(
-            "QPushButton {"
-            " border: 1px solid #405470; border-right: none;"
-            " border-top-left-radius: 6px; border-bottom-left-radius: 6px;"
-            " padding: 5px 12px; background: #111a26; color: #a3b4c9;"
-            "}"
-            "QPushButton:checked {"
-            " background: #2563eb; color: #ffffff; border-color: #6cb6ff;"
-            " font-weight: 700;"
-            "}"
-        )
-        self.dynamic_button.setStyleSheet(
-            "QPushButton {"
-            " border: 1px solid #405470;"
-            " border-top-right-radius: 6px; border-bottom-right-radius: 6px;"
-            " padding: 5px 12px; background: #111a26; color: #a3b4c9;"
-            "}"
-            "QPushButton:checked {"
-            " background: #2563eb; color: #ffffff; border-color: #6cb6ff;"
-            " font-weight: 700;"
-            "}"
-        )
         self.static_button.setChecked(True)
         layout.addWidget(self.static_button)
         layout.addWidget(self.dynamic_button)

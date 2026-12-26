@@ -33,11 +33,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .markdown_math import md_latex, math_html
+from .markdown_math import md_latex
 from .schema import InferenceConfig, PARAM_SPECS
 from .theme import (
-    BG, PANEL, SURFACE, BORDER, TEXT, MUTED, ACCENT, ACCENT_LIGHT,
-    PLOT_BG, BLUE, ORANGE, GREEN, RED, PALETTE, DARK_QSS,
+    AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE, GREEN,
+    PALETTE, PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
+)
+from gui_common.plot_settings import (
+    PlotSettingsController,
+    make_plot_settings_button,
 )
 from .workers import InferenceController
 
@@ -91,8 +95,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Inverse Viscoelastic Filament (Parameter Inference)")
-        self.resize(1600, 1000)
-        self.setMinimumSize(1200, 760)
+        self.resize(1500, 940)
+        self.setMinimumSize(1100, 720)
         self.setStyleSheet(DARK_QSS)
 
         self.config = InferenceConfig()
@@ -100,6 +104,7 @@ class MainWindow(QMainWindow):
         self._result_rows = []
         self._active_result_index = -1
         self._render_legend = None
+        self._active_plot_target = "inference_results"
         self.controller = InferenceController(self)
         self.controller.started.connect(self._on_started)
         self.controller.finished.connect(self._on_finished)
@@ -119,8 +124,8 @@ class MainWindow(QMainWindow):
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(8, 8, 8, 8)
-        left_layout.setSpacing(8)
+        left_layout.setContentsMargins(6, 6, 6, 6)
+        left_layout.setSpacing(6)
 
         # ---------- Ground truth ----------
         gt_box = QGroupBox("Ground truth")
@@ -271,36 +276,25 @@ class MainWindow(QMainWindow):
         run_row = QHBoxLayout()
         run_row.setSpacing(6)
         self.run_button = QPushButton("Run inference")
-        self.run_button.setMinimumHeight(52)
+        self.run_button.setMinimumHeight(46)
         self.run_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.run_button.setStyleSheet(
-            "QPushButton { font-size: 14pt; font-weight: 700; "
-            "background-color: #3b82f6; color: #ffffff; "
-            "border: 1px solid #6cb6ff; border-radius: 8px; padding: 8px; }"
-            "QPushButton:hover { background-color: #4f8cff; }"
-            "QPushButton:pressed { background-color: #2563eb; }"
-            "QPushButton:disabled { background-color: #1b314e; color: #7f97b5; }"
-        )
+        self.run_button.setStyleSheet(PRIMARY_ACTION_STYLE)
         run_row.addWidget(self.run_button, 1)
 
         self.cancel_button = QPushButton()
-        self.cancel_button.setFixedSize(52, 52)
+        self.cancel_button.setFixedSize(46, 46)
         self.cancel_button.setEnabled(False)
-        self.cancel_button.setStyleSheet(
-            "QPushButton { padding: 0px; min-width: 50px; max-width: 50px; "
-            "min-height: 50px; max-height: 50px; border: 1px solid #5a2c2c; "
-            "border-radius: 8px; background-color: #1d1519; }"
-            "QPushButton:hover { background-color: #321a1a; border-color: #ff7b8a; }"
-            "QPushButton:disabled { background-color: #11161d; border-color: #242e3b; }"
-        )
+        self.cancel_button.setStyleSheet(STOP_ACTION_STYLE)
+        self.cancel_button.setToolTip("Cancel inference")
+        self.cancel_button.setAccessibleName("Cancel inference")
         run_row.addWidget(self.cancel_button)
         left_layout.addLayout(run_row)
 
         # ---------- Right panel ----------
         right = QWidget()
         right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(8, 8, 8, 8)
-        right_layout.setSpacing(6)
+        right_layout.setContentsMargins(6, 6, 6, 6)
+        right_layout.setSpacing(4)
 
         self.tabs = QTabWidget()
         # Results table tab
@@ -321,17 +315,17 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.results_table, "Results")
         # Plot tab
         self.plot_widget = pg.GraphicsLayoutWidget()
-        self.plot_widget.setMinimumHeight(400)
+        self.plot_widget.setMinimumHeight(360)
+        self.plot_widget.setBackground(PLOT_BG)
         self.ax = self.plot_widget.addPlot(title="Inference results")
-        self.ax.showGrid(x=True, y=True, alpha=0.14)
         self.tabs.addTab(self.plot_widget, "Plot")
         # Trajectory / Hessian tab
         traj_widget = QWidget()
         traj_layout = QVBoxLayout(traj_widget)
         self.traj_plot = pg.GraphicsLayoutWidget()
-        self.traj_plot.setMinimumHeight(260)
+        self.traj_plot.setMinimumHeight(240)
+        self.traj_plot.setBackground(PLOT_BG)
         self.traj_ax = self.traj_plot.addPlot(title="Loss vs global step")
-        self.traj_ax.showGrid(x=True, y=True, alpha=0.14)
         traj_layout.addWidget(self.traj_plot)
         step_row = QHBoxLayout()
         step_row.addWidget(_rich_label("**Step:**", font_px=13))
@@ -359,14 +353,38 @@ class MainWindow(QMainWindow):
         self.log_edit.setReadOnly(True)
         self.tabs.addTab(self.log_edit, "Log")
 
+        self.plot_settings = PlotSettingsController(
+            self,
+            axis_color=AXIS_COLOR,
+            dialog_title="Plot settings",
+        )
+        self.plot_settings.register_target(
+            "inference_results", "Relative error", self.ax
+        )
+        self.plot_settings.register_target(
+            "trajectory", "Loss trajectory", self.traj_ax
+        )
+        self.plot_settings.prepare("inference_results")
+        self.plot_settings.prepare("trajectory")
+        self.plot_settings_button = make_plot_settings_button(
+            self.tabs, color=TEXT
+        )
+        self.plot_settings_button.clicked.connect(
+            self._open_plot_settings
+        )
+        self.tabs.setCornerWidget(
+            self.plot_settings_button, Qt.Corner.TopRightCorner
+        )
+
         right_layout.addWidget(self.tabs, 1)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(8)
         splitter.addWidget(left)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([520, 1080])
+        splitter.setSizes([500, 1100])
         self.setCentralWidget(splitter)
         self.setStatusBar(QStatusBar(self))
         self.status_label = QLabel()
@@ -391,6 +409,32 @@ class MainWindow(QMainWindow):
         self.btn_save_cfg.clicked.connect(self._save_config)
         self.btn_load_cfg.clicked.connect(self._load_config)
         self.gt_file_edit.textChanged.connect(self._on_gt_file_changed)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    # ------------------------------------------------------- plot settings
+    def _on_tab_changed(self, index):
+        if index == 1:
+            key = "inference_results"
+        elif index == 2:
+            key = "trajectory"
+        else:
+            return
+        self._active_plot_target = key
+        if hasattr(self, "plot_settings"):
+            self.plot_settings.prepare(key)
+            dialog = self.plot_settings.dialog
+            if dialog is not None and dialog.isVisible():
+                dialog.refresh()
+
+    def _open_plot_settings(self, *_args):
+        dialog = self.plot_settings.open_dialog(
+            self,
+            ["inference_results", "trajectory"],
+            initial_key=self._active_plot_target,
+        )
+        if dialog is not None:
+            dialog.refresh()
+        return dialog
 
     def _on_gt_file_changed(self, *_args):
         is_file = self.gt_mode_combo.currentIndex() == 1
@@ -867,7 +911,7 @@ class MainWindow(QMainWindow):
             if self.ax.legend is None:
                 self.ax.addLegend(
                     offset=(10, 10),
-                    brush=pg.mkBrush(17, 25, 35, 230),
+                    brush=pg.mkBrush(SURFACE),
                     pen=pg.mkPen(BORDER),
                     labelTextColor=TEXT,
                 )
@@ -911,6 +955,7 @@ class MainWindow(QMainWindow):
             self.ax.setLabel("left", "relative error")
             self.ax.setTitle("Inference results")
 
+        self.plot_settings.prepare("inference_results")
         if rs:
             self._set_active_result(0)
         else:
@@ -922,6 +967,7 @@ class MainWindow(QMainWindow):
             self.step_slider.blockSignals(False)
             self.step_label.setText("0")
             self.hess_text.setPlainText("No results available.")
+            self.plot_settings.prepare("trajectory")
 
     def _on_result_selection_changed(self):
         selection = self.results_table.selectionModel()
@@ -957,11 +1003,11 @@ class MainWindow(QMainWindow):
             self.traj_ax.plot(
                 xs,
                 F,
-                pen=pg.mkPen(BLUE, width=2),
+                pen=pg.mkPen(ORANGE, width=2.4),
                 symbol="o" if F.size <= 300 else None,
                 symbolSize=4,
-                symbolBrush=BLUE,
-                symbolPen=BLUE,
+                symbolBrush=ORANGE,
+                symbolPen=ORANGE,
             )
             self.traj_ax.setLabel("bottom", "global step")
             self.traj_ax.setLabel("left", "loss")
@@ -980,6 +1026,7 @@ class MainWindow(QMainWindow):
             self.step_slider.setValue(0)
             self.step_slider.blockSignals(False)
             self.step_label.setText("0")
+        self.plot_settings.prepare("trajectory")
         self._show_step(0)
 
     # ------------------------------------------------------------------ hessian tab

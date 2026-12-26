@@ -70,6 +70,10 @@ class InferenceEngine:
     optimizer_kwargs: Dict[str, Any] = field(default_factory=dict)
     compute_hessian: bool = False
     n_jobs: int = 1
+    # Optional model plugin hook ``(param_keys) -> scipy.optimize.Bounds``.
+    # When omitted, a generic positive bound is used; model plugins supply
+    # parameter-specific policies without the generic engine knowing names.
+    bounds_fn: Optional[Callable[[Tuple[str, ...]], Any]] = None
 
     # ------------------------------------------------------------------ run
     def run(
@@ -91,10 +95,14 @@ class InferenceEngine:
 
         # Resolve optimizer kwargs: auto-generate defaults when not supplied, and
         # rebuild bounds to match this run's parameter count.
-        optimizer_kwargs = dict(self.optimizer_kwargs) if self.optimizer_kwargs else _default_optimizer_kwargs(self.optimizer)
+        optimizer_kwargs = (
+            dict(self.optimizer_kwargs)
+            if self.optimizer_kwargs
+            else _default_optimizer_kwargs(self.optimizer, self._bounds_for)
+        )
         bounds = optimizer_kwargs.get("bounds")
         if bounds is not None and len(bounds.lb) != len(param_keys):
-            optimizer_kwargs["bounds"] = _make_bounds(param_keys)
+            optimizer_kwargs["bounds"] = self._bounds_for(param_keys)
 
         # Build reduced model: only param_keys_to_infer are variable,
         # everything else is fixed at ground_truth_int_params.
@@ -190,10 +198,14 @@ class InferenceEngine:
             valid = [l for l in losses if np.isfinite(l)]
             return float(sum(valid)) if valid else np.inf
 
-        opt_kwargs = dict(self.optimizer_kwargs) if self.optimizer_kwargs else _default_optimizer_kwargs(self.optimizer)
+        opt_kwargs = (
+            dict(self.optimizer_kwargs)
+            if self.optimizer_kwargs
+            else _default_optimizer_kwargs(self.optimizer, self._bounds_for)
+        )
         bounds = opt_kwargs.get("bounds")
         if bounds is not None and len(bounds.lb) != len(param_keys_t):
-            bounds = _make_bounds(param_keys_t)
+            bounds = self._bounds_for(param_keys_t)
         try:
             vec_func = _VectorizeFunctional(objective, m=len(param_keys_t))
             if bounds is not None or sd_hessian is None:
@@ -211,6 +223,11 @@ class InferenceEngine:
             covariance = None
 
         return hessian, covariance
+
+    def _bounds_for(self, param_keys):
+        if self.bounds_fn is not None:
+            return self.bounds_fn(tuple(param_keys))
+        return _make_bounds(param_keys)
 
     # ------------------------------------------------------------------ internals
     def _make_reduced_model(
@@ -267,10 +284,14 @@ class InferenceEngine:
             lambda x: objective(x), m=n_params,
         )
         # Resolve defaults and rebuild bounds to match this run's params
-        opt_kwargs = dict(self.optimizer_kwargs) if self.optimizer_kwargs else _default_optimizer_kwargs(self.optimizer)
+        opt_kwargs = (
+            dict(self.optimizer_kwargs)
+            if self.optimizer_kwargs
+            else _default_optimizer_kwargs(self.optimizer, self._bounds_for)
+        )
         bounds = opt_kwargs.get("bounds")
         if bounds is not None and len(bounds.lb) != n_params:
-            bounds = _make_bounds(param_keys)
+            bounds = self._bounds_for(param_keys)
         try:
             if bounds is not None or sd_hessian is None:
                 hessian = compute_hessian_bounded(
@@ -306,10 +327,10 @@ class _VectorizeFunctional:
         return np.atleast_1d(np.asarray(self.func(x), dtype=float)).reshape(self.m)
 
 
-def _default_optimizer_kwargs(optimizer) -> Dict[str, Any]:
+def _default_optimizer_kwargs(optimizer, bounds_builder=None) -> Dict[str, Any]:
     """Build default optimizer kwargs for known optimizers (mirrors the old
     ``make_optimizer_kwargs``). Bounds use a 1-element placeholder; callers
-    that need a specific count rebuild via ``_make_bounds``."""
+    that need a specific count rebuild via the configured bounds builder."""
     name = getattr(optimizer, "__name__", "")
     local = {
         "method": "L-BFGS-B",
@@ -326,37 +347,43 @@ def _default_optimizer_kwargs(optimizer) -> Dict[str, Any]:
         "visit": 2.62, "accept": -5.0, "maxfun": 10000000, "seed": None,
         "no_local_search": False, "tol": 1e-8,
     }
+    def _placeholder():
+        if bounds_builder is not None:
+            return bounds_builder(("x",))
+        return _make_bounds(("x",))
+
     if name == "identity_optimizer":
         return {"bounds": None, "local_minimizer_kwargs": None, "global_minimizer_kwargs": None}
     if name == "basinhopping_optimizer":
-        return {"bounds": _make_bounds(["x"]),
+        return {"bounds": _placeholder(),
                 "local_minimizer_kwargs": local,
                 "global_minimizer_kwargs": basinhopping_kwargs}
     if name in ("dual_annealing_optimizer", "dual_annealing_optimizer_three_pass"):
-        return {"bounds": _make_bounds(["x"]),
+        return {"bounds": _placeholder(),
                 "local_minimizer_kwargs": local,
                 "global_minimizer_kwargs": dual_annealing_kwargs}
     # Plain scipy minimize-style: pass bounds + a couple of options
-    return {"bounds": _make_bounds(["x"]), "options": {"maxiter": 200}}
+    return {"bounds": _placeholder(), "options": {"maxiter": 200}}
 
 
-def _make_bounds(param_keys) -> "Bounds":
-    """Build scipy bounds for the given parameter names.
+def make_bounds(param_keys, bounds_fn=None) -> "Bounds":
+    """Build generic positive bounds ``[1e-6, 1e6]``.
 
-    Positive physical parameters get a small lower bound (1e-6); ``Sp4`` may
-    legitimately be zero so its lower bound is 0. Upper bound is 1e6.
+    Model-specific parameter policies are supplied through
+    :attr:`InferenceEngine.bounds_fn` (usually by a model plugin); the generic
+    engine itself intentionally has no parameter-name exceptions.
     """
+    if bounds_fn is not None:
+        return bounds_fn(tuple(param_keys))
     from scipy.optimize import Bounds
 
-    lb = []
-    for key in param_keys:
-        if "Sp4" in key:
-            lb.append(0.0)
-        elif any(k in key for k in ("Beta", "tau_b", "tau_s")):
-            lb.append(1e-6)
-        else:
-            lb.append(1e-6)
-    return Bounds(lb=lb, ub=[1e6] * len(param_keys))
+    n = len(tuple(param_keys))
+    return Bounds(lb=[1e-6] * n, ub=[1e6] * n)
+
+
+def _make_bounds(param_keys, bounds_fn=None) -> "Bounds":
+    """Backwards-compatible alias for :func:`make_bounds`."""
+    return make_bounds(param_keys, bounds_fn=bounds_fn)
 
 
 def compute_hessian_bounded(f, x0, bounds, **kwargs):

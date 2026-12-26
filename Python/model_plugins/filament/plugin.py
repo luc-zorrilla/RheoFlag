@@ -1,0 +1,1463 @@
+"""GUI contribution for the viscoelastic-filament model plugin.
+
+The generic forward/inverse shells in :mod:`gui_common` provide layout,
+playback, plot settings, job management and persistence.  This module supplies
+only the filament parameter controls, view/render hooks and workflow mappings.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QSpinBox, QWidget
+
+from forward.forward_gui.analysis import fit_pca, pca_mode_shape, spatial_fourier, tip_data
+from forward.forward_gui.initial_position import nodes_to_x0, validate_x0, x0_to_nodes
+from forward.forward_gui.markdown_math import md_latex
+from forward.forward_gui.schema import (
+    DEFAULT_DYNAMIC_SOLVER,
+    DEFAULT_STATIC_SOLVER,
+    DYNAMIC_SOLVER_METHODS,
+    DYNAMIC_SOLVER_OPTION_KEYS,
+    FORWARD_SCHEMA,
+    STATIC_SOLVER_METHODS,
+    STATIC_SOLVER_OPTION_KEYS,
+    TRUE_PARAM_SCHEMA,
+)
+from forward.forward_gui.simulator import MAX_SIMULATION_SAMPLES
+from forward.forward_gui.trace_io import load_trace, save_trace
+from forward.forward_gui.theme import (
+    AXIS_COLOR,
+    BORDER,
+    INITIAL_TRACE,
+    MUTED,
+    ORANGE,
+    PALETTE,
+    PURPLE,
+    SURFACE,
+    TEXT,
+)
+from forward.forward_gui.widgets.direction_dial import FlowDirectionDial
+from forward.forward_gui.widgets.initial_position import InitialPositionControl
+from forward.forward_gui.widgets.mode_switch import SimulationModeControl
+from model_api.trace import PlotTargetSpec, SimulationRequest
+from model_plugins.filament import FILAMENT_BACKEND_ENTRY, FILAMENT_INFERENCE_BACKEND_ENTRY
+from model_plugins.filament.adapter import default_adapter
+
+from gui_common.plot_settings import (
+    apply_plot_trace_style,
+    prune_all_nan_scatters,
+    trace_line_width,
+    trace_marker_size,
+)
+from gui_common.ui import rich_label as _rich_label
+
+
+class FilamentForwardPlugin:
+    """Forward-GUI plugin for the viscoelastic filament model."""
+
+    model_id = "filament"
+    display_title = "RheoFlag"
+    display_subtitle = "Live viscoelastic filament simulator"
+    default_view = "Full filament"
+    trace_export_name = "filament_trace.json"
+    plot_export_name = "filament_plot.png"
+    schema = FORWARD_SCHEMA
+    backend_entry = FILAMENT_BACKEND_ENTRY
+    view_selector_tooltip = (
+        "Choose what is drawn in the plot area. **Full filament** is the "
+        "default; **Filament Tip** combines the 2D tip trajectory with "
+        "$x(t)$ and $y(t)$; **Spatial Fourier** shows modulus and phase; "
+        "**PCA** is available only for a loaded non-static trace. Loaded "
+        "transformation scripts also appear here."
+    )
+
+    def widget_factories(self):
+        return {"dial": FlowDirectionDial}
+
+    def initial_solver_methods(self):
+        return {
+            "static": DEFAULT_STATIC_SOLVER,
+            "dynamic": DEFAULT_DYNAMIC_SOLVER,
+        }
+
+    def default_script_path(self) -> str:
+        return str(
+            Path(__file__).resolve().parents[2]
+            / "forward"
+            / "forward_gui"
+            / "examples"
+            / "tip_compression.py"
+        )
+
+    # ------------------------------------------------------------- controls
+    def configure_panel(self, host, panel):
+        host.mode_control = SimulationModeControl()
+        panel.insert_group_widget("Simulation", host.mode_control, index=0)
+
+        host.initial_control = InitialPositionControl()
+        host.initial_combo = host.initial_control.combo
+        panel.insert_group_widget(
+            "Internal", host.initial_control, after_key="N"
+        )
+
+    def create_view_controls(self, host, control_bar):
+        host.pca_controls = QWidget()
+        pca_layout = QHBoxLayout(host.pca_controls)
+        pca_layout.setContentsMargins(0, 0, 0, 0)
+        pca_layout.setSpacing(6)
+        pca_layout.addWidget(_rich_label("**PCA modes:**", font_px=13))
+        host.pca_modes = QSpinBox()
+        host.pca_modes.setRange(0, 0)
+        host.pca_modes.setValue(0)
+        host.pca_modes.setEnabled(False)
+        host.pca_modes.setToolTip(md_latex(
+            "Mode 0 shows the mean shape. Mode 1 shows pure **PC1**, mode "
+            "2 pure **PC2**, and so on (mean excluded).",
+            font_px=13,
+        ))
+        pca_layout.addWidget(host.pca_modes)
+        host.pca_controls.setVisible(False)
+        control_bar.addWidget(host.pca_controls)
+
+    def initialize_plots(self, host, ax_main, ax_secondary):
+        host._plot_text.set_axis_label(ax_main, "bottom", r"$x$")
+        host._plot_text.set_axis_label(ax_main, "left", r"$y$")
+        host._plot_text.set_title(ax_main, "**Filament shape**")
+
+        host.initial_curve = ax_main.plot(
+            pen=pg.mkPen(
+                INITIAL_TRACE, width=1.5, style=Qt.PenStyle.DashLine
+            )
+        )
+        host.tip_trail = ax_main.plot(
+            pen=pg.mkPen(PURPLE, width=2.5)
+        )
+        host.filament_curve = ax_main.plot(
+            pen=pg.mkPen(ORANGE, width=4.5),
+            symbol="o",
+            symbolSize=6,
+            symbolBrush=ORANGE,
+            symbolPen=ORANGE,
+        )
+        host.tip_marker = pg.ScatterPlotItem(
+            size=15,
+            brush=pg.mkBrush(ORANGE),
+            pen=pg.mkPen(ORANGE, width=1.5),
+        )
+        ax_main.addItem(host.tip_marker)
+
+        host.fourier_curve = ax_main.plot(
+            pen=pg.mkPen(ORANGE, width=2.5),
+            symbol="o",
+            symbolSize=5,
+            symbolBrush=ORANGE,
+            symbolPen=ORANGE,
+        )
+        host.initial_curve._trace_role = "reference"
+        host.filament_curve._trace_role = "primary"
+        host.tip_trail._trace_role = "standard"
+        host.fourier_curve._trace_role = "standard"
+
+        host.tip_x_curve = ax_secondary.plot(
+            pen=pg.mkPen(PURPLE, width=3),
+            symbol="o",
+            symbolSize=4,
+            symbolBrush=PURPLE,
+            symbolPen=PURPLE,
+        )
+        host.tip_y_curve = ax_secondary.plot(
+            pen=pg.mkPen(ORANGE, width=3),
+            symbol="o",
+            symbolSize=4,
+            symbolBrush=ORANGE,
+            symbolPen=ORANGE,
+        )
+        host.fourier_phase_curve = ax_secondary.plot(
+            pen=pg.mkPen(PURPLE, width=2.5),
+            symbol="o",
+            symbolSize=5,
+            symbolBrush=PURPLE,
+            symbolPen=PURPLE,
+        )
+        host.tip_x_curve._trace_role = "standard"
+        host.tip_y_curve._trace_role = "standard"
+        host.fourier_phase_curve._trace_role = "standard"
+        host.cursor_line = pg.InfiniteLine(
+            angle=90,
+            movable=False,
+            pen=pg.mkPen(MUTED, style=Qt.PenStyle.DashLine),
+        )
+        ax_secondary.addItem(host.cursor_line)
+        host.cursor_line.setVisible(False)
+        return (
+            host.initial_curve,
+            host.filament_curve,
+            host.tip_trail,
+            host.tip_x_curve,
+            host.tip_y_curve,
+            host.fourier_curve,
+            host.fourier_phase_curve,
+        )
+
+    def connect_panel_controls(self, host, panel):
+        host.pca_modes.valueChanged.connect(host._on_view_controls_changed)
+
+    def after_ui_ready(self, host):
+        host._last_N = int(round(float(host.panel.value("N"))))
+        host.initial_control.set_N(host._last_N, emit=False)
+        self.apply_solver_choices(host)
+        self.refresh_initial_curve(host)
+        self.update_static_controls(host)
+        self.sync_pca_controls(host)
+
+    # -------------------------------------------------------- solver / mode
+    def _solver_mode_key(self, host):
+        return "dynamic" if host.mode_control.is_dynamic() else "static"
+
+    def apply_solver_choices(self, host, emit=False):
+        mode_key = self._solver_mode_key(host)
+        if mode_key == "dynamic":
+            choices = DYNAMIC_SOLVER_METHODS
+            default = DEFAULT_DYNAMIC_SOLVER
+            method_name = r"$\mathrm{solve\_ivp}$"
+            mode_label = "dynamic ODE"
+        else:
+            choices = STATIC_SOLVER_METHODS
+            default = DEFAULT_STATIC_SOLVER
+            method_name = r"$\mathrm{optimize.root}$"
+            mode_label = "static equilibrium"
+        value = host._solver_methods.get(mode_key, default)
+        if value not in choices:
+            value = default
+        host._solver_methods[mode_key] = value
+        try:
+            host.panel.set_choices(
+                "solver_method", choices, value=value, emit=emit
+            )
+            options = ", ".join(f"`{choice}`" for choice in choices)
+            host.panel.set_choice_tooltip(
+                "solver_method",
+                f"Numerical method passed to SciPy's {method_name} for "
+                f"{mode_label}. Options: {options}.",
+            )
+        except KeyError:
+            pass
+
+    def update_static_controls(self, host):
+        dynamic = host.mode_control.is_dynamic()
+        time_keys = ("T_min", "T_max", "N_T", "dT")
+        host.panel.set_keys_visible(time_keys, dynamic)
+        host.panel.set_keys_enabled(time_keys, dynamic)
+        host.panel.set_row_enabled("w0", dynamic)
+        host.panel.set_keys_visible(
+            STATIC_SOLVER_OPTION_KEYS, not dynamic
+        )
+        host.panel.set_keys_enabled(
+            STATIC_SOLVER_OPTION_KEYS, not dynamic
+        )
+        host.panel.set_keys_visible(
+            DYNAMIC_SOLVER_OPTION_KEYS, dynamic
+        )
+        host.panel.set_keys_enabled(
+            DYNAMIC_SOLVER_OPTION_KEYS, dynamic
+        )
+
+    def on_mode_changed(self, host, dynamic):
+        mode_key = "dynamic" if dynamic else "static"
+        previous_key = "static" if dynamic else "dynamic"
+        previous = host.panel.value("solver_method")
+        previous_choices = (
+            STATIC_SOLVER_METHODS
+            if previous_key == "static"
+            else DYNAMIC_SOLVER_METHODS
+        )
+        if previous in previous_choices:
+            host._solver_methods[previous_key] = previous
+        self.apply_solver_choices(host)
+
+    def on_parameters_changed(self, host):
+        mode_key = self._solver_mode_key(host)
+        method = host.panel.value("solver_method")
+        choices = (
+            DYNAMIC_SOLVER_METHODS
+            if mode_key == "dynamic"
+            else STATIC_SOLVER_METHODS
+        )
+        if method in choices:
+            host._solver_methods[mode_key] = method
+        self.update_static_controls(host)
+        try:
+            current_N = int(round(float(host.panel.value("N"))))
+        except (TypeError, ValueError):
+            current_N = host._last_N
+        if current_N != host._last_N:
+            host._last_N = current_N
+            host.initial_control.set_N(current_N, emit=False)
+
+    def reset_before_panel(self, host):
+        host.mode_control.set_dynamic(False, emit=False)
+        host._solver_methods = self.initial_solver_methods()
+        self.apply_solver_choices(host)
+
+    def reset_after_panel(self, host):
+        self.apply_solver_choices(host)
+        host._last_N = int(round(float(host.panel.value("N"))))
+        host.initial_control.set_N(host._last_N, emit=False)
+        host.initial_control.reset(emit=False)
+        self.update_static_controls(host)
+
+    def preset_state(self, host):
+        x0 = host.initial_control.vector()
+        mode_key = self._solver_mode_key(host)
+        current_method = host.panel.value("solver_method")
+        solver_methods = dict(host._solver_methods)
+        if current_method:
+            solver_methods[mode_key] = current_method
+        state = {
+            "dynamic": bool(host.mode_control.is_dynamic()),
+            "solver_methods": solver_methods,
+            "initial_position": (
+                [float(v) for v in np.asarray(x0).ravel()]
+                if x0 is not None else None
+            ),
+        }
+        initial_ref = host.initial_control.selected_persistent_script_reference()
+        if initial_ref:
+            state["initial_script"] = initial_ref
+        return state
+
+    def restore_preset_state(self, host, payload, params):
+        dynamic = bool(payload.get("dynamic", False))
+        host.mode_control.set_dynamic(dynamic, emit=False)
+        solver_methods = {
+            "static": DEFAULT_STATIC_SOLVER,
+            "dynamic": DEFAULT_DYNAMIC_SOLVER,
+        }
+        saved_methods = payload.get("solver_methods")
+        if isinstance(saved_methods, dict):
+            for key, choices in (
+                ("static", STATIC_SOLVER_METHODS),
+                ("dynamic", DYNAMIC_SOLVER_METHODS),
+            ):
+                value = saved_methods.get(key)
+                if value in choices:
+                    solver_methods[key] = value
+        saved_current = params.pop("solver_method", None)
+        mode_key = "dynamic" if dynamic else "static"
+        choices = (
+            DYNAMIC_SOLVER_METHODS
+            if dynamic
+            else STATIC_SOLVER_METHODS
+        )
+        if saved_current in choices:
+            solver_methods[mode_key] = saved_current
+        host._solver_methods = solver_methods
+        host.panel.set_values(params, emit=False)
+        self.apply_solver_choices(host)
+        N = int(round(float(host.panel.value("N"))))
+        host._last_N = N
+        x0 = payload.get("initial_position")
+        if x0 is None:
+            x0 = payload.get("X_0")
+        if x0 is not None:
+            host.initial_control.load_preset_vector(x0, N=N)
+        else:
+            host.initial_control.load_preset_vector(
+                None, N=N,
+                initial_kind=str(payload.get("initial_kind", "Straight")),
+            )
+        initial_ref = payload.get("initial_script")
+        if initial_ref:
+            host.initial_control.load_saved_script(initial_ref)
+        self.update_static_controls(host)
+
+    # --------------------------------------------------------------- views
+    def available_views(self, host):
+        specs = [
+            ("Full filament", "Full filament"),
+            ("Filament Tip", "Filament Tip"),
+        ]
+        if host.trace is not None and not host.trace.static:
+            specs.append(("PCA", "PCA"))
+        specs.append(("Spatial Fourier", "Spatial Fourier"))
+        return specs
+
+    def active_targets(self, host, mode):
+        mode = str(mode or "Full filament")
+        if mode == "Full filament":
+            return [PlotTargetSpec(f"{mode}::main", "Filament shape")]
+        if mode == "Filament Tip":
+            return [
+                PlotTargetSpec(f"{mode}::main", "Tip trajectory"),
+                PlotTargetSpec(
+                    f"{mode}::secondary", "Tip coordinates",
+                    role="secondary", secondary=True,
+                ),
+            ]
+        if mode == "PCA":
+            return [PlotTargetSpec(f"{mode}::main", "PCA shape")]
+        if mode == "Spatial Fourier":
+            return [
+                PlotTargetSpec(f"{mode}::main", "Magnitude"),
+                PlotTargetSpec(
+                    f"{mode}::secondary", "Phase",
+                    role="secondary", secondary=True,
+                ),
+            ]
+        return []
+
+    def prepare_trace(self, host, trace):
+        host.tip = tip_data(trace)
+        host.pca = None
+        host._pca_error = None
+        host.fourier = spatial_fourier(trace.nodes)
+        host._displayed_initial_x0 = self.initial_x0_from_trace(host, trace)
+        self.refresh_initial_curve(host)
+        self.refresh_tip_curves(host)
+
+    def refresh_trace_curves(self, host):
+        self.refresh_tip_curves(host)
+
+    def ensure_view_data(self, host, mode):
+        if mode == "PCA":
+            self.ensure_pca(host)
+        else:
+            host.pca_modes.blockSignals(True)
+            host.pca_modes.setRange(0, 0)
+            host.pca_modes.setValue(0)
+            host.pca_modes.blockSignals(False)
+            self.sync_pca_controls(host)
+
+    def _initial_x0_from_trace(self, host, trace):
+        N = int(trace.nodes.shape[1] - 1)
+        raw = dict(getattr(trace, "params", {}) or {}).get("X_0")
+        if raw is not None:
+            try:
+                return validate_x0(raw, N)
+            except Exception:
+                pass
+        try:
+            return nodes_to_x0(trace.nodes[0], N)
+        except Exception:
+            return None
+
+    initial_x0_from_trace = _initial_x0_from_trace
+
+    def refresh_initial_curve(self, host):
+        if host.trace is not None and host._displayed_initial_x0 is not None:
+            N = int(host.trace.nodes.shape[1] - 1)
+            try:
+                nodes = x0_to_nodes(host._displayed_initial_x0, N)
+            except Exception:
+                host.initial_curve.setData([], [])
+                return
+            host.initial_curve.setData(nodes[:, 0], nodes[:, 1])
+        else:
+            host.initial_curve.setData([], [])
+
+    def refresh_tip_curves(self, host):
+        if host.trace is None or host.tip is None:
+            host._clear_curve(host.tip_x_curve)
+            host._clear_curve(host.tip_y_curve)
+            return
+        symbol = None if host._trace_dense else "o"
+        host._set_curve_data(
+            host.tip_x_curve, host.trace.time, host.tip["tip_xy"][:, 0],
+            color=PURPLE, symbol=symbol,
+        )
+        host._set_curve_data(
+            host.tip_y_curve, host.trace.time, host.tip["tip_xy"][:, 1],
+            color=ORANGE, symbol=symbol,
+        )
+
+    def ensure_pca(self, host):
+        if host.trace is None or host.trace.static:
+            host.pca = None
+            host._pca_error = None
+            host.pca_modes.blockSignals(True)
+            host.pca_modes.setRange(0, 0)
+            host.pca_modes.setValue(0)
+            host.pca_modes.blockSignals(False)
+            self.sync_pca_controls(host)
+            return None
+        if host.pca is None:
+            try:
+                host.pca = fit_pca(host.trace.nodes)
+                host._pca_error = None
+            except Exception as exc:
+                host.pca = None
+                host._pca_error = f"{type(exc).__name__}: {exc}"
+        if host.pca is not None:
+            available = int(host.pca["n_modes_available"])
+            host.pca_modes.blockSignals(True)
+            host.pca_modes.setRange(0, max(0, available))
+            if (
+                host.pca_modes.value() < 0
+                or host.pca_modes.value() > available
+            ):
+                host.pca_modes.setValue(0)
+            host.pca_modes.blockSignals(False)
+        else:
+            host.pca_modes.blockSignals(True)
+            host.pca_modes.setRange(0, 0)
+            host.pca_modes.setValue(0)
+            host.pca_modes.blockSignals(False)
+        self.sync_pca_controls(host)
+        return host.pca
+
+    def sync_pca_controls(self, host):
+        is_pca = (
+            host._current_view_key() == "PCA"
+            and host.trace is not None
+            and not host.trace.static
+        )
+        host.pca_controls.setVisible(is_pca)
+        host.pca_modes.setEnabled(is_pca and host.pca is not None)
+
+    def sync_view_controls(self, host):
+        self.sync_pca_controls(host)
+
+    def _set_secondary_plot_visible(self, host, visible):
+        host.ax_secondary.setVisible(bool(visible))
+        layout = host.graphics.ci.layout
+        try:
+            if visible:
+                layout.setRowMaximumHeight(1, 16777215)
+                layout.setRowStretchFactor(0, 1)
+                layout.setRowStretchFactor(1, 1)
+            else:
+                layout.setRowMaximumHeight(1, 0)
+                layout.setRowStretchFactor(0, 1)
+                layout.setRowStretchFactor(1, 0)
+        except Exception:
+            pass
+
+    def _set_phase_ticks(self, host, active):
+        axis = host.ax_secondary.getAxis("left")
+        if not active:
+            axis.setTicks(None)
+            return
+        pi = math.pi
+        axis.setTicks([
+            [
+                (-pi, "-π"),
+                (-pi / 2.0, "-π/2"),
+                (0.0, "0"),
+                (pi / 2.0, "π/2"),
+                (pi, "π"),
+            ]
+        ])
+
+    def _set_visible(self, host, mode):
+        show_filament = mode in ("Full filament", "PCA")
+        show_initial = mode == "Full filament"
+        show_tip = mode == "Filament Tip"
+        show_fourier = mode == "Spatial Fourier"
+        show_secondary = show_tip or show_fourier
+
+        self._set_secondary_plot_visible(host, show_secondary)
+        self._set_phase_ticks(host, show_fourier)
+
+        host.initial_curve.setVisible(show_initial)
+        host.filament_curve.setVisible(show_filament)
+        host.tip_trail.setVisible(show_tip)
+        host.tip_marker.setVisible(mode in ("Filament Tip", "PCA"))
+        host.tip_x_curve.setVisible(show_tip)
+        host.tip_y_curve.setVisible(show_tip)
+        host.fourier_curve.setVisible(show_fourier)
+        host.fourier_phase_curve.setVisible(show_fourier)
+
+        n_custom = 0
+        is_script = mode in host._transform_entries
+        if host.custom_result is not None:
+            n_custom = min(
+                len(host.custom_result.get("series", [])),
+                len(host.custom_curves),
+            )
+        for idx, curve in enumerate(host.custom_curves):
+            curve.setVisible(is_script and idx < n_custom)
+
+        host.cursor_line.setVisible(False)
+
+    def _apply_labels(self, host, mode):
+        geometry = mode in ("Full filament", "Filament Tip", "PCA")
+        is_script = mode in host._transform_entries
+        host.ax_main.setAspectLocked(geometry, ratio=1)
+        host.ax_secondary.setAspectLocked(False)
+
+        host._set_plot_title(host.ax_secondary, "")
+        host._set_axis_label(host.ax_secondary, "bottom", "")
+        host._set_axis_label(host.ax_secondary, "left", "")
+
+        if mode == "Full filament":
+            host._set_axis_label(host.ax_main, "bottom", r"$x$")
+            host._set_axis_label(host.ax_main, "left", r"$y$")
+        elif mode == "Filament Tip":
+            host._set_axis_label(host.ax_main, "bottom", r"$x$")
+            host._set_axis_label(host.ax_main, "left", r"$y$")
+            host._set_axis_label(host.ax_secondary, "bottom", r"$t$")
+            host._set_axis_label(host.ax_secondary, "left", "tip $x$, $y$")
+            host._set_plot_title(host.ax_secondary, "**Tip coordinates**", 14)
+        elif mode == "PCA":
+            host._set_axis_label(host.ax_main, "bottom", r"$x$")
+            host._set_axis_label(host.ax_main, "left", r"$y$")
+        elif mode == "Spatial Fourier":
+            host._set_axis_label(host.ax_main, "bottom", "mode $k$")
+            host._set_axis_label(host.ax_main, "left", r"$|\hat{z}_k|$")
+            host._set_axis_label(host.ax_secondary, "bottom", "mode $k$")
+            host._set_axis_label(
+                host.ax_secondary, "left", r"$\arg(\hat{z}_k)$"
+            )
+            host._set_plot_title(
+                host.ax_secondary, r"**Phase** $\arg(\hat{z}_k)$", 14
+            )
+        elif is_script:
+            host._set_axis_label(host.ax_main, "bottom", "")
+            host._set_axis_label(host.ax_main, "left", "")
+        else:
+            host._set_axis_label(host.ax_main, "bottom", "")
+            host._set_axis_label(host.ax_main, "left", "")
+
+    def _apply_legends(self, host, mode):
+        host.main_legend.clear()
+        host.secondary_legend.clear()
+        main_entries = []
+        secondary_entries = []
+        is_script = mode in host._transform_entries
+        if mode == "Full filament":
+            main_entries = [
+                (host.initial_curve, host._legend_label("Initial shape")),
+                (host.filament_curve, host._legend_label("Filament")),
+            ]
+        elif mode == "Filament Tip":
+            main_entries = [
+                (host.tip_trail, host._legend_label("Tip path")),
+                (host.tip_marker, host._legend_label("Current tip")),
+            ]
+            secondary_entries = [
+                (host.tip_x_curve, host._legend_label(r"tip $x(t)$")),
+                (host.tip_y_curve, host._legend_label(r"tip $y(t)$")),
+            ]
+        elif mode == "PCA":
+            label = "Equilibrium shape"
+            if (
+                host.trace is not None
+                and not host.trace.static
+                and host.pca is not None
+            ):
+                mode_number = int(host.pca_modes.value())
+                if mode_number <= 0:
+                    label = "Mean shape"
+                else:
+                    label = f"Pure PC{mode_number}"
+            main_entries = [
+                (host.filament_curve, host._legend_label(label)),
+            ]
+        elif mode == "Spatial Fourier":
+            main_entries = [
+                (host.fourier_curve, host._legend_label(r"$|\hat{z}_k|$")),
+            ]
+            secondary_entries = [
+                (
+                    host.fourier_phase_curve,
+                    host._legend_label(r"$\arg(\hat{z}_k)$"),
+                ),
+            ]
+        elif is_script and host.custom_result is not None:
+            for idx, series in enumerate(
+                host.custom_result.get("series", [])[: len(host.custom_curves)]
+            ):
+                main_entries.append((
+                    host.custom_curves[idx],
+                    host._legend_label(str(series.get("label", ""))),
+                ))
+        for item, name in main_entries:
+            try:
+                host.main_legend.addItem(
+                    host._legend_sample_class(item), name
+                )
+            except Exception:
+                pass
+        for item, name in secondary_entries:
+            try:
+                host.secondary_legend.addItem(
+                    host._legend_sample_class(item), name
+                )
+            except Exception:
+                pass
+        host.main_legend.setVisible(bool(main_entries))
+        host.secondary_legend.setVisible(bool(secondary_entries))
+        host._refresh_legend_samples()
+
+    def apply_view_layout(self, host, mode, force=False):
+        self._set_visible(host, mode)
+        self._apply_labels(host, mode)
+        self._apply_legends(host, mode)
+        self.sync_pca_controls(host)
+
+    def render_view(self, host, mode, trace, frame, time_value):
+        if mode == "Full filament":
+            nodes = trace.nodes[frame]
+            host._set_curve_data(
+                host.filament_curve, nodes[:, 0], nodes[:, 1],
+                color=ORANGE, symbol="o",
+            )
+            host.tip_marker.setData([], [])
+            host._set_plot_title(
+                host.ax_main,
+                "**Equilibrium shape**" if trace.static else "**Filament shape**",
+            )
+        elif mode == "Filament Tip":
+            path = host.tip["tip_xy"]
+            if trace.static:
+                host.tip_trail.setData([], [])
+            else:
+                host._set_curve_data(
+                    host.tip_trail, path[:, 0], path[:, 1],
+                    color=PURPLE,
+                    symbol="o" if not host._trace_dense else None,
+                )
+            host.tip_marker.setData(
+                [path[frame, 0]],
+                [path[frame, 1]],
+            )
+            suffix = " (static run)" if trace.static else ""
+            host._set_plot_title(
+                host.ax_main,
+                "**Filament Tip**" + suffix,
+            )
+        elif mode == "PCA":
+            if host.pca is not None and not trace.static:
+                available = int(host.pca["n_modes_available"])
+                mode_number = int(host.pca_modes.value())
+                mode_number = min(max(0, mode_number), available)
+                try:
+                    nodes = pca_mode_shape(host.pca, frame, mode_number)
+                    host._set_curve_data(
+                        host.filament_curve, nodes[:, 0], nodes[:, 1],
+                        color=ORANGE, symbol="o",
+                    )
+                    host.tip_marker.setData(
+                        [nodes[-1, 0]], [nodes[-1, 1]]
+                    )
+                    if mode_number == 0:
+                        title = "**PCA mode 0: mean shape**"
+                    else:
+                        variance = 100.0 * float(
+                            host.pca["ratios"][mode_number - 1]
+                        )
+                        title = (
+                            f"**PCA mode {mode_number}: pure "
+                            f"PC{mode_number}** (mean excluded, "
+                            f"{variance:.1f}% variance)"
+                        )
+                except Exception as exc:
+                    nodes = trace.nodes[frame]
+                    host._set_curve_data(
+                        host.filament_curve, nodes[:, 0], nodes[:, 1],
+                        color=ORANGE, symbol="o",
+                    )
+                    host.tip_marker.setData(
+                        [nodes[-1, 0]], [nodes[-1, 1]]
+                    )
+                    error_text = str(exc).replace("`", "'")
+                    title = f"**PCA error:** {error_text}"
+                host._set_plot_title(host.ax_main, title, 15)
+            else:
+                nodes = trace.nodes[frame]
+                host._set_curve_data(
+                    host.filament_curve, nodes[:, 0], nodes[:, 1],
+                    color=ORANGE, symbol="o",
+                )
+                host.tip_marker.setData(
+                    [nodes[-1, 0]], [nodes[-1, 1]]
+                )
+                if host._pca_error and not trace.static:
+                    error_text = str(host._pca_error).replace("`", "'")
+                    title = f"**PCA unavailable:** {error_text}"
+                elif trace.static:
+                    title = "**PCA unavailable** — static trace"
+                else:
+                    title = "**PCA unavailable**"
+                host._set_plot_title(host.ax_main, title, 15)
+        elif mode == "Spatial Fourier":
+            if host.fourier is not None:
+                n_frames = host.fourier["amplitudes"].shape[0]
+                f_idx = min(max(frame, 0), n_frames - 1)
+                modes = host.fourier["modes"]
+                host._set_curve_data(
+                    host.fourier_curve,
+                    modes,
+                    host.fourier["amplitudes"][f_idx],
+                    color=ORANGE,
+                    symbol="o",
+                )
+                host._set_curve_data(
+                    host.fourier_phase_curve,
+                    modes,
+                    host.fourier["phases"][f_idx],
+                    color=PURPLE,
+                    symbol="o",
+                )
+            else:
+                host.fourier_curve.setData([], [])
+                host.fourier_phase_curve.setData([], [])
+            if trace.static:
+                title = (
+                    "**Spatial Fourier** — $|\\hat{z}_k|$ "
+                    "of $z(s) = x(s) + i y(s)$ (static snapshot)"
+                )
+            else:
+                title = (
+                    "**Spatial Fourier** — $|\\hat{z}_k|$ "
+                    "of $z(s) = x(s) + i y(s)$"
+                    f" at $t$ = {time_value:.3g}"
+                )
+            host._set_plot_title(host.ax_main, title, 15)
+
+    def view_bounds(self, host, mode, log_x=False, log_y=False):
+        trace = host.trace
+        if trace is None:
+            return None, None
+        nodes = np.asarray(trace.nodes, dtype=float)
+        b = lambda series: host._bounds_from_series(
+            series, log_x=log_x, log_y=log_y
+        )
+        if mode == "Full filament":
+            points = nodes.reshape(-1, 2)
+            series = [(points[:, 0], points[:, 1])]
+            if host._displayed_initial_x0 is not None:
+                try:
+                    n_nodes = int(nodes.shape[1] - 1)
+                    init_nodes = x0_to_nodes(
+                        host._displayed_initial_x0, n_nodes
+                    )
+                    series.append((init_nodes[:, 0], init_nodes[:, 1]))
+                except Exception:
+                    pass
+            return b(series), None
+
+        if mode == "Filament Tip":
+            if host.tip is None:
+                return None, None
+            tip_xy = np.asarray(host.tip["tip_xy"], dtype=float)
+            if tip_xy.ndim != 2 or tip_xy.shape[0] == 0:
+                return None, None
+            main = b([(tip_xy[:, 0], tip_xy[:, 1])])
+            time_arr = np.asarray(trace.time, dtype=float).ravel()
+            secondary = b([
+                (time_arr, tip_xy[:, 0]),
+                (time_arr, tip_xy[:, 1]),
+            ])
+            return main, secondary
+
+        if mode == "PCA":
+            main = None
+            if host.pca is not None and not trace.static:
+                available = int(host.pca.get("n_modes_available", 0))
+                mode_number = int(host.pca_modes.value())
+                mode_number = min(max(0, mode_number), available)
+                if mode_number == 0:
+                    shape = np.asarray(host.pca["mean"], dtype=float)
+                    if shape.ndim == 2 and shape.shape[0] > 0:
+                        main = b([(shape[:, 0], shape[:, 1])])
+                else:
+                    j = mode_number - 1
+                    modes = np.asarray(host.pca["modes"], dtype=float)
+                    scores = np.asarray(host.pca["scores"], dtype=float)
+                    if (
+                        modes.ndim == 3
+                        and 0 <= j < modes.shape[0]
+                        and scores.ndim == 2
+                        and j < scores.shape[1]
+                    ):
+                        score_col = scores[:, j]
+                        finite = score_col[np.isfinite(score_col)]
+                        if finite.size:
+                            s_lo = float(finite.min())
+                            s_hi = float(finite.max())
+                            shape = modes[j]
+                            endpoints = np.stack(
+                                [s_lo * shape, s_hi * shape], axis=0
+                            )
+                            points = endpoints.reshape(-1, 2)
+                            main = b([(points[:, 0], points[:, 1])])
+            if main is None:
+                points = nodes.reshape(-1, 2)
+                main = b([(points[:, 0], points[:, 1])])
+            return main, None
+
+        if mode == "Spatial Fourier":
+            if host.fourier is None:
+                return None, None
+            modes = np.asarray(host.fourier["modes"], dtype=float).ravel()
+            amplitudes = np.asarray(
+                host.fourier["amplitudes"], dtype=float
+            )
+            phases = np.asarray(host.fourier["phases"], dtype=float)
+            if modes.size == 0:
+                return None, None
+            frames = max(1, int(amplitudes.shape[0])) if amplitudes.ndim >= 2 else 1
+            mode_grid = np.tile(modes, frames)
+            amp_flat = amplitudes.ravel()
+            main = b([(mode_grid, amp_flat)])
+            phase_frames = max(1, int(phases.shape[0])) if phases.ndim >= 2 else 1
+            phase_grid = np.tile(modes, phase_frames)
+            secondary = b([(phase_grid, phases.ravel())])
+            return main, secondary
+        return None, None
+
+    def target_geometry(self, host, key, state):
+        mode, _role = host._split_target_key(key)
+        return mode in ("Full filament", "Filament Tip", "PCA")
+
+    def target_fixed_y(self, host, key, state):
+        mode, role = host._split_target_key(key)
+        if mode == "Spatial Fourier" and role == "secondary" and not state.y_log:
+            return (-math.pi, math.pi)
+        return None
+
+    def target_fallback_unit(self, host, key):
+        mode, role = host._split_target_key(key)
+        return role == "main" or mode == "Spatial Fourier"
+
+    def cursor_enabled(self, host, mode):
+        return mode == "Filament Tip"
+
+    # -------------------------------------------------------- interactions
+    def update_custom_controls(self, host):
+        try:
+            dial = host.panel.slider("psi")
+        except Exception:
+            dial = None
+        if not isinstance(dial, FlowDirectionDial):
+            return
+        if host.trace is None:
+            dial.set_live_flow(None, False)
+            return
+
+        trace = host.trace
+        trace_params = dict(getattr(trace, "params", {}) or {})
+
+        def _param(key, default=0.0):
+            raw = trace_params.get(key)
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                return float(default)
+            return val if math.isfinite(val) else float(default)
+
+        frame = min(max(host.frame, 0), max(0, trace.nodes.shape[0] - 1))
+        time_value = float(trace.time[frame]) if trace.time.size else 0.0
+        amplitude = _param("A", 0.0)
+        psi = _param("psi", 0.0)
+        w0 = _param("w0", 0.0)
+
+        if trace.static or w0 <= 0.0:
+            flow_component = amplitude
+        else:
+            flow_component = amplitude * math.sin(w0 * time_value)
+
+        live_angle = None
+        live_scale = 0.0
+        if math.isfinite(flow_component) and abs(flow_component) > 1e-15:
+            live_angle = psi if flow_component > 0.0 else psi + math.pi
+            live_angle = (
+                (live_angle + math.pi) % (2.0 * math.pi)
+            ) - math.pi
+            if math.isfinite(amplitude) and abs(amplitude) > 0.0:
+                live_scale = min(
+                    1.0, abs(flow_component) / abs(amplitude)
+                )
+
+        t_min = _param("T_min", 0.0)
+        dimmed = bool(host.playing) or (time_value > t_min + 1e-12)
+        dial.set_live_flow(live_angle, dimmed, scale=live_scale)
+
+    def validate_request(self, host, request):
+        return default_adapter().validate_forward_params(dict(request.params))
+
+    def build_request(self, host):
+        params = host.panel.values()
+        dynamic = bool(host.mode_control.is_dynamic())
+        params["dynamic"] = dynamic
+        mode_key = "dynamic" if dynamic else "static"
+        method = params.get("solver_method") or host._solver_methods.get(mode_key)
+        params["solver_method"] = method
+        N = int(round(float(params.get("N", 10))))
+        if dynamic:
+            try:
+                n_t = int(round(float(params.get("N_T", 0))))
+            except (TypeError, ValueError):
+                n_t = 0
+            if n_t > MAX_SIMULATION_SAMPLES:
+                host._show_status(
+                    f"**Simulation not started:** N_T = {n_t:,} exceeds the "
+                    f"safe limit of {MAX_SIMULATION_SAMPLES:,} samples for the "
+                    "dynamic solver. Reduce N_T or run a static simulation.",
+                    0,
+                )
+                return None
+        request = SimulationRequest(
+            params=params,
+            initial_kind=host.initial_control.mode,
+            initial_state=host.initial_control.vector(),
+            run_mode=mode_key,
+        )
+        problem = self.validate_request(host, request)
+        if problem:
+            host._show_status(problem, 0)
+            return None
+        x0 = request.initial_state
+        if (
+            x0 is None
+            or not host.initial_control.is_valid()
+            or x0.shape != (N + 2,)
+            or not np.isfinite(x0).all()
+        ):
+            error_text = str(
+                host.initial_control.error
+                or "The initial position vector is unavailable or does not match N."
+            ).replace("`", "'")
+            host._show_status(
+                f"**Simulation not started:** initial-position error: "
+                f"{error_text[:300]}",
+                8000,
+            )
+            return None
+        return request
+
+    def update_trace_actions(self, host):
+        try:
+            host.initial_control.set_current_frame_enabled(host.trace is not None)
+        except Exception:
+            pass
+
+    def encode_trace(self, trace, path):
+        save_trace(trace, path)
+
+    def decode_trace(self, path):
+        return load_trace(path)
+
+    # -- current frame as initial position ---------------------------------
+    def can_use_frame_as_initial(self, host):
+        return host.trace is not None
+
+    def frame_as_initial_state(self, host, frame):
+        trace = host.trace
+        if trace is None:
+            raise ValueError("No trace is loaded to take a frame from.")
+        N_trace = int(trace.nodes.shape[1] - 1)
+        frame = min(max(int(frame), 0), max(0, trace.nodes.shape[0] - 1))
+        states = np.asarray(trace.states, dtype=float)
+        if states.ndim != 2 or states.shape[0] != N_trace + 2:
+            raise ValueError(
+                f"trace states have shape {states.shape}, expected "
+                f"({N_trace + 2}, n_t)"
+            )
+        if states.shape[1] <= 0:
+            raise ValueError("trace has no state vectors")
+        state_idx = min(frame, states.shape[1] - 1)
+        return validate_x0(states[:, state_idx], N_trace)
+
+    def set_initial_state(self, host, state, *, notice=""):
+        N_trace = int(np.asarray(state).shape[0] - 2)
+        return bool(host.initial_control.load_preset_vector(
+            state, N=N_trace, notice=notice
+        ))
+
+    def use_current_frame_as_initial(self, host):
+        if not self.can_use_frame_as_initial(host):
+            host._show_status(
+                "No trace is loaded to take a frame from.", 5000
+            )
+            return
+        trace = host.trace
+        N_trace = int(trace.nodes.shape[1] - 1)
+        frame = min(
+            max(int(host.frame), 0),
+            max(0, trace.nodes.shape[0] - 1),
+        )
+        try:
+            x0 = self.frame_as_initial_state(host, frame)
+        except Exception as exc:
+            error_text = str(exc).replace("`", "'")
+            host._show_status(
+                f"Could not use frame {frame} as initial position: "
+                f"{error_text[:300]}",
+                8000,
+            )
+            return
+        try:
+            old_N = int(round(float(host.panel.value("N"))))
+        except (TypeError, ValueError):
+            old_N = host._last_N
+        if old_N != N_trace:
+            host.panel.set_values({"N": N_trace}, emit=False)
+            host._last_N = N_trace
+            host.initial_control.set_N(N_trace, emit=False)
+            notice = (
+                f"Panel N changed from {old_N} to {N_trace} to match the "
+                f"trace. Pending initial position now uses frame {frame}; "
+                "the plotted initial shape updates after the next simulation "
+                "or trace import."
+            )
+        else:
+            notice = (
+                f"Pending initial position now uses frame {frame}; the "
+                "plotted initial shape updates after the next simulation or "
+                "trace import."
+            )
+        if not self.set_initial_state(host, x0, notice=notice):
+            error_text = str(
+                host.initial_control.error
+                or "invalid initial-position vector"
+            ).replace("`", "'")
+            host._show_status(
+                f"Could not use frame {frame} as initial position: "
+                f"{error_text[:300]}",
+                8000,
+            )
+            return
+        host._clear_verbose_idle()
+        host._show_status(notice, 7000)
+
+
+class FilamentInversePlugin:
+    """Inverse-GUI plugin for the viscoelastic filament model."""
+
+    model_id = "filament"
+    display_title = "Inverse Viscoelastic Filament (Parameter Inference)"
+    backend_entry = FILAMENT_INFERENCE_BACKEND_ENTRY
+    true_panel_schema = TRUE_PARAM_SCHEMA
+
+    def default_config(self):
+        from inference.inverse_gui.schema import InferenceConfig
+        from forward.forward_gui.schema import default_values
+
+        presets = self.pass_presets()
+        return InferenceConfig(
+            true_params=default_values(),
+            passes=[dict(p) for p in presets["two_pass"]],
+            ext_param_ranges={
+                "A": [1e-3],
+                "psi": [float(np.pi / 2.0)],
+                "w0": [0.0],
+            },
+        )
+
+    def _legacy_true_schema(self):
+        return self.true_panel_schema
+
+    def widget_factories(self):
+        return {"dial": FlowDirectionDial}
+
+    def initial_conditions(self):
+        return ["Straight", "Proximal bend"]
+
+    def configure_true_panel(self, host, panel):
+        pass
+
+    def optimizer_options(self):
+        return [
+            "basinhopping_optimizer",
+            "dual_annealing_optimizer",
+            "dual_annealing_optimizer_three_pass",
+            "identity_optimizer",
+        ]
+
+    def pass_filter_options(self):
+        return [
+            ("w0_eq_0", "w0 = 0 (elastic)"),
+            ("w0_gt_0", "w0 > 0 (viscous)"),
+            ("all", "all data"),
+        ]
+
+    def pass_presets(self):
+        true_vals = self.true_panel_schema.default_values()
+        return {
+            "two_pass": [
+                {
+                    "name": "Elastic",
+                    "params": ["Sp4"],
+                    "data_filter": "w0_eq_0",
+                    "fixed_params": {"tau_b": 0.0, "tau_s": 0.0},
+                },
+                {
+                    "name": "Viscous",
+                    "params": ["tau_b"],
+                    "data_filter": "w0_gt_0",
+                    "fixed_params": {},
+                },
+            ],
+            "single_pass": [
+                {
+                    "name": "Single",
+                    "params": ["Sp4", "tau_b"],
+                    "data_filter": "all",
+                    "fixed_params": {},
+                },
+            ],
+        }
+
+    def pass_preset_buttons(self):
+        return [
+            ("Two-pass (elastic + viscous)", "two_pass"),
+            ("Single pass", "single_pass"),
+            ("Clear / custom", None),
+        ]
+
+    def populate_result_views(self, host, result, rows, param_keys):
+        """Draw the parameter-error view for the populated result rows."""
+        ax = host.ax
+        ax.clear()
+        if ax.legend is not None:
+            ax.legend.clear()
+        if rows and param_keys:
+            if ax.legend is None:
+                ax.addLegend(
+                    offset=(10, 10),
+                    brush=pg.mkBrush(SURFACE),
+                    pen=pg.mkPen(BORDER),
+                    labelTextColor=TEXT,
+                )
+            ax.legend.setVisible(True)
+            xs = np.arange(len(rows), dtype=float)
+            colors = list(PALETTE)
+            state = host.plot_settings.state("inference_results")
+            line_width = trace_line_width(state, "standard")
+            marker_size = trace_marker_size(state)
+            for idx, pk in enumerate(param_keys):
+                color = colors[idx % len(colors)]
+                ys = []
+                for r in rows:
+                    raw = r.get(pk + "_rel_error")
+                    try:
+                        val = float(raw)
+                        ys.append(val if np.isfinite(val) else np.nan)
+                    except (TypeError, ValueError):
+                        ys.append(np.nan)
+                curve = ax.plot(
+                    xs,
+                    np.asarray(ys, dtype=float),
+                    pen=pg.mkPen(color, width=line_width),
+                    symbol="o" if len(rows) <= 300 else None,
+                    symbolSize=marker_size,
+                    symbolBrush=color,
+                    symbolPen=color,
+                    name=pk,
+                )
+                curve._trace_role = "standard"
+                # Log-mapped non-positive values become NaN; disable the
+                # view-range re-mapping pass so panning does not recreate an
+                # all-NaN scatter dataset after it has been pruned.
+                curve.setDynamicRangeLimit(None)
+            apply_plot_trace_style(ax, state)
+            prune_all_nan_scatters(ax)
+            ticks = [[
+                (i, f"({r.get('int_idx')}, {r.get('ext_idx')})")
+                for i, r in enumerate(rows)
+            ]]
+            ax.getAxis("bottom").setTicks(ticks)
+            ax.setLabel("bottom", "condition (int_idx, ext_idx)")
+            ax.setLabel("left", "relative error")
+            ax.setTitle("Relative error per parameter")
+            ax.setXRange(-0.5, len(rows) - 0.5, padding=0.0)
+        else:
+            if ax.legend is not None:
+                ax.legend.setVisible(False)
+            ax.getAxis("bottom").setTicks([])
+            ax.setLabel("bottom", "condition")
+            ax.setLabel("left", "relative error")
+            ax.setTitle("Inference results")
+
+    def render_selected_result(self, host, row):
+        """Draw the selected condition's optimizer trajectory."""
+        ax = host.traj_ax
+        key = getattr(host, "_trajectory_target_key", "trajectory")
+        ax.clear()
+        traj = row.get("trajectory")
+        F = None
+        if isinstance(traj, dict):
+            raw_f = traj.get("F_global")
+            if raw_f is not None:
+                try:
+                    F = np.asarray(raw_f, dtype=float).ravel()
+                except (TypeError, ValueError):
+                    F = None
+        condition = f"({row.get('int_idx')}, {row.get('ext_idx')})"
+        if F is not None and F.size > 0:
+            xs = np.arange(F.size, dtype=float)
+            state = host.plot_settings.state(key)
+            curve = ax.plot(
+                xs,
+                F,
+                pen=pg.mkPen(
+                    ORANGE, width=trace_line_width(state, "standard")
+                ),
+                symbol="o" if F.size <= 300 else None,
+                symbolSize=trace_marker_size(state),
+                symbolBrush=ORANGE,
+                symbolPen=ORANGE,
+            )
+            curve._trace_role = "standard"
+            curve.setDynamicRangeLimit(None)
+            apply_plot_trace_style(ax, state)
+            prune_all_nan_scatters(ax)
+            ax.setLabel("bottom", "global step")
+            ax.setLabel("left", "loss")
+            ax.setTitle(f"Loss vs global step — condition {condition}")
+            host.step_slider.blockSignals(True)
+            host.step_slider.setRange(0, F.size - 1)
+            host.step_slider.setValue(0)
+            host.step_slider.blockSignals(False)
+            host.step_label.setText("0")
+        else:
+            ax.setLabel("bottom", "global step")
+            ax.setLabel("left", "loss")
+            ax.setTitle(f"No trajectory — condition {condition}")
+            host.step_slider.blockSignals(True)
+            host.step_slider.setRange(0, 0)
+            host.step_slider.setValue(0)
+            host.step_slider.blockSignals(False)
+            host.step_label.setText("0")
+
+    def build_workflow_payload(
+        self, *, true_params, passes, initial_kind, dynamic,
+        compute_hessian, optimizer, checkpoint_str,
+        ground_truth_mode, ground_truth_file,
+    ):
+        true_vals = dict(true_params)
+        panel_w0 = float(true_vals.get("w0", 0.0))
+        filters = [p.get("data_filter", "all") for p in passes]
+        w0_conditions = []
+
+        def add_w0(value):
+            value = float(value)
+            if all(abs(value - existing) > 1e-12 for existing in w0_conditions):
+                w0_conditions.append(value)
+
+        if "w0_eq_0" in filters:
+            add_w0(0.0)
+        if "w0_gt_0" in filters:
+            add_w0(panel_w0 if panel_w0 > 0.0 else 1.0)
+        if "all" in filters or not w0_conditions:
+            add_w0(panel_w0)
+
+        base_int_params = {
+            "N": int(round(float(true_vals.get("N", 10)))),
+            "Sp4": float(true_vals.get("Sp4", 1.0)),
+            "k0": float(true_vals.get("k0", 1e12)),
+            "bool_EI": True,
+            "Beta": float(true_vals.get("Beta", 0.0)),
+            "tau_b": float(true_vals.get("tau_b", 0.0)),
+            "tau_s": float(true_vals.get("tau_s", 0.0)),
+            "gamma": float(true_vals.get("gamma", 2.0)),
+            "n_L": [0.0, 0.0],
+            "m_L": 0.0,
+        }
+        base_ext_params = {
+            "Lambdas": None,
+            "Zetas": None,
+            "A": float(true_vals.get("A", 1e-3)),
+            "w0": panel_w0,
+            "psi": float(true_vals.get("psi", np.pi / 2.0)),
+        }
+        t_sim_max = float(true_vals.get("T_sim_max", 20.0))
+        sim_time_params = {
+            "T_min": float(true_vals.get("T_min", 0.0)),
+            "T_max": float(true_vals.get("T_max", 10.0)),
+            "N_T": int(round(float(true_vals.get("N_T", 200)))),
+            "T_sim_max": t_sim_max,
+        }
+        return {
+            "ground_truth_mode": ground_truth_mode,
+            "ground_truth_file": ground_truth_file,
+            "true_params": true_vals,
+            "initial_kind": initial_kind,
+            "dynamic": bool(dynamic),
+            "passes": [dict(p) for p in passes],
+            "compute_hessian": bool(compute_hessian),
+            "base_int_params": base_int_params,
+            "base_ext_params": base_ext_params,
+            "sim_time_params": sim_time_params,
+            "int_param_ranges": {},
+            "ext_param_ranges": {
+                "A": [float(base_ext_params["A"])],
+                "psi": [float(base_ext_params["psi"])],
+                "w0": w0_conditions,
+            },
+            "initial_guess": None,
+            "optimizer": optimizer,
+            "optimizer_kwargs": None,
+            "n_jobs_simulation": 1,
+            "n_jobs_inference": 1,
+            "n_jobs_per_pass": -1,
+            "checkpoint_str": checkpoint_str,
+            "t_sim_max": t_sim_max,
+        }
+
+    def config_to_panel_values(self, config):
+        panel_vals = {}
+        if isinstance(config.base_int_params, dict):
+            panel_vals.update(config.base_int_params)
+        if isinstance(config.base_ext_params, dict):
+            panel_vals.update(config.base_ext_params)
+        if isinstance(config.sim_time_params, dict):
+            panel_vals.update(config.sim_time_params)
+        if isinstance(config.true_params, dict):
+            panel_vals.update(config.true_params)
+        panel_vals.setdefault("T_sim_max", config.t_sim_max)
+        return panel_vals
+
+    def initial_kind_from_config(self, config):
+        initial_kind = config.initial_kind or "Straight"
+        if initial_kind not in ("Straight", "Proximal bend"):
+            initial_kind = (
+                "Proximal bend" if initial_kind == "Curved" else "Straight"
+            )
+        return initial_kind
+
+    def passes_from_config(self, config):
+        return [dict(p) for p in (config.passes or [])]
+
+    def result_param_keys(self, rows):
+        keys = []
+        suffixes = ("_true", "_inferred", "_rel_error", "_sigma")
+        for r in rows:
+            for key in r.keys():
+                for suffix in suffixes:
+                    if key.endswith(suffix) and len(key) > len(suffix):
+                        param = key[: -len(suffix)]
+                        if param not in keys:
+                            keys.append(param)
+                        break
+        return keys
+
+    def result_view_specs(self):
+        return [
+            {
+                "key": "inference_results",
+                "label": "Relative error",
+                "plot_label": "relative error",
+                "title": "Relative error per parameter",
+                "empty_title": "Inference results",
+                "plot": "main",
+            },
+            {
+                "key": "trajectory",
+                "label": "Loss trajectory",
+                "plot_label": "loss",
+                "title": "Loss vs global step",
+                "empty_title": "Loss vs global step",
+                "plot": "trajectory",
+            },
+        ]
+
+
+__all__ = ["FilamentForwardPlugin", "FilamentInversePlugin"]

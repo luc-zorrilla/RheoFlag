@@ -1,38 +1,13 @@
-"""Declarative parameter definitions for the live filament GUI."""
+"""Filament-specific parameter definitions for the live GUI."""
 
-from dataclasses import dataclass
 import math
-from typing import Literal
 
-
-@dataclass(frozen=True)
-class ParamSpec:
-    key: str
-    group: Literal["Internal", "External", "Simulation"]
-    label: str
-    lo: float
-    hi: float
-    default: float
-    log: bool = False
-    allow_zero: bool = False
-    integer: bool = False
-    decimals: int = 5
-    # Display scale: slider/editor work in spec units, while values() returns
-    # the actual physical value = displayed value * display_scale.
-    display_scale: float = 1.0
-    dial: bool = False
-    # Periodic parameters wrap around on [lo, hi); e.g. psi in [-pi, pi).
-    periodic: bool = False
-
-
-@dataclass(frozen=True)
-class ChoiceParamSpec:
-    key: str
-    group: Literal["Internal", "External", "Simulation"]
-    label: str
-    choices: tuple[str, ...]
-    default: str
-    tooltip: str = ""
+from model_api.schema import (
+    ChoiceParamSpec,
+    ParamSpec,
+    ParameterSchema,
+    TimeGridLink,
+)
 
 
 _DEFAULT_T_MAX = 10.0
@@ -166,6 +141,17 @@ FORWARD_PARAM_SPECS = [
     *STATIC_SOLVER_OPTION_SPECS,
     *DYNAMIC_SOLVER_OPTION_SPECS,
 ]
+
+FORWARD_SCHEMA = ParameterSchema(
+    specs=tuple(FORWARD_PARAM_SPECS),
+    links=(TimeGridLink(),),
+)
+
+TRUE_PARAM_SPECS = tuple(PARAM_SPECS)
+TRUE_PARAM_SCHEMA = ParameterSchema(
+    specs=TRUE_PARAM_SPECS,
+    links=(TimeGridLink(),),
+)
 
 
 def default_values() -> dict:

@@ -36,6 +36,46 @@ class SimulatedTrace:
     warning: str | None = None
     verbose: str = ""
 
+    # -- generic trace protocol -------------------------------------------
+    def frame_count(self) -> int:
+        return int(self.nodes.shape[0])
+
+    def frame(self, index: int):
+        from model_api.trace import TraceFrame
+        idx = int(index)
+        n = self.frame_count()
+        if n <= 0:
+            raise IndexError("trace has no frames")
+        if idx < 0:
+            idx += n
+        if idx < 0 or idx >= n:
+            raise IndexError(f"frame index {index} out of range for {n} frames")
+        time_value = float(self.time[idx]) if self.time.size else 0.0
+        return TraceFrame(
+            index=idx,
+            time=time_value,
+            data={
+                "nodes": self.nodes[idx],
+                "theta": self.theta[idx],
+                "state": self.states[:, idx],
+            },
+        )
+
+    def channel(self, name: str):
+        key = str(name)
+        if key in ("time", "t"):
+            return self.time
+        if key == "nodes":
+            return self.nodes
+        if key == "theta":
+            return self.theta
+        if key in ("states", "state"):
+            return self.states
+        params = getattr(self, "params", {}) or {}
+        if key in params:
+            return params[key]
+        raise KeyError(f"Unknown trace channel: {name!r}")
+
 
 def initial_state(
     N: int,

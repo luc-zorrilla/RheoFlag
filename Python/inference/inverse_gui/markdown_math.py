@@ -1,2 +1,3 @@
-"""Re-export markdown math helpers from the forward GUI."""
-from forward.forward_gui.markdown_math import *  # noqa: F401,F403
+"""Compatibility re-export of shared Markdown/LaTeX helpers."""
+
+from gui_common.markdown_math import *  # noqa: F401,F403

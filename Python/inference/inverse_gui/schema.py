@@ -1,11 +1,12 @@
-"""Configuration schema for the inverse-problem GUI."""
+"""Qt-free configuration schema for inverse-problem GUIs.
+
+Model-specific defaults (true-parameter values, passes and grid ranges) are
+supplied by the active model plugin's ``default_config()``.
+"""
 
 import json
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
-
-# Reuse forward ParamSpec for true-parameter editing
-from forward.forward_gui.schema import PARAM_SPECS, ParamSpec, default_values
 
 
 @dataclass
@@ -15,25 +16,17 @@ class InferenceConfig:
     ground_truth_mode: str = "synthetic"  # "synthetic" or "file"
     ground_truth_file: str = ""
     # Complete panel true parameters (internal, external and simulation)
-    true_params: Dict[str, Any] = field(default_factory=default_values)
+    true_params: Dict[str, Any] = field(default_factory=dict)
     initial_kind: str = "Straight"
-    # Force dynamic (BDF) integration for every external condition; when off,
+    # Force dynamic integration for every external condition; when off,
     # conditions are simulated statically/dynamically according to w0.
     dynamic: bool = False
     # Passes: list of {name, params, data_filter, fixed_params}
-    #   data_filter: "w0_eq_0" (elastic), "w0_gt_0" (viscous), "all" (single pass)
-    passes: List[Dict[str, Any]] = field(default_factory=lambda: [
-        {"name": "Elastic", "params": ["Sp4"], "data_filter": "w0_eq_0",
-         "fixed_params": {"tau_b": 0.0, "tau_s": 0.0}},
-        {"name": "Viscous", "params": ["tau_b"], "data_filter": "w0_gt_0",
-         "fixed_params": {}},
-    ])
+    passes: List[Dict[str, Any]] = field(default_factory=list)
     compute_hessian: bool = True
     # Single panel-authoritative internal condition and derived external grid.
     int_param_ranges: Dict[str, List] = field(default_factory=dict)
-    ext_param_ranges: Dict[str, List] = field(default_factory=lambda: {
-        "A": [1e-3], "psi": [1.5707963267948966], "w0": [0.0],
-    })
+    ext_param_ranges: Dict[str, List] = field(default_factory=dict)
     base_int_params: Dict[str, Any] = field(default_factory=dict)
     base_ext_params: Dict[str, Any] = field(default_factory=dict)
     sim_time_params: Dict[str, Any] = field(default_factory=dict)

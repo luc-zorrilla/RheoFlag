@@ -18,25 +18,22 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import dill as pickle
 import numpy as np
 
-from models.filament import (
-    ProximalBend,
-    StraightLine,
-    ViscoElasticFilament_FlowParams_ScalarBending,
-)
 from models.core import Model, ModelList
 
 
-def _initial_state(N: int, initial_kind: str = "Straight"):
-    """Build an initial filament state from the GUI-friendly kind name."""
-    kind = (initial_kind or "Straight").strip().lower()
-    if kind in ("straight", "straight line", "straightline"):
-        return StraightLine(N)
-    if kind in ("proximal bend", "proximal", "proximalbend"):
-        return ProximalBend(N)
-    raise ValueError(
-        f"Unsupported initial condition {initial_kind!r}; "
-        "use 'Straight' or 'Proximal bend'."
-    )
+def _resolve_adapter(model_adapter=None):
+    if model_adapter is not None:
+        return model_adapter, None
+    from model_plugins import get_model_adapter
+
+    return get_model_adapter(), get_model_adapter
+
+
+def _initial_state(N: int, initial_kind: str = "Straight", adapter=None):
+    """Build an initial state using the active model adapter."""
+    if adapter is None:
+        adapter, _ = _resolve_adapter()
+    return adapter.initial_state(int(N), initial_kind)
 
 
 def _emit_progress(callback, message: str) -> None:
@@ -64,27 +61,16 @@ def make_ground_truth_int_params(
     m_L: int = 0,
     X_0: np.ndarray = None,
 ) -> Dict[str, Any]:
-    """Build a full internal-parameter dict used as ground truth."""
-    if n_L is None:
-        n_L = [0, 0]
-    if X_0 is None:
-        X_0 = StraightLine(N)
-    else:
-        assert X_0.shape[0] == N + 2, f"{X_0.shape[0]} is not of shape {N + 2}"
-
-    return {
-        "Sp4": Sp4,
-        "N": N,
-        "k0": k0,
-        "bool_EI": bool_EI,
-        "Beta": Beta,
-        "tau_b": tau_b,
-        "tau_s": tau_s,
-        "gamma": gamma,
-        "n_L": n_L,
-        "m_L": m_L,
-        "X_0": X_0,
+    """Legacy filament helper; delegates to the active model adapter."""
+    adapter, _ = _resolve_adapter()
+    values = {
+        "Sp4": Sp4, "N": N, "k0": k0, "bool_EI": bool_EI,
+        "Beta": Beta, "tau_b": tau_b, "tau_s": tau_s, "gamma": gamma,
+        "n_L": [0, 0] if n_L is None else n_L, "m_L": m_L,
     }
+    if X_0 is not None:
+        values["X_0"] = np.asarray(X_0, dtype=float)
+    return adapter.build_int_params(values, initial_kind="Straight")
 
 
 def make_ground_truth_ext_params(
@@ -94,14 +80,11 @@ def make_ground_truth_ext_params(
     w0: float = 0.0,
     psi: float = np.pi / 2,
 ) -> Dict[str, Any]:
-    """Build an external-parameter dict."""
-    return {
-        "Lambdas": Lambdas,
-        "Zetas": Zetas,
-        "A": A,
-        "w0": w0,
-        "psi": psi,
-    }
+    """Legacy helper; delegates to the active model adapter."""
+    adapter, _ = _resolve_adapter()
+    return adapter.build_ext_params({
+        "Lambdas": Lambdas, "Zetas": Zetas, "A": A, "w0": w0, "psi": psi,
+    })
 
 
 def make_ground_truth_sim_params(
@@ -110,43 +93,20 @@ def make_ground_truth_sim_params(
     method: str = "hybr",
     T_sim_max: float = 300.0,
 ) -> Dict[str, Any]:
-    """Build a simulation-parameter dict."""
-    if T_eval is None:
-        T_eval = np.linspace(1e6, 2e6, int(1e0))
-    return {
-        "T_span": T_span,
-        "T_eval": T_eval,
-        "method": method,
-        "T_sim_max": T_sim_max,
+    """Legacy helper; delegates to the active model adapter."""
+    adapter, _ = _resolve_adapter()
+    values = {
+        "T_span": T_span, "method": method, "T_sim_max": T_sim_max,
     }
+    if T_eval is not None:
+        values["T_eval"] = T_eval
+    return adapter.build_sim_params(values)
 
 
 def make_sim_params_for_w0(w0: float, T_sim_max: float = 300.0) -> Dict[str, Any]:
-    """Create simulation parameters based on the flow frequency ``w0``.
-
-    Static flow (w0 == 0) uses a short hybrid integration; oscillatory flow
-    (w0 != 0) integrates over several periods with a BDF solver.
-    """
-    if w0 == 0.0:
-        sim_params_dict = {
-            "T_span": (1e6, 2e6),
-            "T_eval": np.linspace(1e6, 2e6, int(1e0)),
-            "method": "hybr",
-            "T_sim_max": float(T_sim_max),
-        }
-    else:
-        T0 = 2.0 * np.pi / w0
-        T_start = 10.0 * T0
-        T_end = 20.0 * T0
-        dT = (1.0 / 10.0) * T0
-        N_T = int((T_end - T_start) / dT) + 1
-        sim_params_dict = {
-            "T_span": (T_start, T_end),
-            "T_eval": np.linspace(T_start, T_end, N_T),
-            "method": "BDF",
-            "T_sim_max": float(T_sim_max),
-        }
-    return make_ground_truth_sim_params(**sim_params_dict)
+    """Legacy helper; delegates to the active model adapter."""
+    adapter, _ = _resolve_adapter()
+    return adapter.sim_params_for_w0(float(w0), T_sim_max=t_sim_max)
 
 
 # ---------------------------------------------------------------------------
@@ -155,30 +115,16 @@ def make_sim_params_for_w0(w0: float, T_sim_max: float = 300.0) -> Dict[str, Any
 def model_params_only_flow(
     ground_truth_int_params: Dict[str, Any],
     param_keys_to_infer: List[str],
+    *,
+    model_adapter=None,
+    model_class=None,
 ) -> type:
-    """Create a composed model that only varies ``param_keys_to_infer``.
-
-    The embedding function accepts a reduced parameter dict
-    ``{key: value, ...}`` and embeds it into the full internal parameters,
-    keeping all other parameters fixed at their ground-truth values.
-    """
-    fixed_params = ground_truth_int_params.copy()
-
-    def embed_params_flow(
-        reduced_int_params: Dict[str, float],
-        ext_params: Any,
-        sim_params: Any,
-    ) -> Dict[str, Any]:
-        full_params = fixed_params.copy()
-        for key in param_keys_to_infer:
-            if key in reduced_int_params:
-                full_params[key] = reduced_int_params[key]
-        return full_params
-
-    ComposedModel = ViscoElasticFilament_FlowParams_ScalarBending.compose(
-        compose_int_params=embed_params_flow,
+    """Create a composed model that only varies ``param_keys_to_infer``."""
+    adapter, _ = _resolve_adapter(model_adapter)
+    return adapter.compose_model(
+        ground_truth_int_params, list(param_keys_to_infer),
+        model_class=model_class,
     )
-    return ComposedModel
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +218,7 @@ def simulate_grid(
     sim_time_params: Optional[Dict[str, Any]] = None,
     t_sim_max: float = 300.0,
     progress_callback: Optional[Callable[[str], None]] = None,
+    model_adapter: Any = None,
 ) -> GroundTruthDataset:
     """Run forward simulations over the Cartesian product of internal and external
     parameters, producing a cached :class:`GroundTruthDataset`.
@@ -306,13 +253,12 @@ def simulate_grid(
     """
     from itertools import product
 
-    if model_class is None:
-        model_class = ViscoElasticFilament_FlowParams_ScalarBending
+    adapter, _ = _resolve_adapter(model_adapter)
 
     if int_param_ranges is None:
-        int_param_ranges = {"Sp4": [1.0]}
+        int_param_ranges = dict(adapter.default_int_ranges())
     if ext_param_ranges is None:
-        ext_param_ranges = {"A": [1e-6]}
+        ext_param_ranges = dict(adapter.default_ext_ranges())
     if param_keys_to_infer is None:
         param_keys_to_infer = list(int_param_ranges.keys())
 
@@ -325,28 +271,16 @@ def simulate_grid(
     int_params_raw = [
         dict(zip(int_param_names, combo)) for combo in product(*int_param_values)
     ]
-    _int_keys = (
-        "Sp4", "N", "k0", "bool_EI", "Beta", "tau_b", "tau_s", "gamma",
-        "n_L", "m_L", "X_0",
-    )
     int_params_list = []
     for combo in int_params_raw:
         merged = dict(base_int)
         merged.update(combo)
-        N = int(merged.get("N", 10))
-        if not merged.get("X_0"):
-            merged["X_0"] = _initial_state(N, initial_kind)
-        kwargs = {k: v for k, v in merged.items() if k in _int_keys}
-        int_params_list.append(make_ground_truth_int_params(**kwargs))
-    int_params_metadata = []
-    for ip in int_params_list:
-        meta = {}
-        for key, value in ip.items():
-            if key in ("n_L", "X_0") or isinstance(value, (str, bytes, list, dict)):
-                continue
-            if isinstance(value, (bool, int, float, np.number)):
-                meta[key] = value.item() if isinstance(value, np.generic) else value
-        int_params_metadata.append(meta)
+        int_params_list.append(
+            adapter.build_int_params(merged, initial_kind=initial_kind)
+        )
+    int_params_metadata = [
+        adapter.int_params_metadata(ip) for ip in int_params_list
+    ]
 
     # --- Build external parameter grid ---
     ext_param_names = list(ext_param_ranges.keys())
@@ -354,13 +288,11 @@ def simulate_grid(
     ext_params_raw = [
         dict(zip(ext_param_names, combo)) for combo in product(*ext_param_values)
     ]
-    _ext_keys = ("Lambdas", "Zetas", "A", "w0", "psi")
     ext_params_list = []
     for combo in ext_params_raw:
         merged = dict(base_ext)
         merged.update(combo)
-        kwargs = {k: v for k, v in merged.items() if k in _ext_keys}
-        ext_params_list.append(make_ground_truth_ext_params(**kwargs))
+        ext_params_list.append(adapter.build_ext_params(merged))
 
     # --- Build simulation parameters ---
     if sim_param_ranges is not None:
@@ -371,7 +303,9 @@ def simulate_grid(
         ]
         for p in sim_params_raw:
             p.setdefault("T_sim_max", float(t_sim_max))
-        sim_params_list = [make_ground_truth_sim_params(**p) for p in sim_params_raw]
+        sim_params_list = [
+            adapter.build_sim_params(p) for p in sim_params_raw
+        ]
     elif force_dynamic:
         tp = sim_time_params or {}
         t_min = float(tp.get("T_min", 0.0))
@@ -381,17 +315,17 @@ def simulate_grid(
             raise ValueError("T_max must be greater than T_min.")
         wall = float(tp.get("T_sim_max", t_sim_max))
         sim_params_list = [
-            {
+            adapter.build_sim_params({
                 "T_span": (t_min, t_max),
                 "T_eval": np.linspace(t_min, t_max, n_t),
                 "method": "BDF",
                 "T_sim_max": wall,
-            }
+            })
             for _ in ext_params_list
         ]
     else:
         sim_params_list = [
-            make_sim_params_for_w0(ep.get("w0", 0.0), T_sim_max=t_sim_max)
+            adapter.sim_params_for_w0(ep.get("w0", 0.0), t_sim_max=t_sim_max)
             for ep in ext_params_list
         ]
 
@@ -403,7 +337,9 @@ def simulate_grid(
 
     # --- Reduced model class per int_params combination ---
     reduced_model_list = [
-        model_params_only_flow(ip, param_keys_to_infer)
+        adapter.compose_model(
+            ip, param_keys_to_infer, model_class=model_class
+        )
         for ip in int_params_list
     ]
 

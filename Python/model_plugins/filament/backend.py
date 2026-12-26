@@ -1,0 +1,248 @@
+"""Qt-free subprocess backends for the viscoelastic-filament plugin.
+
+Generic remote workers resolve ``module:callable`` entries; these functions
+keep the legacy timeout, capture and progress semantics while accepting plain
+JSON-compatible payloads.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import math
+import signal
+import time
+import traceback
+from typing import Any, Callable, Dict
+
+import numpy as np
+
+from inference.optimizers import (
+    basinhopping_optimizer,
+    dual_annealing_optimizer,
+    dual_annealing_optimizer_three_pass,
+    identity_optimizer,
+)
+from inference.passes import PassSpec
+from inference.workflow import workflow_elastic_viscous_general
+
+
+_OPTIMIZERS = {
+    "identity_optimizer": identity_optimizer,
+    "basinhopping_optimizer": basinhopping_optimizer,
+    "dual_annealing_optimizer": dual_annealing_optimizer,
+    "dual_annealing_optimizer_three_pass": dual_annealing_optimizer_three_pass,
+}
+
+
+class SimulationTimeout(Exception):
+    pass
+
+
+class InferenceTimeout(Exception):
+    pass
+
+
+def _alarm_handler(signum, frame):
+    raise SimulationTimeout("Simulation exceeded T_sim_max and was aborted.")
+
+
+def _inference_alarm_handler(signum, frame):
+    raise InferenceTimeout("Inference exceeded its wall-clock limit and was aborted.")
+
+
+def _run_with_timeout(params, initial_kind, initial_position=None):
+    """Enforce T_sim_max as a wall-clock limit, including for root solves."""
+    from model_plugins.filament.adapter import default_adapter
+
+    timeout = max(1e-12, float(params.get("T_sim_max", 20.0)))
+    started = time.perf_counter()
+    old_handler = None
+    if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
+        old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+    try:
+        return default_adapter().simulate(
+            params, initial_kind, initial_position=initial_position
+        )
+    except Exception:
+        elapsed = time.perf_counter() - started
+        if elapsed >= timeout and hasattr(signal, "SIGALRM"):
+            raise SimulationTimeout(
+                "Simulation exceeded T_sim_max and was aborted."
+            ) from None
+        raise
+    finally:
+        if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
+            if old_handler is not None:
+                signal.signal(signal.SIGALRM, old_handler)
+
+
+def run_forward(payload: dict, progress: Callable[[str], None] | None = None):
+    """Backend entry point for a forward simulation request."""
+    params = dict(payload["params"])
+    initial_kind = payload.get("initial_kind", "Proximal bend")
+    raw_initial = payload.get("initial_position", payload.get("initial_state"))
+    if raw_initial is not None:
+        initial_position = np.asarray(raw_initial, dtype=float).ravel()
+    else:
+        initial_position = None
+
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+        result = _run_with_timeout(
+            params, initial_kind, initial_position=initial_position
+        )
+    try:
+        result.verbose = captured.getvalue().strip()
+    except Exception:
+        pass
+    return result
+
+
+def _make_data_filter(filter_kind):
+    """Build a data_filter callable(w0) -> bool from a kind string."""
+    if filter_kind == "w0_eq_0":
+        return lambda w0: w0 == 0.0
+    if filter_kind == "w0_gt_0":
+        return lambda w0: w0 != 0.0
+    if filter_kind == "all" or filter_kind is None:
+        return None
+    raise ValueError(f"Unknown data_filter kind: {filter_kind!r}")
+
+
+def _build_passes(passes_raw):
+    """Convert a list of pass dicts (JSON-serialisable) into PassSpec objects."""
+    if passes_raw is None:
+        return None
+    if not isinstance(passes_raw, list):
+        raise ValueError("'passes' must be a list.")
+    if not passes_raw:
+        raise ValueError("At least one inference pass is required.")
+
+    passes = []
+    for idx, p in enumerate(passes_raw):
+        if not isinstance(p, dict):
+            raise ValueError(f"Pass {idx + 1} must be a dict.")
+        name = str(p.get("name") or f"Pass {idx + 1}")
+        params = [str(x).strip() for x in p.get("params", []) if str(x).strip()]
+        if not params:
+            raise ValueError(f"Pass '{name}' has no parameters to infer.")
+        fixed = p.get("fixed_params", {}) or {}
+        if not isinstance(fixed, dict):
+            raise ValueError(f"Pass '{name}' fixed_params must be a dict.")
+        fixed_clean = {}
+        for key, value in fixed.items():
+            try:
+                fixed_clean[str(key)] = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Pass '{name}' fixed parameter {key!r} must be numeric."
+                ) from exc
+        passes.append(PassSpec(
+            name=name,
+            params=params,
+            data_filter=_make_data_filter(p.get("data_filter", "all")),
+            fixed_params=fixed_clean,
+        ))
+    return passes
+
+
+def _approx_tasks(int_ranges, ext_ranges):
+    n = 1
+    for values in (int_ranges or {}).values():
+        n *= max(1, len(values) if isinstance(values, (list, tuple)) else 1)
+    for values in (ext_ranges or {}).values():
+        n *= max(1, len(values) if isinstance(values, (list, tuple)) else 1)
+    return n
+
+
+def run_inference(config: dict, progress: Callable[[str], None] | None = None) -> dict:
+    """Backend entry point for one cancellable inverse workflow run."""
+    config = dict(config)
+    optimizer = _OPTIMIZERS.get(
+        config.get("optimizer", "basinhopping_optimizer"),
+        basinhopping_optimizer,
+    )
+    passes = _build_passes(config.get("passes", None))
+    compute_hessian = bool(config.get("compute_hessian", True))
+
+    int_ranges = config.get("int_param_ranges", None)
+    ext_ranges = config.get("ext_param_ranges", None)
+    base_int = config.get("base_int_params", None)
+    base_ext = config.get("base_ext_params", None)
+    initial_kind = config.get("initial_kind", "Straight")
+    force_dynamic = bool(config.get("dynamic", False))
+    sim_time_params = config.get("sim_time_params", None)
+    t_sim_max = float(config.get("t_sim_max", 300.0))
+    initial_guess = config.get("initial_guess", None)
+
+    def emit(text):
+        if progress is not None:
+            progress(text)
+
+    n_tasks = max(1, _approx_tasks(int_ranges, ext_ranges))
+    n_passes = max(1, len(passes) if passes is not None else 2)
+    timeout = max(60.0, t_sim_max * n_tasks * n_passes * 2.0)
+
+    captured = io.StringIO()
+    old_handler = None
+    if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
+        old_handler = signal.signal(signal.SIGALRM, _inference_alarm_handler)
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+    try:
+        emit("Starting inference request...")
+        with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+            result = workflow_elastic_viscous_general(
+                int_param_ranges=int_ranges,
+                ext_param_ranges=ext_ranges,
+                elastic_params_list=config.get("elastic_params", ["Sp4"]),
+                viscous_params_list=config.get("viscous_params", ["tau_b"]),
+                passes=passes,
+                optimizer=optimizer,
+                optimizer_kwargs=config.get("optimizer_kwargs", None),
+                compute_hessian=compute_hessian,
+                n_jobs_per_pass=config.get("n_jobs_per_pass", -1),
+                n_jobs_simulation=config.get("n_jobs_simulation", 1),
+                n_jobs_inference=config.get("n_jobs_inference", 1),
+                checkpoint_str=config.get(
+                    "checkpoint_str", "./checkpoints_inverse"
+                ),
+                initial_guess=initial_guess,
+                base_int_params=base_int,
+                base_ext_params=base_ext,
+                initial_kind=initial_kind,
+                force_dynamic=force_dynamic,
+                sim_time_params=sim_time_params,
+                t_sim_max=t_sim_max,
+                progress_callback=emit,
+            )
+    finally:
+        if hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer"):
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
+            if old_handler is not None:
+                signal.signal(signal.SIGALRM, old_handler)
+
+    gui_result = {
+        "results_summary": result.get("results_summary", []),
+        "int_param_ranges": result.get("int_param_ranges"),
+        "ext_param_ranges": result.get("ext_param_ranges"),
+        "inference_mode": "single_inference",
+        "passed": result.get("passed", 0),
+        "failed": result.get("failed", 0),
+        "log": captured.getvalue(),
+    }
+    emit(
+        f"Inference finished: passed {gui_result['passed']}, "
+        f"failed {gui_result['failed']}."
+    )
+    return gui_result
+
+
+__all__ = [
+    "SimulationTimeout",
+    "InferenceTimeout",
+    "run_forward",
+    "run_inference",
+]

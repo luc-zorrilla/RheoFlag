@@ -1,18 +1,14 @@
 """Background inference execution in a cancellable subprocess."""
 
-from pathlib import Path
-
-from gui_common.workers import FramedSubprocessController
-
-_REMOTE_SCRIPT = Path(__file__).resolve().parent / "remote_inference.py"
+from gui_common.workers import BackendJobController
+from model_plugins.filament import FILAMENT_INFERENCE_BACKEND_ENTRY
 
 
-class InferenceController(FramedSubprocessController):
+class InferenceController(BackendJobController):
     """Runs the latest inference request in an isolated subprocess."""
 
-    def __init__(self, parent=None):
-        super().__init__(_REMOTE_SCRIPT, parent)
+    def __init__(self, parent=None, backend_entry: str | None = None):
+        super().__init__(backend_entry or FILAMENT_INFERENCE_BACKEND_ENTRY, parent)
 
     def request(self, config: dict):
-        seq = self._next_seq()
-        self._enqueue(seq, {"config": dict(config)})
+        return self.request_payload({"config": dict(config)})

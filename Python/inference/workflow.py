@@ -23,7 +23,6 @@ from inference.engine import InferenceEngine, InferenceResult
 from inference.optimizers import basinhopping_optimizer
 from inference.passes import (
     PassSpec,
-    elastic_viscous_passes,
     run_passes,
     single_pass,
 )
@@ -167,6 +166,14 @@ def _rel_error(true_value: float, inferred_value: float) -> Optional[float]:
     return abs(inferred_value - true_value) / abs(true_value)
 
 
+def _resolve_model_adapter(model_adapter=None):
+    if model_adapter is not None:
+        return model_adapter
+    from model_plugins import get_model_adapter
+
+    return get_model_adapter()
+
+
 def infer_grid(
     dataset: GroundTruthDataset,
     pass_specs: List[PassSpec],
@@ -174,6 +181,7 @@ def infer_grid(
     initial_guess: Optional[Dict[str, float]] = None,
     rel_error_threshold: float = 0.1,
     progress_callback: Optional[Callable[[str], None]] = None,
+    model_adapter: Any = None,
 ) -> ResultsTable:
     """Run inference over every internal-parameter combination in a dataset.
 
@@ -195,9 +203,9 @@ def infer_grid(
     Returns:
         A :class:`ResultsTable` with one row per (int_idx, ext_idx, param).
     """
-    from models.filament import ViscoElasticFilament_FlowParams_ScalarBending
+    adapter = _resolve_model_adapter(model_adapter)
 
-    engine_kwargs = engine_kwargs or {}
+    engine_kwargs = dict(engine_kwargs or {})
     optimizer = engine_kwargs.pop("optimizer", basinhopping_optimizer)
     compute_hessian = engine_kwargs.pop("compute_hessian", False)
     n_jobs = engine_kwargs.pop("n_jobs", 1)
@@ -205,7 +213,7 @@ def infer_grid(
 
     # Normalize pass_specs to a flat list of PassSpec (accept nested lists)
     if pass_specs is None:
-        pass_specs = elastic_viscous_passes(["Sp4"], ["tau_b"])
+        pass_specs = adapter.default_pass_specs()
     pass_specs = [
         ps for spec in pass_specs for ps in (spec if isinstance(spec, (list, tuple)) else [spec])
     ]
@@ -231,16 +239,14 @@ def infer_grid(
 
     # Build initial guess (once)
     if initial_guess is None:
-        initial_guess = {
-            p: (1e-1 if p.startswith("Sp") else 0.0) for p in all_param_keys
-        }
+        initial_guess = dict(adapter.default_initial_guess(all_param_keys))
 
     def _build_engine(entries):
         gt_list = [e.ground_truth for e in entries]
         ext_list = [e.ext_params for e in entries]
         sim_list = [e.sim_params for e in entries]
         return InferenceEngine(
-            model_class=ViscoElasticFilament_FlowParams_ScalarBending,
+            model_class=adapter.model_class(),
             ground_truths=gt_list,
             ext_params_list=ext_list,
             sim_params_list=sim_list,
@@ -249,6 +255,7 @@ def infer_grid(
             optimizer_kwargs=optimizer_kwargs,
             compute_hessian=compute_hessian,
             n_jobs=n_jobs,
+            bounds_fn=getattr(adapter, "bounds", None),
         )
 
     def _run_and_merge(entries, int_params):
@@ -385,6 +392,7 @@ def run_workflow(
     sim_time_params: Optional[Dict[str, Any]] = None,
     t_sim_max: float = 300.0,
     progress_callback: Optional[Callable[[str], None]] = None,
+    model_adapter: Any = None,
 ) -> Dict[str, Any]:
     """Run simulation + inference and return results plus a flat ResultsTable.
 
@@ -398,13 +406,13 @@ def run_workflow(
         - results_table_rows: list of row dicts (for GUI compatibility)
         - passed / failed counts
     """
-    from models.filament import ViscoElasticFilament_FlowParams_ScalarBending
+    adapter = _resolve_model_adapter(model_adapter)
 
     if model_class is None:
-        model_class = ViscoElasticFilament_FlowParams_ScalarBending
+        model_class = adapter.model_class()
 
     if pass_specs is None:
-        pass_specs = elastic_viscous_passes(["Sp4"], ["tau_b"])
+        pass_specs = adapter.default_pass_specs()
 
     # --- Phase 1: simulate once ---
     if progress_callback is not None:
@@ -422,6 +430,7 @@ def run_workflow(
         sim_time_params=sim_time_params,
         t_sim_max=t_sim_max,
         progress_callback=progress_callback,
+        model_adapter=adapter,
     )
     if progress_callback is not None:
         progress_callback(
@@ -444,6 +453,7 @@ def run_workflow(
         initial_guess=initial_guess,
         rel_error_threshold=rel_error_threshold,
         progress_callback=progress_callback,
+        model_adapter=adapter,
     )
     if progress_callback is not None:
         progress_callback("Inference complete.")
@@ -488,6 +498,7 @@ def workflow_elastic_viscous_general(
     sim_time_params: Optional[Dict[str, Any]] = None,
     t_sim_max: float = 300.0,
     progress_callback: Optional[Callable[[str], None]] = None,
+    model_adapter: Any = None,
 ):
     """Backward-compatible wrapper around :func:`run_workflow`.
 
@@ -496,12 +507,36 @@ def workflow_elastic_viscous_general(
     covariance/hess_inv/trajectory/optimizer_result/param_keys) so existing
     figure and GUI code keeps working.
     """
-    if elastic_params_list is None:
-        elastic_params_list = ["Sp4"]
-    if viscous_params_list is None:
-        viscous_params_list = ["tau_b"]
+    adapter = _resolve_model_adapter(model_adapter)
     if passes is None:
-        passes = elastic_viscous_passes(elastic_params_list, viscous_params_list)
+        default_passes = list(adapter.default_pass_specs())
+        if elastic_params_list is None and viscous_params_list is None:
+            passes = default_passes
+        else:
+            if elastic_params_list is None:
+                elastic_params_list = (
+                    list(default_passes[0].params) if default_passes
+                    else list(viscous_params_list or [])
+                )
+            if viscous_params_list is None:
+                viscous_params_list = (
+                    list(default_passes[1].params)
+                    if len(default_passes) > 1
+                    else list(elastic_params_list or [])
+                )
+            from inference.passes import elastic_viscous_passes
+
+            passes = elastic_viscous_passes(
+                elastic_params_list, viscous_params_list
+            )
+    if elastic_params_list is None:
+        elastic_params_list = (
+            list(passes[0].params) if passes else []
+        )
+    if viscous_params_list is None:
+        viscous_params_list = (
+            list(passes[-1].params) if len(passes) > 1 else []
+        )
 
     out = run_workflow(
         int_param_ranges=int_param_ranges,
@@ -521,6 +556,7 @@ def workflow_elastic_viscous_general(
         sim_time_params=sim_time_params,
         t_sim_max=t_sim_max,
         progress_callback=progress_callback,
+        model_adapter=adapter,
     )
 
     # Rebuild old-style results_summary: one entry per (int_idx, ext_idx).
@@ -572,10 +608,12 @@ def workflow_elastic_viscous_simulation(
     param_keys_to_infer: list = None,
     n_jobs_simulation: int = 1,
     checkpoint_str: str = "./test_checkpoints_simulations_only",
+    model_adapter: Any = None,
 ) -> Dict[str, Any]:
     """Backward-compatible wrapper around :func:`simulate_grid`."""
     dataset = simulate_grid(
         model_class=None,
+        model_adapter=_resolve_model_adapter(model_adapter),
         int_param_ranges=int_param_ranges,
         ext_param_ranges=ext_param_ranges,
         param_keys_to_infer=param_keys_to_infer,

@@ -52,6 +52,27 @@ Python/
 └── requirements.txt
 ```
 
+## Architecture
+
+The codebase is layered so additional mathematical models can reuse the GUI
+without copying a window implementation:
+
+- **`model_api/`** — Qt-free contracts for parameter schemas, simulation
+  requests/traces, model adapters and forward/inverse GUI plugins.
+- **`model_plugins/`** — model registry. `get_model_adapter()` lazily loads
+  Qt-free model bindings; `get_forward_plugin()` / `get_inverse_plugin()`
+  return the GUI contribution. The viscoelastic filament implementation lives
+  in `model_plugins/filament/` (`adapter.py`, `backend.py`, `plugin.py`).
+- **`gui_common/`** — reusable Qt/PyQtGraph infrastructure, including shared
+  parameter panels, plot settings, workers, script handling, and the generic
+  `ForwardWindow` / `InverseWindow` shells driven by model plugins.
+- **`forward/forward_gui/`** and **`inference/inverse_gui/`** — filament GUI
+  entry points and thin compatibility wrappers around the generic shells;
+  their themes and schema helpers re-export the shared implementations.
+
+Model physics, inference and backend adapters stay Qt-free; model-specific
+widgets, views and rendering are contributed by the plugin's GUI module.
+
 ## Forward simulation
 
 Generate a cached ground-truth dataset over a grid of internal × external parameters:

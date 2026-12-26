@@ -29,9 +29,19 @@ class FramedSubprocessController(QObject):
     cancelled = Signal(int)
     progress = Signal(str)
 
-    def __init__(self, remote_script, parent=None):
+    def __init__(self, remote_script=None, parent=None, *,
+                 backend_entry: str | None = None):
         super().__init__(parent)
-        self._remote_script = Path(remote_script)
+        self._remote_script = (
+            Path(remote_script) if remote_script is not None else None
+        )
+        self._backend_entry = (
+            str(backend_entry).strip() if backend_entry is not None else None
+        )
+        if self._backend_entry is None and self._remote_script is None:
+            raise ValueError(
+                "A remote script or a backend_entry is required."
+            )
         self._code_dir = Path(__file__).resolve().parent.parent
         self._process = None
         self._seq = 0
@@ -103,7 +113,14 @@ class FramedSubprocessController(QObject):
                 p, code, status
             )
         )
-        process.start(sys.executable, ["-u", str(self._remote_script)])
+        if self._backend_entry is not None:
+            runner = Path(__file__).resolve().parent / "remote_worker.py"
+            args = [
+                sys.executable, "-u", str(runner), self._backend_entry,
+            ]
+        else:
+            args = [sys.executable, "-u", str(self._remote_script)]
+        process.start(args[0], args[1:])
         if not process.waitForStarted(2000):
             self._process = None
             self._busy = False
@@ -202,3 +219,15 @@ class FramedSubprocessController(QObject):
             self.finished.emit(seq, result)
         else:
             self.failed.emit(seq, error or "Unknown subprocess error.")
+
+
+class BackendJobController(FramedSubprocessController):
+    """Small generic controller for a model backend ``module:callable`` entry."""
+
+    def __init__(self, backend_entry: str, parent=None):
+        super().__init__(parent=parent, backend_entry=backend_entry)
+
+    def request_payload(self, payload: dict):
+        seq = self._next_seq()
+        self._enqueue(seq, dict(payload))
+        return seq

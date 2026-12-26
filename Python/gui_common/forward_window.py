@@ -247,6 +247,12 @@ class ForwardWindow(QMainWindow):
             "**Output Transformation:**", font_px=13
         ))
         self.view_mode = QComboBox()
+        self.view_mode.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.view_mode.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
         self.view_mode.setCurrentText(
             str(getattr(self.plugin, "default_view", "") or "")
         )
@@ -257,6 +263,7 @@ class ForwardWindow(QMainWindow):
             "scripts also appear here.",
         )
         self.view_mode.setToolTip(md_latex(tooltip, font_px=13))
+        self._update_view_mode_width()
         control_bar.addWidget(self.view_mode)
         create_controls = getattr(self.plugin, "create_view_controls", None)
         if callable(create_controls):
@@ -594,6 +601,11 @@ class ForwardWindow(QMainWindow):
             self.view_mode.blockSignals(False)
         return True
 
+    def _update_view_mode_width(self):
+        """Size the output-transformation dropdown to its widest entry."""
+        width = max(70, self.view_mode.sizeHint().width())
+        self.view_mode.setFixedWidth(width)
+
     def _sync_view_modes(self):
         """Keep the output-view selector in sync with trace and scripts.
 
@@ -607,6 +619,7 @@ class ForwardWindow(QMainWindow):
             for idx in range(self.view_mode.count())
         ]
         if existing_items == desired_items:
+            self._update_view_mode_width()
             return None
         current = self._current_view_key()
         fallback = None
@@ -629,6 +642,7 @@ class ForwardWindow(QMainWindow):
                     fallback = default_view
         finally:
             self.view_mode.blockSignals(False)
+        self._update_view_mode_width()
         return fallback
 
     def _update_export_actions(self):
@@ -780,6 +794,7 @@ class ForwardWindow(QMainWindow):
         target = self.plot_settings.target(key)
         if target is None:
             return
+        _mode, role = self._split_target_key(key)
         try:
             if role != "main":
                 target.plot.setAspectLocked(False)
@@ -1863,6 +1878,11 @@ class ForwardWindow(QMainWindow):
             fallback_unit = bool(fallback_hook(self, key))
         else:
             fallback_unit = role == "main"
+        if bounds is None and (state.x_log or state.y_log):
+            # A no-data plot (for example a one-frame secondary time axis)
+            # would otherwise retain linear plot coordinates after switching
+            # to a logarithmic scale.
+            fallback_unit = True
         return self.plot_workspace.fit_target(
             key,
             state,
@@ -2074,6 +2094,7 @@ class ForwardWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._update_view_mode_width()
         if (
             getattr(self, "_paused_by_hide", False)
             and self.trace is not None

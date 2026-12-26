@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
+from pyqtgraph.graphicsItems.LegendItem import ItemSample, drawSymbol
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
@@ -113,6 +114,74 @@ _SIM_IDLE_STYLE = PRIMARY_ACTION_STYLE
 _SIM_RUNNING_STYLE = STOP_ACTION_STYLE
 
 
+class _TraceLegendSample(ItemSample):
+    """Legend swatch drawn from the same style options as the actual trace.
+
+    PyQtGraph's default :class:`ItemSample` reads symbol style from the child
+    ``scatter.opts``.  Before a curve has received data, that child still holds
+    its default purple brush even though the ``PlotDataItem`` itself is already
+    configured with the real trace colour.  Reading the item's own options here
+    keeps the legend representation identical to the rendered trace.
+    """
+
+    def paint(self, painter, *args):
+        item = self.item
+        opts = getattr(item, "opts", {}) or {}
+        if opts.get("antialias"):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not item.isVisible():
+            super().paint(painter, *args)
+            return
+
+        if not isinstance(item, pg.ScatterPlotItem):
+            pen = opts.get("pen")
+            if pen is not None:
+                painter.setPen(pg.mkPen(pen))
+                painter.drawLine(0, 11, 20, 11)
+            if (
+                opts.get("fillLevel", None) is not None
+                and opts.get("fillBrush", None) is not None
+            ):
+                painter.setBrush(pg.mkBrush(opts["fillBrush"]))
+                painter.setPen(pg.mkPen(opts["pen"]))
+                painter.drawPolygon(QPolygonF([
+                    QPointF(2, 18), QPointF(18, 2), QPointF(18, 18),
+                ]))
+            symbol = opts.get("symbol")
+            if symbol is not None:
+                size = opts.get("symbolSize", 10)
+                symbol_pen = opts.get("symbolPen", opts.get("pen"))
+                symbol_brush = opts.get("symbolBrush", opts.get("pen"))
+                painter.save()
+                try:
+                    painter.translate(10, 10)
+                    drawSymbol(
+                        painter,
+                        symbol,
+                        size,
+                        pg.mkPen(symbol_pen),
+                        pg.mkBrush(symbol_brush),
+                    )
+                finally:
+                    painter.restore()
+            return
+
+        symbol = opts.get("symbol", "o")
+        if symbol is not None:
+            painter.save()
+            try:
+                painter.translate(10, 10)
+                drawSymbol(
+                    painter,
+                    symbol,
+                    opts.get("size", 10),
+                    pg.mkPen(opts.get("pen")),
+                    pg.mkBrush(opts.get("brush")),
+                )
+            finally:
+                painter.restore()
+
+
 def _rich_label(markdown_text: str, font_px: int = 14, color: str = TEXT) -> QLabel:
     label = QLabel()
     label.setTextFormat(Qt.TextFormat.RichText)
@@ -208,7 +277,6 @@ class MainWindow(QMainWindow):
         self._play_speed = 1.0
         self._play_accumulator = 0.0
         self._last_play_time = None
-        self._trace_panel_flow = None
         self._paused_by_hide = False
         self._trace_dense = False
         self._displayed_initial_x0 = None
@@ -1166,6 +1234,7 @@ class MainWindow(QMainWindow):
                 state = self.plot_settings.state(target_key)
                 state.saved_x_range = None
                 state.saved_y_range = None
+        self._refresh_legend_samples()
 
     def _open_plot_settings(self, *_args):
         mode = self._current_view_key()
@@ -1307,7 +1376,6 @@ class MainWindow(QMainWindow):
             self._on_view_changed()
         else:
             self._sync_pca_controls()
-            self._update_flow_dial()
         self._show_status("Parameters reset to defaults.", 4000)
 
     def _on_params_changed(self, *_args):
@@ -1335,8 +1403,6 @@ class MainWindow(QMainWindow):
             self.initial_control.set_N(current_N, emit=False)
             # Displayed initial shape is deferred until the next simulation
             # finishes or a trace is imported.
-        if self.trace is not None:
-            self._update_flow_dial()
         if self.controller.is_busy:
             self._show_status(
                 "Parameters changed — simulation still running "
@@ -1762,17 +1828,10 @@ class MainWindow(QMainWindow):
         self._play_accumulator = 0.0
         self._last_play_time = None
         self._trace_dense = trace.time.shape[0] > 300
-        self._trace_panel_flow = {}
         self._transform_results.clear()
         self.custom_result = None
         self.custom_error = None
         self._custom_curves_key = None
-        for key in ("A", "w0", "psi", "T_min"):
-            try:
-                value = float(self.panel.value(key))
-            except (TypeError, ValueError):
-                value = 0.0
-            self._trace_panel_flow[key] = value if math.isfinite(value) else 0.0
         self.anim_timer.stop()
         self.playing = not trace.static
         self._set_warning(getattr(trace, "warning", None))
@@ -2401,16 +2460,17 @@ class MainWindow(QMainWindow):
                 ))
         for item, name in main_entries:
             try:
-                self.main_legend.addItem(item, name)
+                self.main_legend.addItem(_TraceLegendSample(item), name)
             except Exception:
                 pass
         for item, name in secondary_entries:
             try:
-                self.secondary_legend.addItem(item, name)
+                self.secondary_legend.addItem(_TraceLegendSample(item), name)
             except Exception:
                 pass
         self.main_legend.setVisible(bool(main_entries))
         self.secondary_legend.setVisible(bool(secondary_entries))
+        self._refresh_legend_samples()
 
         self._sync_pca_controls()
 
@@ -2852,33 +2912,14 @@ class MainWindow(QMainWindow):
 
         trace = self.trace
         trace_params = dict(getattr(trace, "params", {}) or {})
-        current_panel = {}
-        for key in ("A", "w0", "psi", "T_min"):
-            raw = self.panel.value(key)
-            try:
-                val = float(raw)
-            except (TypeError, ValueError):
-                val = 0.0
-            current_panel[key] = val if math.isfinite(val) else 0.0
-        snapshot = getattr(self, "_trace_panel_flow", None)
-        panel_edited = snapshot is None or any(
-            abs(current_panel[key] - snapshot.get(key, 0.0)) > 1e-15
-            for key in current_panel
-        )
 
         def _param(key, default=0.0):
-            if panel_edited:
-                return current_panel.get(key, float(default))
             raw = trace_params.get(key)
-            if raw is None:
-                return current_panel.get(key, float(default))
             try:
                 val = float(raw)
             except (TypeError, ValueError):
-                return current_panel.get(key, float(default))
-            return val if math.isfinite(val) else current_panel.get(
-                key, float(default)
-            )
+                return float(default)
+            return val if math.isfinite(val) else float(default)
 
         frame = min(max(self.frame, 0), max(0, trace.nodes.shape[0] - 1))
         time_value = float(trace.time[frame]) if trace.time.size else 0.0
@@ -2906,6 +2947,15 @@ class MainWindow(QMainWindow):
         t_min = _param("T_min", 0.0)
         dimmed = bool(self.playing) or (time_value > t_min + 1e-12)
         dial.set_live_flow(live_angle, dimmed, scale=live_scale)
+
+    def _refresh_legend_samples(self):
+        """Repaint legend swatches after trace data or styling changes."""
+        for legend in (self.main_legend, self.secondary_legend):
+            for sample, _label in getattr(legend, "items", []):
+                try:
+                    sample.update()
+                except Exception:
+                    pass
 
     # ------------------------------------------------------------ rendering
     def _render(self):
@@ -3107,6 +3157,7 @@ class MainWindow(QMainWindow):
                 self.frame_slider.blockSignals(False)
 
         self._update_flow_dial()
+        self._refresh_legend_samples()
 
     # ------------------------------------------------------------ lifecycle
     def hideEvent(self, event):

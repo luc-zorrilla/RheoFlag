@@ -9,11 +9,11 @@ from PySide6.QtWidgets import QSlider
 from ..markdown_math import md_latex
 from ..theme import (
     AXIS_COLOR,
-    BLUE,
     BORDER,
     BORDER_HOVER,
     MUTED,
     ORANGE,
+    PURPLE,
     TEXT,
 )
 
@@ -25,8 +25,8 @@ class FlowDirectionDial(QSlider):
     psi = (-pi ... +pi), with +pi excluded (the top tick corresponds to the
     angle just below +pi). The dial wraps around continuously.
 
-    A second, differently coloured arrow can show the instantaneous external
-    flow direction (``set_live_flow``) without changing the slider value.
+    A second, purple arrow can show the instantaneous external flow direction
+    (``set_live_flow``) without changing the slider value.
     """
 
     def __init__(self, parent=None):
@@ -38,8 +38,8 @@ class FlowDirectionDial(QSlider):
         self._dimmed = False
         self.setToolTip(md_latex(
             "Drag on the circle to set the starting flow direction $\\psi$ "
-            "(orange arrow). The blue arrow shows the instantaneous external "
-            "flow direction when it is available.",
+            "(orange arrow). The purple arrow shows the instantaneous "
+            "external flow direction when it is available.",
             font_px=13,
         ))
 
@@ -220,7 +220,7 @@ class FlowDirectionDial(QSlider):
         # scaled by the relative flow amplitude so the direction change through
         # zero is smooth.  The psi arrow above always keeps unit norm.
         if self._live_angle is not None and self._live_scale > 1e-4:
-            live_color = QColor(BLUE)
+            live_color = QColor(PURPLE)
             live_color.setAlpha(175 if self._dimmed else 255)
             live_len = radius * 0.98 * self._live_scale
             lx, ly = self._draw_arrow(

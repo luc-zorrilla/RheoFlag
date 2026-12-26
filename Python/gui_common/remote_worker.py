@@ -19,6 +19,13 @@ import json
 import pickle
 import sys
 import traceback
+from pathlib import Path
+
+# Make sure the project Python root is importable when this file is executed
+# as a script (sys.path[0] is gui_common, not the project root).
+CODE_DIR = Path(__file__).resolve().parent.parent
+if str(CODE_DIR) not in sys.path:
+    sys.path.insert(0, str(CODE_DIR))
 
 
 def load_entry(entry: str):

@@ -1,7 +1,10 @@
 """Qt-free architecture contract checks for the generic plugin layers."""
 
+import base64
 import json
+import math
 import os
+import pickle
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +35,81 @@ def _run_qt_free(code: str) -> str:
         check=True,
     )
     return result.stdout.strip()
+
+
+def _run_worker_without_pythonpath(entry: str, payload: dict):
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    worker = PYTHON_DIR / "gui_common" / "remote_worker.py"
+    return subprocess.run(
+        [sys.executable, "-u", str(worker), entry],
+        cwd=str(PYTHON_DIR),
+        env=env,
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_remote_worker_runs_forward_backend_without_pythonpath():
+    payload = {
+        "params": {
+            "N": 10,
+            "Sp4": 1.0,
+            "k0": 1e12,
+            "Beta": 0.0,
+            "tau_b": 0.0,
+            "tau_s": 0.0,
+            "gamma": 2.0,
+            "A": 1e-3,
+            "w0": 0.0,
+            "psi": math.pi / 2.0,
+            "T_min": 0.0,
+            "T_max": 10.0,
+            "N_T": 200,
+            "dT": 10.0 / 199.0,
+            "T_sim_max": 20.0,
+            "solver_method": "hybr",
+            "solver_tol": 1e-8,
+            "solver_work_limit": 0,
+            "solver_rtol": 1e-3,
+            "solver_atol": 1e-6,
+            "solver_max_step": 0.0,
+            "solver_first_step": 0.0,
+            "dynamic": False,
+        },
+        "initial_kind": "Straight",
+        "initial_position": None,
+        "metadata": {},
+    }
+    result = _run_worker_without_pythonpath(
+        "model_plugins.filament.backend:run_forward", payload
+    )
+
+    assert result.returncode == 0, result.stderr
+    result_line = next(
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("__RESULT__")
+    )
+    trace = pickle.loads(
+        base64.b64decode(result_line[len("__RESULT__"):])
+    )
+    assert trace.frame_count() == 1
+    assert trace.static is True
+
+
+def test_remote_worker_imports_inverse_backend_without_pythonpath():
+    result = _run_worker_without_pythonpath(
+        "model_plugins.filament.backend:run_inference",
+        {"passes": []},
+    )
+
+    assert result.returncode == 1
+    assert "ModuleNotFoundError" not in result.stderr
+    assert "At least one inference pass is required." in result.stderr
 
 
 def test_inference_config_is_model_independent():

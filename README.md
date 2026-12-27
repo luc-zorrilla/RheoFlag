@@ -11,7 +11,6 @@ The repository is organized as follows:
   - `live_filament_app.py`, `live_gui/` - GUI applications (PySide6/pyqtgraph)
   - `live_gui_inverse/` - Inverse problem GUI applications
   - `requirements.txt`, `rheoflag/` - Package code and CLI
-  - `tests/` - Test files for inference and models
 
 - **Julia/** - Julia implementations and examples
   - `src/` - 17 Julia source files (RheoFlag.jl, analysis.jl, flow.jl, simulate.jl, etc.)

@@ -7,6 +7,7 @@ only the filament parameter controls, view/render hooks and workflow mappings.
 
 from __future__ import annotations
 
+import itertools
 import math
 from pathlib import Path
 
@@ -45,6 +46,7 @@ from forward.forward_gui.theme import (
 from forward.forward_gui.widgets.direction_dial import FlowDirectionDial
 from forward.forward_gui.widgets.initial_position import InitialPositionControl
 from forward.forward_gui.widgets.mode_switch import SimulationModeControl
+from model_api.plugin import BatchActionSpec
 from model_api.trace import PlotTargetSpec, SimulationRequest
 from model_plugins.filament import (
     FILAMENT_BACKEND_ENTRY,
@@ -162,6 +164,11 @@ class FilamentForwardPlugin:
         control_bar.addWidget(host.pca_controls)
 
     def initialize_plots(self, host, ax_main, ax_secondary):
+        host.tip = None
+        host.pca = None
+        host._pca_error = None
+        host.fourier = None
+        host._displayed_initial_x0 = None
         host._plot_text.set_axis_label(ax_main, "bottom", r"$x$")
         host._plot_text.set_axis_label(ax_main, "left", r"$y$")
         host._plot_text.set_title(ax_main, "**Filament shape**")
@@ -242,7 +249,30 @@ class FilamentForwardPlugin:
         )
 
     def connect_panel_controls(self, host, panel):
+        host.mode_control.changed.connect(host._on_simulation_mode_changed)
+        host.initial_control.changed.connect(
+            lambda *_args: self._on_initial_control_changed(host)
+        )
+        host.initial_control.current_frame_requested.connect(
+            lambda *_args: self.use_current_frame_as_initial(host)
+        )
         host.pca_modes.valueChanged.connect(host._on_view_controls_changed)
+
+    def _on_initial_control_changed(self, host):
+        host._clear_verbose_idle()
+        error, notice = self.initial_feedback(host)
+        if error:
+            error_text = str(error).replace("`", "'")
+            host._show_status(
+                f"Initial-position script error: {error_text[:300]}", 8000
+            )
+        elif notice:
+            host._show_status(str(notice), 6000)
+        else:
+            host._show_status("Initial position updated.", 4000)
+
+    def initial_feedback(self, host):
+        return host.initial_control.error, host.initial_control.notice
 
     def after_ui_ready(self, host):
         host._last_N = int(round(float(host.panel.value("N"))))
@@ -455,10 +485,7 @@ class FilamentForwardPlugin:
         host.fourier = spatial_fourier(trace.nodes)
         host._displayed_initial_x0 = self.initial_x0_from_trace(host, trace)
         self.refresh_initial_curve(host)
-        self.refresh_tip_curves(host)
-
-    def refresh_trace_curves(self, host):
-        self.refresh_tip_curves(host)
+        self.refresh_trace_curves(host)
 
     def ensure_view_data(self, host, mode):
         if mode == "PCA":
@@ -497,7 +524,7 @@ class FilamentForwardPlugin:
         else:
             host.initial_curve.setData([], [])
 
-    def refresh_tip_curves(self, host):
+    def refresh_trace_curves(self, host):
         if host.trace is None or host.tip is None:
             host._clear_curve(host.tip_x_curve)
             host._clear_curve(host.tip_y_curve)
@@ -1192,6 +1219,199 @@ class FilamentInversePlugin:
         by_key = {spec.key: spec for spec in PARAM_SPECS}
         return [by_key[key] for key in keys if key in by_key]
 
+    def batch_actions(self, kind):
+        if str(kind or "") != "sim":
+            return ()
+        return (
+            BatchActionSpec(
+                key="optimal",
+                label="Optimal",
+                tooltip=(
+                    "Rebuild one simulation row per external condition using "
+                    "an optimal frequency-adapted time grid (T_min=10/w0, "
+                    "T_max=20/w0, N_T=101) and pair the batches 1-to-1."
+                ),
+            ),
+        )
+
+    def _external_w0_values(self, host):
+        problem, ext = host._batch_state("ext")
+        if problem:
+            raise ValueError(problem)
+        if ext.get("mode") == "rows":
+            rows = ext.get("rows") or []
+            return [float(row.get("w0", 0.0)) for row in rows]
+        ranges = ext.get("ranges") or {}
+        specs = host._batch_specs("ext")
+        if not specs:
+            return []
+        value_lists = []
+        w0_index = None
+        for idx, spec in enumerate(specs):
+            values = ranges.get(spec.key)
+            if not isinstance(values, (list, tuple)) or not values:
+                values = [getattr(spec, "default", 0.0)]
+            value_lists.append(list(values))
+            if spec.key == "w0":
+                w0_index = idx
+        w0_values = []
+        for combo in itertools.product(*value_lists):
+            w0_values.append(
+                float(combo[w0_index]) if w0_index is not None else 0.0
+            )
+        return w0_values
+
+    def run_batch_action(self, host, kind, action):
+        if str(kind or "") != "sim" or str(action or "") != "optimal":
+            raise ValueError(f"Unknown batch action {action!r} for {kind!r}.")
+        w0_values = self._external_w0_values(host)
+        if not w0_values:
+            raise ValueError("the external batch is empty.")
+        base_row = host._default_batch_row("sim")
+        rows = [
+            dict(row) for row in (
+                self.optimal_simulation_rows(w0_values, base_row=base_row)
+                or []
+            )
+            if isinstance(row, dict)
+        ]
+        if not rows:
+            raise ValueError("no simulation rows were produced.")
+        return {
+            "rows": rows,
+            "combine_mode": "one_to_one",
+            "message": (
+                f"Built {len(rows)} optimal simulation row(s) for external "
+                "w0 = "
+                f"{', '.join(host._format_scan_value(v) for v in w0_values)}"
+                "; combination set to 1-to-1."
+            ),
+        }
+
+    def validate_batch(self, host, kind, mode, ranges=None, rows=None,
+                       label=""):
+        label = str(label or (
+            "External batch" if kind == "ext" else "Simulation batch"
+        ))
+        if kind == "ext":
+            if mode == "rows":
+                return self._validate_external_rows(rows or [], label)
+            values = []
+            for key in ("A", "w0"):
+                if key in (ranges or {}):
+                    for value in ranges[key]:
+                        values.append((key, value))
+            for key, value in values:
+                val = float(value)
+                if val < 0.0:
+                    return f"{label}: {key} must be non-negative."
+            return None
+
+        if mode == "rows":
+            for idx, row in enumerate(rows or [], start=1):
+                problem = self._validate_simulation_row(
+                    row, label=label, row_no=idx
+                )
+                if problem:
+                    return problem
+            return None
+        rng = dict(ranges or {})
+        if "N_T" in rng:
+            for value in rng["N_T"]:
+                try:
+                    n_val = float(value)
+                except (TypeError, ValueError):
+                    return f"{label}.N_T must be numeric."
+                if abs(n_val - round(n_val)) > 1e-9:
+                    return f"{label}.N_T must be an integer."
+                if int(round(n_val)) < 2:
+                    return f"{label}.N_T must be at least 2."
+        if "T_sim_max" in rng:
+            for value in rng["T_sim_max"]:
+                wall = float(value)
+                if not np.isfinite(wall) or wall <= 0.0:
+                    return (
+                        f"{label}.T_sim_max must be a positive finite number."
+                    )
+        if "T_min" in rng and "T_max" in rng:
+            # All Cartesian-product combinations are valid iff the smallest
+            # T_max is greater than the largest T_min.
+            if min(float(v) for v in rng["T_max"]) <= max(
+                float(v) for v in rng["T_min"]
+            ):
+                return f"{label}: T_max must be greater than T_min."
+        return None
+
+    @staticmethod
+    def _validate_external_rows(rows, label="External batch"):
+        for r, row in enumerate(rows, start=1):
+            if "w0" in row:
+                try:
+                    w0 = float(row["w0"])
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"{label}: row {r} w0 must be a number."
+                    ) from None
+                if not np.isfinite(w0):
+                    raise ValueError(
+                        f"{label}: row {r} w0 must be finite."
+                    )
+                if w0 < 0.0:
+                    raise ValueError(
+                        f"{label}: row {r} w0 must be non-negative."
+                    )
+            if "A" in row:
+                try:
+                    amp = float(row["A"])
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"{label}: row {r} A must be a number."
+                    ) from None
+                if not np.isfinite(amp):
+                    raise ValueError(
+                        f"{label}: row {r} A must be finite."
+                    )
+                if amp < 0.0:
+                    raise ValueError(
+                        f"{label}: row {r} A must be non-negative."
+                    )
+        return None
+
+    @staticmethod
+    def _validate_simulation_row(row, label="Simulation batch", row_no=None):
+        prefix = (
+            f"{label}: row {row_no}" if row_no is not None else label
+        )
+        if "T_min" in row and "T_max" in row:
+            try:
+                t_min = float(row["T_min"])
+                t_max = float(row["T_max"])
+            except (TypeError, ValueError):
+                return f"{prefix}: T_min and T_max must be numbers."
+            if not (np.isfinite(t_min) and np.isfinite(t_max)):
+                return f"{prefix}: T_min and T_max must be finite."
+            if t_max <= t_min:
+                return f"{prefix}: T_max must be greater than T_min."
+        if "N_T" in row:
+            try:
+                n_val = float(row["N_T"])
+            except (TypeError, ValueError):
+                return f"{prefix}: N_T must be a number."
+            if not np.isfinite(n_val) or abs(n_val - round(n_val)) > 1e-9:
+                return f"{prefix}: N_T must be an integer."
+            if int(round(n_val)) < 2:
+                return f"{prefix}: N_T must be at least 2."
+        if "T_sim_max" in row:
+            try:
+                wall = float(row["T_sim_max"])
+            except (TypeError, ValueError):
+                return f"{prefix}: T_sim_max must be a number."
+            if not np.isfinite(wall) or wall <= 0.0:
+                return (
+                    f"{prefix}: T_sim_max must be a positive finite number."
+                )
+        return None
+
     def optimal_simulation_rows(self, w0_values, base_row=None):
         """Build one optimal simulation-batch row per external ``w0``.
 
@@ -1753,6 +1973,40 @@ class FilamentInversePlugin:
             ("w0_gt_0", r"$\omega_0 > 0$ (viscous)"),
             ("all", "all data"),
         ]
+
+    def normalize_pass_filter(self, text):
+        text = str(text or "").strip()
+        if text.startswith("min(w0)") or text.startswith("min(ω0)"):
+            return "w0_min"
+        if text.startswith("w0 = min"):
+            return "w0_min"
+        if text.startswith("w0 = 0"):
+            return "w0_eq_0"
+        if text.startswith("w0 > 0"):
+            return "w0_gt_0"
+        return None
+
+    def pass_filter_label(self, key):
+        return {
+            "w0_min": "min(w0) (elastic)",
+            "w0_eq_0": "w0 = 0 (elastic)",
+            "w0_gt_0": "w0 > 0 (viscous)",
+        }.get(str(key or ""))
+
+    def parameter_color(self, param, order, palette):
+        param = str(param)
+        colors = list(palette)
+        if param == "Sp4":
+            return ORANGE
+        order = [str(p) for p in (order or ())]
+        if "Sp4" not in order:
+            return None
+        others = [p for p in order if p != "Sp4"]
+        if param not in others:
+            others.append(param)
+        idx = others.index(param)
+        cycle = colors[1:] or colors
+        return cycle[idx % len(cycle)]
 
     def pass_presets(self):
         return {

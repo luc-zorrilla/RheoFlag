@@ -78,8 +78,9 @@ PALETTE = [
     GREEN, PINK, LILAC, CYAN,
 ]
 
-# Parameter curve colours: orange anchors Sp4, with a long theme-compatible
-# cycle (purple reserved for loss) so new parameters never run short.
+# Parameter curve colours: orange anchors the primary parameter, with a long
+# theme-compatible cycle (purple reserved for loss) so new parameters never
+# run short.
 PARAMETER_PALETTE = [
     ORANGE, BLUE, GREEN, PINK,
     YELLOW, LILAC, TEAL, RED,

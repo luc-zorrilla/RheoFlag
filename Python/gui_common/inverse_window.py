@@ -1,7 +1,6 @@
 """Generic inverse-problem GUI shell driven by an inverse model plugin."""
 
 import inspect
-import itertools
 import json
 import math
 import re
@@ -65,7 +64,7 @@ from .plot_settings import (
     trace_marker_size,
 )
 from .theme import (
-    AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE,
+    AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG,
     LOSS_PALETTE, PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
@@ -83,7 +82,6 @@ from .ui import (
 from .workers import BackendJobController
 from inference.loss_scan import (
     DEFAULT_SCAN_POINTS,
-    EXCLUDED_SCAN_PARAMETERS,
     finite_difference_derivatives,
     normalize_scan_quantity,
     normalize_scan_spacing,
@@ -176,12 +174,10 @@ class InverseWindow(QMainWindow):
         self.controller.progress.connect(self._on_progress)
         self.controller.live.connect(self._on_live)
 
-        scan_entry = getattr(
-            self.plugin,
-            "loss_scan_backend_entry",
-            None,
-        ) or "model_plugins.filament.backend:run_loss_scan"
-        self.scan_controller = BackendJobController(str(scan_entry), self)
+        scan_entry = str(
+            getattr(self.plugin, "loss_scan_backend_entry", "") or ""
+        )
+        self.scan_controller = BackendJobController(scan_entry, self)
         self.scan_controller.started.connect(self._on_loss_scan_started)
         self.scan_controller.finished.connect(self._on_loss_scan_finished)
         self.scan_controller.failed.connect(self._on_loss_scan_failed)
@@ -1340,36 +1336,16 @@ class InverseWindow(QMainWindow):
     # ------------------------------------------------------ loss-scan panel
     def _loss_scan_parameters(self):
         hook = getattr(self.plugin, "loss_scan_parameters", None)
-        keys = []
-        if callable(hook):
-            try:
-                keys = [
-                    str(key).strip()
-                    for key in (hook() or [])
-                    if str(key).strip()
-                ]
-            except Exception:
-                keys = []
-        if keys:
-            return keys
-        schema = getattr(self.plugin, "true_panel_schema", None)
-        specs = list(getattr(schema, "specs", ()) or ())
-        internal = []
-        fallback = []
-        for spec in specs:
-            key = str(getattr(spec, "key", "") or "").strip()
-            if (
-                not key
-                or key in EXCLUDED_SCAN_PARAMETERS
-                or getattr(spec, "choices", None)
-            ):
-                continue
-            group = str(getattr(spec, "group", "") or "").strip().lower()
-            if group in ("internal", "internal parameters"):
-                internal.append(key)
-            else:
-                fallback.append(key)
-        return internal or fallback
+        if not callable(hook):
+            return []
+        try:
+            return [
+                str(key).strip()
+                for key in (hook() or [])
+                if str(key).strip()
+            ]
+        except Exception:
+            return []
 
     def _build_loss_scan_box(self):
         box = CollapsibleGroupBox("Loss scan")
@@ -1391,8 +1367,8 @@ class InverseWindow(QMainWindow):
             symbols=self._parameter_symbols
         )
         self.loss_scan_param_combo.setToolTip(md_latex(
-            "Internal numeric parameter to scan around its ground-truth "
-            "value. Integer $N$ and initial position $X_0$ are excluded.",
+            "Numeric parameter offered by this model plugin to scan around "
+            "its ground-truth value.",
             font_px=12,
         ))
         params = self._loss_scan_parameters()
@@ -1414,8 +1390,6 @@ class InverseWindow(QMainWindow):
                     ),
                     Qt.ItemDataRole.ToolTipRole,
                 )
-        if self.loss_scan_param_combo.count() == 0:
-            self.loss_scan_param_combo.addItem("Sp4", "Sp4")
         self.loss_scan_param_combo.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
@@ -1799,7 +1773,7 @@ class InverseWindow(QMainWindow):
             self._render_loss_scan_result()
 
     def _loss_scan_config_fields(self):
-        param = self._current_loss_scan_param() or "Sp4"
+        param = self._current_loss_scan_param()
         spacing = self._current_loss_scan_spacing()
         truth = self._loss_scan_truth_value(param)
         fields = {
@@ -2052,78 +2026,31 @@ class InverseWindow(QMainWindow):
             self._loss_scan_syncing = False
         self._recompute_loss_scan_step_from_points()
 
-    def _on_optimal_simulation_clicked(self, *_args):
-        try:
-            w0_values = self._external_w0_values()
-        except ValueError as exc:
-            self._show_status(f"Cannot build optimal grid: {exc}", 6000)
+    def _on_batch_action(self, kind, action):
+        hook = getattr(self.plugin, "run_batch_action", None)
+        if not callable(hook):
+            self._show_status("This model plugin provides no batch actions.", 6000)
             return
-        if not w0_values:
-            self._show_status(
-                "Cannot build optimal grid: the external batch is empty.",
-                6000,
-            )
-            return
-        base_row = self._default_batch_row("sim")
-        hook = getattr(self.plugin, "optimal_simulation_rows", None)
         try:
-            if callable(hook):
-                try:
-                    rows = hook(w0_values, base_row=base_row)
-                except TypeError:
-                    rows = hook(w0_values)
-            else:
-                rows = [dict(base_row) for _ in w0_values]
+            result = dict(hook(self, kind, action) or {})
             rows = [
-                dict(row) for row in (rows or [])
+                dict(row) for row in (result.get("rows") or [])
                 if isinstance(row, dict)
             ]
+            if not rows:
+                raise ValueError("no batch rows were produced.")
         except Exception as exc:
-            self._show_status(f"Cannot build optimal grid: {exc}", 6000)
+            self._show_status(f"Cannot run batch action: {exc}", 6000)
             return
-        if not rows:
-            self._show_status(
-                "Cannot build optimal grid: no simulation rows were produced.",
-                6000,
-            )
-            return
-        self._apply_batch_state("sim", "rows", rows=rows)
-        if getattr(self, "combine_toggle", None) is not None:
-            self.combine_toggle.set_value("one_to_one", emit=False)
+        self._apply_batch_state(kind, "rows", rows=rows)
+        combine = result.get("combine_mode")
+        if combine and getattr(self, "combine_toggle", None) is not None:
+            self.combine_toggle.set_value(str(combine), emit=False)
         self._refresh_batch_summaries()
-        self._show_status(
-            f"Built {len(rows)} optimal simulation row(s) for external "
-            f"w0 = {', '.join(self._format_scan_value(v) for v in w0_values)}; "
-            "combination set to 1-to-1.",
-            6000,
+        message = result.get("message") or (
+            f"Built {len(rows)} {kind} batch row(s)."
         )
-
-    def _external_w0_values(self):
-        problem, ext = self._batch_state("ext")
-        if problem:
-            raise ValueError(problem)
-        if ext.get("mode") == "rows":
-            rows = ext.get("rows") or []
-            return [float(row.get("w0", 0.0)) for row in rows]
-        ranges = ext.get("ranges") or {}
-        specs = self._batch_specs("ext")
-        if not specs:
-            return []
-        value_lists = []
-        w0_index = None
-        for idx, spec in enumerate(specs):
-            values = ranges.get(spec.key)
-            if not isinstance(values, (list, tuple)) or not values:
-                values = [getattr(spec, "default", 0.0)]
-            value_lists.append(list(values))
-            if spec.key == "w0":
-                w0_index = idx
-        w0_values = []
-        for combo in itertools.product(*value_lists):
-            w0_values.append(
-                float(combo[w0_index]) if w0_index is not None else 0.0
-            )
-        return w0_values
+        self._show_status(str(message), 6000)
 
     def _on_loss_scan_clicked(self, *_args):
         if self.scan_controller.is_busy:
@@ -2829,6 +2756,34 @@ class InverseWindow(QMainWindow):
             return rf"{symbol} ($\times {scale_text}$)"
         return symbol
 
+    def _batch_actions(self, kind):
+        hook = getattr(self.plugin, "batch_actions", None)
+        if not callable(hook):
+            return []
+        try:
+            raw_specs = hook(kind) or ()
+        except Exception:
+            return []
+        actions = []
+        for spec in raw_specs:
+            if isinstance(spec, dict):
+                key = spec.get("key")
+                label = spec.get("label") or key
+                tooltip = spec.get("tooltip", "")
+            else:
+                key = getattr(spec, "key", None)
+                label = getattr(spec, "label", None) or key
+                tooltip = getattr(spec, "tooltip", "")
+            key = str(key or "").strip()
+            if not key:
+                continue
+            actions.append({
+                "key": key,
+                "label": str(label or key),
+                "tooltip": str(tooltip or ""),
+            })
+        return actions
+
     def _build_batch_box(self, kind, title, specs):
         box = QGroupBox(title)
         box.setVisible(bool(specs))
@@ -2947,19 +2902,16 @@ class InverseWindow(QMainWindow):
         row_buttons.setSpacing(6)
         add_btn = QPushButton("Add")
         remove_btn = QPushButton("Remove")
-        optimal_btn = None
-        if kind == "sim":
-            optimal_btn = QPushButton("Optimal")
-            optimal_btn.setToolTip(md_latex(
-                "Rebuild one simulation row per external condition using an "
-                "optimal frequency-adapted time grid (T_min=10/w0, "
-                "T_max=20/w0, N_T=101) and pair the batches 1-to-1.",
-                font_px=12,
-            ))
+        action_buttons = []
+        for action in self._batch_actions(kind):
+            button = QPushButton(action["label"])
+            if action["tooltip"]:
+                button.setToolTip(md_latex(action["tooltip"], font_px=12))
+            action_buttons.append((action["key"], button))
         row_buttons.addWidget(add_btn)
         row_buttons.addWidget(remove_btn)
-        if optimal_btn is not None:
-            row_buttons.addWidget(optimal_btn)
+        for _key, button in action_buttons:
+            row_buttons.addWidget(button)
         row_buttons.addStretch(1)
         rows_layout.addLayout(row_buttons)
         layout.addWidget(rows_widget)
@@ -2977,8 +2929,8 @@ class InverseWindow(QMainWindow):
         setattr(self, f"{kind}_rows_table", rows_table)
         setattr(self, f"{kind}_add_row_btn", add_btn)
         setattr(self, f"{kind}_remove_row_btn", remove_btn)
-        if optimal_btn is not None:
-            setattr(self, f"{kind}_optimal_btn", optimal_btn)
+        for key, button in action_buttons:
+            setattr(self, f"{kind}_{key}_btn", button)
         setattr(self, f"{kind}_batch_summary", summary)
         if kind == "ext":
             # Compatibility aliases used by older code/tests.
@@ -2995,9 +2947,10 @@ class InverseWindow(QMainWindow):
         remove_btn.clicked.connect(
             lambda _checked=False, k=kind: self._remove_batch_row(k)
         )
-        if optimal_btn is not None:
-            optimal_btn.clicked.connect(
-                lambda _checked=False: self._on_optimal_simulation_clicked()
+        for key, button in action_buttons:
+            button.clicked.connect(
+                lambda _checked=False, k=kind, a=key:
+                self._on_batch_action(k, a)
             )
         self._on_batch_mode_changed(kind, "product", populate=False)
         return box
@@ -3305,127 +3258,18 @@ class InverseWindow(QMainWindow):
             rows.append(row)
         return rows
 
-    @staticmethod
-    def _validate_external_rows(rows, label="External batch"):
-        for r, row in enumerate(rows, start=1):
-            if "w0" in row:
-                try:
-                    w0 = float(row["w0"])
-                except (TypeError, ValueError):
-                    raise ValueError(
-                        f"{label}: row {r} w0 must be a number."
-                    ) from None
-                if not np.isfinite(w0):
-                    raise ValueError(
-                        f"{label}: row {r} w0 must be finite."
-                    )
-                if w0 < 0.0:
-                    raise ValueError(
-                        f"{label}: row {r} w0 must be non-negative."
-                    )
-            if "A" in row:
-                try:
-                    amp = float(row["A"])
-                except (TypeError, ValueError):
-                    raise ValueError(
-                        f"{label}: row {r} A must be a number."
-                    ) from None
-                if not np.isfinite(amp):
-                    raise ValueError(
-                        f"{label}: row {r} A must be finite."
-                    )
-                if amp < 0.0:
-                    raise ValueError(
-                        f"{label}: row {r} A must be non-negative."
-                    )
-        return None
-
-    @staticmethod
-    def _validate_simulation_row(row, label="Simulation batch", row_no=None):
-        prefix = (
-            f"{label}: row {row_no}" if row_no is not None else label
-        )
-        if "T_min" in row and "T_max" in row:
-            try:
-                t_min = float(row["T_min"])
-                t_max = float(row["T_max"])
-            except (TypeError, ValueError):
-                return f"{prefix}: T_min and T_max must be numbers."
-            if not (np.isfinite(t_min) and np.isfinite(t_max)):
-                return f"{prefix}: T_min and T_max must be finite."
-            if t_max <= t_min:
-                return f"{prefix}: T_max must be greater than T_min."
-        if "N_T" in row:
-            try:
-                n_val = float(row["N_T"])
-            except (TypeError, ValueError):
-                return f"{prefix}: N_T must be a number."
-            if not np.isfinite(n_val) or abs(n_val - round(n_val)) > 1e-9:
-                return f"{prefix}: N_T must be an integer."
-            if int(round(n_val)) < 2:
-                return f"{prefix}: N_T must be at least 2."
-        if "T_sim_max" in row:
-            try:
-                wall = float(row["T_sim_max"])
-            except (TypeError, ValueError):
-                return f"{prefix}: T_sim_max must be a number."
-            if not np.isfinite(wall) or wall <= 0.0:
-                return (
-                    f"{prefix}: T_sim_max must be a positive finite number."
-                )
-        return None
-
     def _validate_batch_payload(self, kind, mode, ranges=None, rows=None):
-        label = self._batch_label(kind)
-        if kind == "ext":
-            if mode == "rows":
-                return self._validate_external_rows(rows or [], label)
-            values = []
-            for key in ("A", "w0"):
-                if key in (ranges or {}):
-                    for value in ranges[key]:
-                        values.append((key, value))
-            for key, value in values:
-                val = float(value)
-                if val < 0.0:
-                    return f"{label}: {key} must be non-negative."
+        hook = getattr(self.plugin, "validate_batch", None)
+        if not callable(hook):
             return None
-
-        # Simulation batch validation.
-        if mode == "rows":
-            for idx, row in enumerate(rows or [], start=1):
-                problem = self._validate_simulation_row(
-                    row, label=label, row_no=idx
-                )
-                if problem:
-                    return problem
-            return None
-        rng = dict(ranges or {})
-        if "N_T" in rng:
-            for value in rng["N_T"]:
-                try:
-                    n_val = float(value)
-                except (TypeError, ValueError):
-                    return f"{label}.N_T must be numeric."
-                if abs(n_val - round(n_val)) > 1e-9:
-                    return f"{label}.N_T must be an integer."
-                if int(round(n_val)) < 2:
-                    return f"{label}.N_T must be at least 2."
-        if "T_sim_max" in rng:
-            for value in rng["T_sim_max"]:
-                wall = float(value)
-                if not np.isfinite(wall) or wall <= 0.0:
-                    return (
-                        f"{label}.T_sim_max must be a positive finite number."
-                    )
-        if "T_min" in rng and "T_max" in rng:
-            # All Cartesian-product combinations are valid iff the smallest
-            # T_max is greater than the largest T_min.
-            if min(float(v) for v in rng["T_max"]) <= max(
-                float(v) for v in rng["T_min"]
-            ):
-                return f"{label}: T_max must be greater than T_min."
-        return None
+        return hook(
+            self,
+            kind,
+            mode,
+            ranges=ranges,
+            rows=rows,
+            label=self._batch_label(kind),
+        )
 
     def _batch_state(self, kind):
         specs = self._batch_specs(kind)
@@ -4156,31 +4000,29 @@ class InverseWindow(QMainWindow):
     def _subset_to_filter(self, text):
         text = str(text or "").strip()
         for key, label in self._pass_filter_options:
-            if text == label:
+            if text in (key, label):
                 return key
-        if text.startswith("min(w0)") or text.startswith("min(ω0)"):
-            return "w0_min"
-        if text.startswith("w0 = min"):
-            return "w0_min"
-        if text.startswith("w0 = 0"):
-            return "w0_eq_0"
-        if text.startswith("w0 > 0"):
-            return "w0_gt_0"
-        for key, _label in self._pass_filter_options:
-            if text == key:
+        hook = getattr(self.plugin, "normalize_pass_filter", None)
+        if callable(hook):
+            key = hook(text)
+            if key and any(key == k for k, _label in self._pass_filter_options):
                 return key
-        return "all"
+        keys = [key for key, _label in self._pass_filter_options]
+        if "all" in keys or not keys:
+            return "all"
+        return keys[0]
 
     def _filter_to_subset(self, f):
         for key, label in self._pass_filter_options:
             if f == key:
                 return label
-        if f == "w0_min":
-            return "min(w0) (elastic)"
-        if f == "w0_eq_0":
-            return "w0 = 0 (elastic)"
-        if f == "w0_gt_0":
-            return "w0 > 0 (viscous)"
+        hook = getattr(self.plugin, "pass_filter_label", None)
+        if callable(hook):
+            label = hook(f)
+            if label:
+                return str(label)
+        if self._pass_filter_options:
+            return self._pass_filter_options[0][1]
         return "all data"
 
     @staticmethod
@@ -4451,12 +4293,6 @@ class InverseWindow(QMainWindow):
         return passes
 
     # ------------------------------------------------------------------ config
-    def _batch_spec_defaults(self, kind):
-        return {
-            spec.key: getattr(spec, "default", 0.0)
-            for spec in self._batch_specs(kind)
-        }
-
     def _build_config(self) -> dict:
         true_vals = dict(self.true_panel.values())
         passes = self._table_to_passes()
@@ -4468,71 +4304,27 @@ class InverseWindow(QMainWindow):
             or getattr(self.config, "initial_kind", "")
             or ""
         )
-        hook = getattr(self.plugin, "build_workflow_payload", None)
-        payload_kwargs = {
-            "true_params": true_vals,
-            "passes": passes,
-            "initial_kind": initial_kind,
-            "compute_hessian": bool(self.compute_hess_cb.isChecked()),
-            "optimizer": self._current_optimizer(),
-            "optimizer_kwargs": self._current_optimizer_kwargs(),
-            "checkpoint_str": (
+        config = dict(self.plugin.build_workflow_payload(
+            true_params=true_vals,
+            passes=passes,
+            initial_kind=initial_kind,
+            compute_hessian=bool(self.compute_hess_cb.isChecked()),
+            optimizer=self._current_optimizer(),
+            optimizer_kwargs=self._current_optimizer_kwargs(),
+            checkpoint_str=(
                 self._checkpoint_str.strip() or self._default_checkpoint
             ),
-            "ground_truth_mode": "synthetic",
-            "ground_truth_file": "",
-            "ext_batch_mode": batch["ext_batch_mode"],
-            "ext_param_ranges": batch["ext_param_ranges"],
-            "ext_param_rows": batch["ext_param_rows"],
-            "sim_batch_mode": batch["sim_batch_mode"],
-            "sim_param_ranges": batch["sim_param_ranges"],
-            "sim_param_rows": batch["sim_param_rows"],
-            "combine_mode": batch["combine_mode"],
-            "int_param_ranges": {},
-        }
-        if callable(hook):
-            config = hook(**payload_kwargs)
-            if isinstance(config, dict):
-                config.update(self._loss_scan_config_fields())
-            return config
-        base_ext = self._batch_spec_defaults("ext")
-        sim_time = self._batch_spec_defaults("sim")
-        t_sim_max = float(
-            sim_time.get(
-                "T_sim_max", getattr(self.config, "t_sim_max", 20.0)
-            )
-        )
-        if batch["sim_batch_mode"] == "product":
-            sim_ranges = batch["sim_param_ranges"]
-            if sim_ranges.get("T_sim_max"):
-                try:
-                    t_sim_max = float(sim_ranges["T_sim_max"][0])
-                except (TypeError, ValueError):
-                    pass
-        elif batch["sim_param_rows"]:
-            try:
-                t_sim_max = float(
-                    batch["sim_param_rows"][0].get("T_sim_max", t_sim_max)
-                )
-            except (TypeError, ValueError):
-                pass
-        sim_time["T_sim_max"] = t_sim_max
-        base_int = {
-            key: value
-            for key, value in true_vals.items()
-            if key != "initial_kind"
-        }
-        config = {
-            **payload_kwargs,
-            "base_int_params": base_int,
-            "base_ext_params": base_ext,
-            "sim_time_params": sim_time,
-            "initial_guess": None,
-            "n_jobs_simulation": 1,
-            "n_jobs_inference": 1,
-            "n_jobs_per_pass": -1,
-            "t_sim_max": t_sim_max,
-        }
+            ground_truth_mode="synthetic",
+            ground_truth_file="",
+            ext_batch_mode=batch["ext_batch_mode"],
+            ext_param_ranges=batch["ext_param_ranges"],
+            ext_param_rows=batch["ext_param_rows"],
+            sim_batch_mode=batch["sim_batch_mode"],
+            sim_param_ranges=batch["sim_param_ranges"],
+            sim_param_rows=batch["sim_param_rows"],
+            combine_mode=batch["combine_mode"],
+            int_param_ranges={},
+        ))
         config.update(self._loss_scan_config_fields())
         return config
 
@@ -5460,15 +5252,11 @@ class InverseWindow(QMainWindow):
     def _param_color(self, param):
         param = str(param)
         colors = list(PARAMETER_PALETTE)
-        if param == "Sp4":
-            return ORANGE
-        if "Sp4" in self._param_order:
-            others = [p for p in self._param_order if p != "Sp4"]
-            if param not in others:
-                others.append(param)
-            idx = others.index(param)
-            cycle = colors[1:] or colors
-            return cycle[idx % len(cycle)]
+        hook = getattr(self.plugin, "parameter_color", None)
+        if callable(hook):
+            color = hook(param, tuple(self._param_order), tuple(colors))
+            if color:
+                return str(color)
         try:
             idx = self._param_order.index(param)
         except ValueError:

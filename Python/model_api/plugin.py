@@ -14,6 +14,15 @@ from .schema import ParameterSchema
 from .trace import PlotTargetSpec, SimulationRequest, SimulationTrace
 
 
+@dataclass(frozen=True)
+class BatchActionSpec:
+    """A plugin-provided action shown alongside a batch editor."""
+
+    key: str
+    label: str
+    tooltip: str = ""
+
+
 @runtime_checkable
 class ModelAdapter(Protocol):
     """Qt-free model operations shared by workflow/simulation and backends."""
@@ -94,6 +103,9 @@ class ForwardModelPlugin(Protocol):
     def widget_factories(self) -> Mapping[str, Callable]:
         ...  # model-specific parameter controls (e.g. angle dial)
 
+    def parameter_symbols(self) -> Mapping[str, str]:
+        ...
+
     def initial_solver_methods(self) -> Mapping[str, str]:
         ...
 
@@ -150,6 +162,9 @@ class ForwardModelPlugin(Protocol):
     def prepare_trace(self, host: Any, trace: SimulationTrace) -> None:
         ...
 
+    def refresh_trace_curves(self, host: Any) -> None:
+        ...
+
     def ensure_view_data(self, host: Any, mode: str) -> None:
         ...
 
@@ -197,6 +212,9 @@ class ForwardModelPlugin(Protocol):
     def refresh_initial_curve(self, host: Any) -> None:
         ...
 
+    def initial_feedback(self, host: Any) -> tuple[str | None, str | None]:
+        ...
+
     def sync_view_controls(self, host: Any) -> None:
         ...
 
@@ -208,6 +226,7 @@ class InverseModelPlugin(Protocol):
     model_id: str
     display_title: str
     backend_entry: str
+    loss_scan_backend_entry: str
     true_panel_schema: ParameterSchema
 
     def default_config(self) -> Any:
@@ -226,6 +245,32 @@ class InverseModelPlugin(Protocol):
         ...
 
     def pass_filter_options(self) -> Sequence[tuple[str, str]]:
+        ...
+
+    def normalize_pass_filter(self, text: str) -> str | None:
+        ...
+
+    def pass_filter_label(self, key: str) -> str | None:
+        ...
+
+    def parameter_color(self, param: str, order: Sequence[str],
+                        palette: Sequence[str]) -> str | None:
+        ...
+
+    def loss_scan_parameters(self) -> Sequence[str]:
+        ...
+
+    def batch_actions(self, kind: str) -> Sequence[BatchActionSpec]:
+        ...
+
+    def run_batch_action(self, host: Any, kind: str,
+                         action: str) -> Mapping[str, Any]:
+        ...
+
+    def validate_batch(self, host: Any, kind: str, mode: str,
+                       ranges: Mapping[str, Sequence[Any]] | None,
+                       rows: Sequence[Mapping[str, Any]] | None,
+                       label: str) -> str | None:
         ...
 
     def pass_presets(self) -> Mapping[str, Sequence[dict]]:

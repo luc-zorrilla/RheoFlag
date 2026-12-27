@@ -102,10 +102,6 @@ class ForwardWindow(QMainWindow):
         self.setStyleSheet(DARK_QSS)
 
         self.trace = None
-        self.tip = None
-        self.pca = None
-        self._pca_error = None
-        self.fourier = None
         self.custom_result = None
         self.custom_error = None
         self._custom_curves_key = None
@@ -127,7 +123,6 @@ class ForwardWindow(QMainWindow):
         self._last_play_time = None
         self._paused_by_hide = False
         self._trace_dense = False
-        self._displayed_initial_x0 = None
         self._simulate_verbose_text = ""
         self._plot_text = PlotTextCache()
         self._t_html = math_html("t", color=TEXT, font_px=14)
@@ -152,8 +147,7 @@ class ForwardWindow(QMainWindow):
         if callable(after_ready):
             after_ready(self)
         else:
-            if hasattr(self, "mode_control"):
-                self._apply_solver_choices()
+            self._apply_solver_choices()
             self._sync_view_modes()
             self._refresh_initial_curve()
             self._update_static_controls()
@@ -524,15 +518,6 @@ class ForwardWindow(QMainWindow):
 
     def _connect_controls(self):
         self.panel.valueChanged.connect(self._on_params_changed)
-        if hasattr(self, "mode_control"):
-            self.mode_control.changed.connect(
-                self._on_simulation_mode_changed
-            )
-        if hasattr(self, "initial_control"):
-            self.initial_control.changed.connect(self._on_initial_changed)
-            self.initial_control.current_frame_requested.connect(
-                self._use_current_frame_as_initial
-            )
         connect_panel = getattr(self.plugin, "connect_panel_controls", None)
         if callable(connect_panel):
             connect_panel(self, self.panel)
@@ -564,14 +549,6 @@ class ForwardWindow(QMainWindow):
         hook = getattr(self.plugin, "update_static_controls", None)
         if callable(hook):
             hook(self)
-
-    def _solver_mode_key(self) -> str:
-        hook = getattr(self.plugin, "_solver_mode_key", None)
-        if callable(hook):
-            return hook(self)
-        if hasattr(self, "mode_control") and self.mode_control.is_dynamic():
-            return "dynamic"
-        return "static"
 
     def _apply_solver_choices(self, emit: bool = False):
         hook = getattr(self.plugin, "apply_solver_choices", None)
@@ -678,8 +655,6 @@ class ForwardWindow(QMainWindow):
         hook = getattr(self.plugin, "update_trace_actions", None)
         if callable(hook):
             hook(self)
-        elif hasattr(self, "initial_control"):
-            self.initial_control.set_current_frame_enabled(has_trace)
 
     # ------------------------------------------------------------ helpers
     def _update_banner_visibility(self):
@@ -835,7 +810,7 @@ class ForwardWindow(QMainWindow):
         """Re-apply current data after log axes drop/restore invalid points."""
         if self.trace is None:
             return
-        self._refresh_tip_curves()
+        self._refresh_trace_curves()
         self._render()
 
     def _apply_forward_plot_settings(
@@ -846,8 +821,8 @@ class ForwardWindow(QMainWindow):
             return
         self._sync_geometry_aspect(key, new_state)
         if reason == "prepare":
-            # Tip-coordinate curves are not re-rendered by _render().
-            self._refresh_tip_curves()
+            # Model-supplied static curves are not re-rendered by _render().
+            self._refresh_trace_curves()
             if new_state.customized:
                 self._restore_forward_ranges(target.plot, new_state)
             return
@@ -975,9 +950,7 @@ class ForwardWindow(QMainWindow):
 
     # -------------------------------------------------------------- actions
     def _reset_all(self):
-        """Reset parameters/mode/solver/initial controls (keep trace/view/zoom)."""
-        if hasattr(self, "mode_control"):
-            self.mode_control.set_dynamic(False, emit=False)
+        """Reset parameters and plugin controls (keep trace/view/zoom)."""
         before = getattr(self.plugin, "reset_before_panel", None)
         if callable(before):
             before(self)
@@ -999,15 +972,6 @@ class ForwardWindow(QMainWindow):
             after(self)
         else:
             self._apply_solver_choices()
-            if hasattr(self, "_last_N") and hasattr(self, "initial_control"):
-                try:
-                    self._last_N = int(
-                        round(float(self.panel.value("N")))
-                    )
-                    self.initial_control.set_N(self._last_N, emit=False)
-                    self.initial_control.reset(emit=False)
-                except (KeyError, TypeError, ValueError):
-                    pass
             self._update_static_controls()
         self._clear_verbose_idle()
         fallback = self._sync_view_modes()
@@ -1042,30 +1006,17 @@ class ForwardWindow(QMainWindow):
                 "Parameters changed — press **Simulate** to run.", 5000
             )
 
-    def _on_initial_changed(self):
-        self._clear_verbose_idle()
-        if self.initial_control.error:
-            error_text = str(self.initial_control.error).replace("`", "'")
-            self._show_status(
-                f"Initial-position script error: {error_text[:300]}", 8000
-            )
-        elif self.initial_control.notice:
-            self._show_status(self.initial_control.notice, 6000)
-        else:
-            self._show_status("Initial position updated.", 4000)
-
     def _refresh_initial_curve(self):
         hook = getattr(self.plugin, "refresh_initial_curve", None)
         if callable(hook):
             hook(self)
-        elif hasattr(self, "initial_curve"):
-            self.initial_curve.setData([], [])
 
-    def _use_current_frame_as_initial(self):
-        """Copy the current trace frame's canonical state as initial state."""
-        hook = getattr(self.plugin, "use_current_frame_as_initial", None)
-        if callable(hook):
-            hook(self)
+    def _initial_feedback(self):
+        hook = getattr(self.plugin, "initial_feedback", None)
+        if not callable(hook):
+            return None, None
+        error, notice = hook(self)
+        return error, notice
 
     # ---------------------------------------------------- presets & I/O
     def _active_transform_entry(self):
@@ -1091,12 +1042,9 @@ class ForwardWindow(QMainWindow):
         payload = {
             "format": "rheoflag.preset.v2",
             "params": self.panel.values(),
-            "dynamic": bool(state.get("dynamic", False)),
-            "solver_methods": dict(state.get("solver_methods", {})),
-            "initial_position": state.get("initial_position"),
         }
         for key, value in state.items():
-            if key not in payload and value is not None:
+            if value is not None:
                 payload[key] = value
         transform_entry = self._active_transform_entry()
         if transform_entry is not None and transform_entry.get("persistent"):
@@ -1152,12 +1100,13 @@ class ForwardWindow(QMainWindow):
             self._set_view_key(transform_key)
             self._on_view_changed()
         msg = f"Preset loaded from `{Path(filename).name}`."
-        if self.initial_control.error:
-            error_text = str(self.initial_control.error).replace("`", "'")
+        error, notice = self._initial_feedback()
+        if error:
+            error_text = str(error).replace("`", "'")
             msg += f" **Initial-position error:** {error_text[:250]}"
             timeout = 8000
-        elif self.initial_control.notice:
-            msg += " " + self.initial_control.notice
+        elif notice:
+            msg += " " + str(notice)
             timeout = 6000
         else:
             timeout = 5000
@@ -1364,7 +1313,7 @@ class ForwardWindow(QMainWindow):
             prepare_trace(self, trace)
         else:
             self._refresh_initial_curve()
-            self._refresh_tip_curves()
+            self._refresh_trace_curves()
         fallback = self._sync_view_modes()
         if fallback:
             self._set_view_key(fallback)
@@ -1379,17 +1328,10 @@ class ForwardWindow(QMainWindow):
         self._update_export_actions()
         self._render()
 
-    def _refresh_tip_curves(self):
+    def _refresh_trace_curves(self):
         hook = getattr(self.plugin, "refresh_trace_curves", None)
-        if not callable(hook):
-            hook = getattr(self.plugin, "refresh_tip_curves", None)
         if callable(hook):
             hook(self)
-            return
-        for name in ("tip_x_curve", "tip_y_curve"):
-            curve = getattr(self, name, None)
-            if curve is not None:
-                self._clear_curve(curve)
 
     # ---------------------------------------------------- loaded scripts
     def _discover_transform_scripts(self):
@@ -1736,8 +1678,6 @@ class ForwardWindow(QMainWindow):
         self._need_autorange = not customized
         self._auto_fit_active = not customized
         self._render()
-
-    _on_pca_modes_changed = _on_view_controls_changed
 
     # -------------------------------------------------------------- views
     def _apply_view_layout(self, mode: str, force: bool = False):

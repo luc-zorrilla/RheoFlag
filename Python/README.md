@@ -8,7 +8,6 @@ This folder contains the reorganized Python codebase:
 - **`forward/`** — forward simulation layer: ground-truth generation (`simulation.py`) and the forward PySide6 GUI (`forward_gui/`).
 - **`inference/`** — inference layer: `InferenceEngine`, `InferenceResult`, multi-pass orchestration (`passes.py`), grid inference (`workflow.py`), optimizers (`optimizers.py`), transforms (`transforms.py`), and the inverse-problem PySide6 GUI (`inverse_gui/`).
 - **`figures/`** — figure scripts (`figures.py` + per-figure `fig_*.py`) that produce the paper figures in `/Paper/Figures` and write simulation results to `/Paper/Results`.
-- **`tests/`** — pytest suite.
 - **`inverse_filament_app.py`**, **`live_filament_app.py`** — GUI launchers.
 
 Old monolithic scripts (`Figures.py`, `Inferences.py`, `core.py`, etc.) have been archived/removed; the new engine (`inference/engine.py`) replaces them.
@@ -46,7 +45,6 @@ Python/
 │   ├── transforms.py    parameter transforms
 │   └── inverse_gui/     inverse-problem PySide6 GUI (was live_gui_inverse)
 ├── figures/             figure scripts; writes to /Paper/Figures and /Paper/Results
-├── tests/               pytest suite
 ├── inverse_filament_app.py   launcher for the inverse GUI
 ├── live_filament_app.py      launcher for the forward GUI
 └── requirements.txt
@@ -241,15 +239,6 @@ python -m figures.fig_6
 ```
 
 Output paths are resolved relative to the project root via `FIGURES_DIR` and `RESULTS_DIR` (`/Paper/Figures`, `/Paper/Results`), independent of the current working directory.
-
-## Tests
-
-Run the pytest suite from the repository root:
-
-```bash
-export PYTHONPATH=/home/lyv/Work/OngoingProjects/LLM/RheoFlag/Python
-python -m pytest Python/tests/ -q
-```
 
 ## Key parameters
 

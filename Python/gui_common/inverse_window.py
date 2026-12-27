@@ -2360,7 +2360,7 @@ class InverseWindow(QMainWindow):
                 angle=0,
                 movable=False,
                 pen=self._trajectory_reference_pen(
-                    "#FFFFFF", 2.0, alpha=190
+                    "#FFFFFF", 2.0, alpha=95
                 ),
             )
             zero_line._trace_role = "reference"

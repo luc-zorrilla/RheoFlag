@@ -4339,7 +4339,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         assert zero_lines[0].angle == pytest.approx(0.0)
         assert zero_lines[0].pen.style() == Qt.PenStyle.DashLine
         assert zero_lines[0].pen.color().name() == "#ffffff"
-        assert zero_lines[0].pen.color().alpha() > 0
+        assert 0 < zero_lines[0].pen.color().alpha() <= 100
         assert not _named_curves(plot, "Elastic · trajectory")
         assert not _named_curves(plot, "Elastic · guess")
         assert not _named_curves(plot, "Elastic · inferred")

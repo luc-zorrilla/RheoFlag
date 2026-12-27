@@ -4001,13 +4001,7 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         assert len(central_lines) == 1
         assert central_lines[0].value() == pytest.approx(1.0)
         scan_entries = window._loss_scan_legend_entries
-        assert [entry["label"] for entry in scan_entries] == [
-            "Iterations",
-            "central Sp4=1",
-            "true Sp4=1",
-            "Sp4 · guess Sp4=0.1",
-            "min loss 0 at Sp4=1",
-        ]
+        assert [entry["label"] for entry in scan_entries] == ["Iterations"]
         scan_legend = window.loss_scan_legend_label.text()
         for entry in scan_entries:
             assert parameter_html(
@@ -4157,8 +4151,11 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
             entry["label"] for entry in window._loss_scan_legend_entries
         ]
         assert "Elastic · trajectory" in legend_labels
-        assert "Elastic · guess Sp4=0.2" in legend_labels
         assert "Elastic · inferred Sp4=1.05" in legend_labels
+        assert not any("guess" in label for label in legend_labels)
+        assert not any("min " in label for label in legend_labels)
+        assert not any("central " in label for label in legend_labels)
+        assert not any("true " in label for label in legend_labels)
         assert not any("Viscous" in label for label in legend_labels)
 
         # Gradient/Hessian change the scan curve and left axis only; the
@@ -4586,6 +4583,7 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
             assert rows[0].traces[role] is base_traces[role_index]
             assert rows[1].traces[role] is base_traces[3 + role_index]
         for row, base_index in ((rows[0], 0), (rows[1], 3)):
+            frame = int(row.frame)
             for offset, role in enumerate(("truth", "guess", "inferred")):
                 curve = _named_curves(row.plot, role)
                 assert len(curve) == 1
@@ -4593,8 +4591,8 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
                     base_traces[base_index + offset]["nodes"], dtype=float
                 )
                 x, y = curve[0].getData()
-                np.testing.assert_allclose(x, nodes[0, :, 0])
-                np.testing.assert_allclose(y, nodes[0, :, 1])
+                np.testing.assert_allclose(x, nodes[frame, :, 0])
+                np.testing.assert_allclose(y, nodes[frame, :, 1])
 
         # Static row: single frame, disabled controls, no timer.
         static_row, dynamic_row = rows

@@ -2413,7 +2413,7 @@ class InverseWindow(QMainWindow):
 
         # Vertical parameter reference lines are visible for every quantity.
         def add_vertical(pos, label, display_label, color, marker="│",
-                         pen=None):
+                         pen=None, show_legend=True):
             try:
                 pos = float(pos)
             except (TypeError, ValueError):
@@ -2435,7 +2435,8 @@ class InverseWindow(QMainWindow):
             )
             line._trace_role = "reference"
             plot.addItem(line)
-            add_legend(label, display_label, color, marker)
+            if show_legend:
+                add_legend(label, display_label, color, marker)
 
         try:
             center = float(result.get("center"))
@@ -2451,6 +2452,7 @@ class InverseWindow(QMainWindow):
                 pen=pg.mkPen(
                     MUTED, width=2.0, style=Qt.PenStyle.DashLine
                 ),
+                show_legend=False,
             )
 
         try:
@@ -2467,6 +2469,7 @@ class InverseWindow(QMainWindow):
                 pen=self._trajectory_reference_pen(
                     truth_color, 2.0, alpha=170
                 ),
+                show_legend=False,
             )
 
         for run_label, run_color, geometry in plot_entries:
@@ -2483,6 +2486,7 @@ class InverseWindow(QMainWindow):
                     pen=self._trajectory_reference_pen(
                         run_color, 2.0, alpha=150
                     ),
+                    show_legend=False,
                 )
             inferred_value = geometry.get("inferred_value")
             if inferred_value is not None and np.isfinite(
@@ -2586,15 +2590,6 @@ class InverseWindow(QMainWindow):
             )
             marker._trace_role = "standard"
             marker.setDynamicRangeLimit(None)
-            add_legend(
-                f"min {quantity_word} {self._format_scan_value(y[best_local])}"
-                f" at {param}={self._format_scan_value(x[best_local])}",
-                f"min {quantity_word} "
-                f"{self._format_scan_value(y[best_local])} at "
-                f"{param_latex}={self._format_scan_value(x[best_local])}",
-                marker_color,
-                "◆",
-            )
         self._loss_scan_legend_entries = entries
         label = getattr(self, "loss_scan_legend_label", None)
         if label is not None:

@@ -70,6 +70,7 @@ from .ui import (
     RichTextHeaderView,
     parameter_html,
     parameter_symbols_for,
+    parameter_text,
     rich_label as _rich_label,
 )
 from .workers import BackendJobController
@@ -604,9 +605,9 @@ class InverseWindow(QMainWindow):
         for plot in (self.value_plot, self.loss_plot):
             plot.setTitle("")
         self.value_plot.getAxis("bottom").setStyle(showValues=False)
-        self.value_plot.setLabel("bottom", "")
-        self.loss_plot.setLabel("bottom", "optimizer step")
-        self.loss_plot.setLabel("left", "loss")
+        self._set_axis_label(self.value_plot, "bottom", "")
+        self._set_axis_label(self.loss_plot, "bottom", "optimizer step")
+        self._set_axis_label(self.loss_plot, "left", "loss")
         self._add_zero_loss_line()
         self._set_value_plot_label("value")
         self.ax = self.value_plot
@@ -618,8 +619,8 @@ class InverseWindow(QMainWindow):
         self.loss_scan_widget.setBackground(PLOT_BG)
         self.loss_scan_plot = self.loss_scan_widget.addPlot(row=0, col=0)
         self.loss_scan_plot.setTitle("")
-        self.loss_scan_plot.setLabel("bottom", "parameter")
-        self.loss_scan_plot.setLabel("left", "loss")
+        self._set_axis_label(self.loss_scan_plot, "bottom", "parameter")
+        self._set_axis_label(self.loss_scan_plot, "left", "loss")
         self.plot_stack = QStackedWidget()
         self.plot_stack.addWidget(self.plot_widget)
         self.plot_stack.addWidget(self.loss_scan_widget)
@@ -1664,13 +1665,8 @@ class InverseWindow(QMainWindow):
         plot.setLogMode(x=use_log, y=False)
         plot.setTitle("")
         param_latex = parameter_latex(param, self._parameter_symbols)
-        plot.setLabel(
-            "bottom",
-            parameter_html(
-                param_latex, self._parameter_symbols, font_px=14
-            ),
-        )
-        plot.setLabel("left", "loss")
+        self._set_axis_label(plot, "bottom", param_latex, font_px=14)
+        self._set_axis_label(plot, "left", "loss")
 
         entries = []
         curve_color = LOSS_PALETTE[0] if LOSS_PALETTE else TEXT
@@ -3868,9 +3864,19 @@ class InverseWindow(QMainWindow):
     # ---------------------------------------------------------------- plots
     _RUN_PEN_STYLES = (Qt.PenStyle.SolidLine,)
 
+    def _set_axis_label(self, plot, axis, text, font_px=14):
+        plot.setLabel(
+            axis,
+            parameter_html(
+                str(text),
+                self._parameter_symbols,
+                font_px=font_px,
+            ),
+        )
+
     def _set_value_plot_label(self, mode):
         label = "relative error" if mode == "error" else "inferred value"
-        self.value_plot.setLabel("left", label)
+        self._set_axis_label(self.value_plot, "left", label)
 
     def _on_plot_mode_changed(self, mode):
         mode = str(mode)
@@ -4642,8 +4648,8 @@ class InverseWindow(QMainWindow):
         self._clear_plot(self.loss_plot)
         self._add_zero_loss_line()
         self._set_value_plot_label(self._plot_mode)
-        self.loss_plot.setLabel("bottom", "optimizer step")
-        self.loss_plot.setLabel("left", "loss")
+        self._set_axis_label(self.loss_plot, "bottom", "optimizer step")
+        self._set_axis_label(self.loss_plot, "left", "loss")
 
         entries = [
             entry for entry in (entries or []) if isinstance(entry, dict)
@@ -4711,6 +4717,9 @@ class InverseWindow(QMainWindow):
                 seen_losses.add(run_label)
                 loss_legend_entries.append({
                     "label": run_label,
+                    "display_label": parameter_text(
+                        run_label, self._parameter_symbols
+                    ),
                     "color": run_color,
                     "marker": "\u25ac",
                 })
@@ -4721,6 +4730,9 @@ class InverseWindow(QMainWindow):
                     seen_parameters.add(param)
                     parameter_legend_entries.append({
                         "label": param,
+                        "display_label": parameter_latex(
+                            param, self._parameter_symbols
+                        ),
                         "color": pcolor,
                         "marker": "\u25cf",
                     })
@@ -5043,8 +5055,8 @@ class InverseWindow(QMainWindow):
         self._clear_plot(self.loss_plot)
         self._add_zero_loss_line()
         self._set_value_plot_label(self._plot_mode)
-        self.loss_plot.setLabel("bottom", "optimizer step")
-        self.loss_plot.setLabel("left", "loss")
+        self._set_axis_label(self.loss_plot, "bottom", "optimizer step")
+        self._set_axis_label(self.loss_plot, "left", "loss")
         self._render_legends([], [])
         self._schedule_plot_styles()
         self.step_slider.blockSignals(True)

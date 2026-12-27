@@ -495,8 +495,18 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert window.loss_plot.titleLabel.text == ""
         assert _parameter_legend_labels(window) == ["x"]
         assert _loss_legend_labels(window) == ["Main"]
-        assert "x" in window.parameter_legend_label.text()
-        assert "Main" in window.loss_legend_label.text()
+        fake_symbols = window._parameter_symbols
+        x_display = parameter_latex("x", fake_symbols)
+        assert window._plot_parameter_legend_entries[0]["display_label"] == (
+            x_display
+        )
+        assert window._plot_loss_legend_entries[0]["display_label"] == "Main"
+        assert parameter_html(
+            x_display, fake_symbols, font_px=13
+        ) in window.parameter_legend_label.text()
+        assert parameter_html(
+            "Main", fake_symbols, font_px=13
+        ) in window.loss_legend_label.text()
         assert "(loss)" not in window.parameter_legend_label.text()
         assert "(loss)" not in window.loss_legend_label.text()
         assert _named_curves(window.value_plot, "x · Main")
@@ -1805,12 +1815,32 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         assert window.loss_plot.vb.linkedView(0) is window.value_plot.vb
         assert _parameter_legend_labels(window) == ["Sp4", "tau_b"]
         assert _loss_legend_labels(window) == ["Elastic", "Coupled"]
+        plugin_symbols = FilamentInversePlugin().parameter_symbols()
+        assert [
+            entry["display_label"]
+            for entry in window._plot_parameter_legend_entries
+        ] == [
+            parameter_latex("Sp4", plugin_symbols),
+            parameter_latex("tau_b", plugin_symbols),
+        ]
+        assert [
+            entry["display_label"]
+            for entry in window._plot_loss_legend_entries
+        ] == ["Elastic", "Coupled"]
         for label in ("Sp4", "tau_b"):
-            assert label in window.parameter_legend_label.text()
-            assert label not in window.loss_legend_label.text()
+            rendered = parameter_html(
+                parameter_latex(label, plugin_symbols),
+                plugin_symbols,
+                font_px=13,
+            )
+            assert rendered in window.parameter_legend_label.text()
+            assert rendered not in window.loss_legend_label.text()
         for label in ("Elastic", "Coupled"):
-            assert label in window.loss_legend_label.text()
-            assert label not in window.parameter_legend_label.text()
+            rendered = parameter_html(
+                label, plugin_symbols, font_px=13
+            )
+            assert rendered in window.loss_legend_label.text()
+            assert rendered not in window.parameter_legend_label.text()
             assert f"{label} (loss)" not in window.loss_legend_label.text()
         assert "(loss)" not in window.parameter_legend_label.text()
         assert "(loss)" not in window.loss_legend_label.text()

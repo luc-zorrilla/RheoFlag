@@ -4635,7 +4635,10 @@ def test_filament_inverse_view_eligibility_and_lifecycle():
         assert model.item(index).isEnabled()
         assert len(view.rows) == 2
         rows_before_close = list(view.rows)
-        assert any(row.anim_timer.isActive() for row in rows_before_close)
+        assert all(not row.playing for row in rows_before_close)
+        assert all(
+            not row.anim_timer.isActive() for row in rows_before_close
+        )
         window.close()
         closed = True
         assert all(
@@ -4777,7 +4780,7 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
         assert not static_row.anim_timer.isActive()
         assert static_row.time_label.text() == "t = 0"
 
-        # Dynamic row: autoplays independently, scrub/toggle work.
+        # Dynamic row starts paused; scrub/toggle work independently.
         assert dynamic_row.static is False
         assert dynamic_row.playback_widget.isVisible()
         assert (
@@ -4788,6 +4791,9 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
         assert dynamic_row.frame_slider.maximum() == 3
         assert dynamic_row.frame_slider.isEnabled()
         assert dynamic_row.play_button.isEnabled()
+        assert dynamic_row.playing is False
+        assert not dynamic_row.anim_timer.isActive()
+        dynamic_row.toggle_play()
         assert dynamic_row.playing is True
         assert dynamic_row.anim_timer.isActive()
         dynamic_row.toggle_play()
@@ -4809,7 +4815,16 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
         dynamic_row.toggle_play()
         assert dynamic_row.playing is True
         assert dynamic_row.anim_timer.isActive()
-        dynamic_row.toggle_play()
+
+        # Re-entering the Filament view pauses active playback.
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("steps")
+        )
+        APP.processEvents()
+        window.view_combo.setCurrentIndex(index)
+        APP.processEvents()
+        assert dynamic_row.playing is False
+        assert not dynamic_row.anim_timer.isActive()
     finally:
         window.close()
         APP.processEvents()
@@ -4944,8 +4959,8 @@ def test_filament_inverse_view_snapshot_overlays_cache_and_clear():
 
         # Overlays stay on their row and follow that row's playback frame,
         # clamping when the row runs past the snapshot frame count.
-        rows[1].toggle_play()
         assert rows[1].playing is False
+        assert not rows[1].anim_timer.isActive()
         key1 = next(key for key in view.snapshot_cache if key[1] == 2)
         snapshot_nodes = np.asarray(
             view.snapshot_cache[key1]["nodes"], dtype=float

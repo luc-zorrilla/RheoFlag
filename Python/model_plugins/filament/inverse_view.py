@@ -1260,7 +1260,9 @@ class FilamentInverseRow(QWidget):
         else:
             self.frame_max = max(0, max_count - 1)
             self.frame = min(max(0, self.frame), self.frame_max)
-            self.playing = True
+            self.playing = False
+            self._skip_initial_timeout = False
+            self.anim_timer.stop()
             self.play_button.setEnabled(True)
             self.frame_slider.blockSignals(True)
             try:
@@ -1269,9 +1271,6 @@ class FilamentInverseRow(QWidget):
                 self.frame_slider.setEnabled(True)
             finally:
                 self.frame_slider.blockSignals(False)
-            if not self.anim_timer.isActive():
-                self._skip_initial_timeout = True
-                self.anim_timer.start()
         self._sync_play_button()
         self._update_time_label()
 
@@ -1299,6 +1298,12 @@ class FilamentInverseRow(QWidget):
         self.time_label.setText(f"t = {self._time_at(self.frame):.4g}")
 
     # -- playback --------------------------------------------------------
+    def pause(self) -> None:
+        self.playing = False
+        self._skip_initial_timeout = False
+        self.anim_timer.stop()
+        self._sync_play_button()
+
     def toggle_play(self) -> None:
         if self.static or self.frame_max <= 0:
             return
@@ -1685,6 +1690,8 @@ class FilamentInverseViewController:
             self._clear_result_state()
             return
         if result is self._rendered_result and self.rows:
+            for row in self.rows:
+                row.pause()
             return
         self._clear_result_state()
         if not entries_eligible(result):

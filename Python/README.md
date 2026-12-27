@@ -31,10 +31,14 @@ The folder contains:
 ```bash
 cd Python
 python -m pip install -r requirements.txt
+# Additional packages imported by the current simulation/inference/figure code:
+python -m pip install joblib dill plotly kaleido
 ```
 
-Required: Python ≥ 3.9, plus `PySide6`, `pyqtgraph`, `numpy`, `scipy`,
-`matplotlib`, `markdown-it-py` and `Pillow`.
+Required: Python ≥ 3.9. `requirements.txt` lists the core dependencies
+(`PySide6`, `pyqtgraph`, `numpy`, `scipy`, `matplotlib`, `markdown-it-py` and
+`Pillow`). Simulation and inference also import `joblib` and `dill`; figure
+scripts require `plotly`, with `kaleido` needed for Plotly PDF/PNG export.
 
 Run scripts from the `Python` folder, or put that folder on `PYTHONPATH` when
 importing from elsewhere:
@@ -97,6 +101,51 @@ shells without copying a window implementation:
 Model physics, inference and backend adapters stay Qt-free; model-specific
 widgets, views and rendering are contributed by the plugin's GUI modules.
 
+## Scripts and APIs
+
+The non-GUI code is organized as importable Python modules. The only
+command-line entry points are the two GUI launchers and
+`python -m figures.figures`; the per-figure `fig_*.py` modules are import
+helpers, not standalone scripts.
+
+- **`forward/simulation.py`** — forward simulation and cached ground-truth
+  datasets: `simulate_grid`, `GroundTruthDataset`, `GroundTruthEntry`,
+  `resolve_simulation_conditions`, `model_params_only_flow`, and the
+  `make_ground_truth_*` / `make_sim_params_for_w0` parameter helpers.
+- **`models/core.py`** — base data-model and composition classes: `Model`,
+  `ModelList`, `SimpleModel`, `SquareModel`.
+- **`models/filament.py`** — viscoelastic filament physics and initial shapes:
+  `ViscoElasticFilament`, `ViscoElasticFilament_Simulate`,
+  `ViscoElasticFilament_FlowParams_ScalarBending`, `StraightLine`, `Bend`,
+  `ProximalBend`, `SecondBend`.
+- **`inference/engine.py`** — single-optimization engine: `InferenceEngine`,
+  `InferenceResult`, `make_bounds`, `compute_hessian_bounded`.
+- **`inference/passes.py`** — multi-pass orchestration: `PassSpec`,
+  `elastic_viscous_passes`, `single_pass`, `run_passes`.
+- **`inference/workflow.py`** — grid workflows and tabular results:
+  `run_workflow`, `infer_grid`, `ResultsTable`, `ResultsTableRow`,
+  `workflow_elastic_viscous_general` and `workflow_elastic_viscous_simulation`
+  (backward-compatible wrappers used by the figure scripts).
+- **`inference/optimizers.py`** — optimization algorithms and loss helpers:
+  `basinhopping_optimizer`, `dual_annealing_optimizer`,
+  `dual_annealing_optimizer_multistart`, `dual_annealing_optimizer_three_pass`,
+  `lbfgsb_optimizer`, `nelder_mead_optimizer`, `powell_optimizer`,
+  `slsqp_optimizer`, `identity_optimizer`, `rel_mse` and `rel_mse_loss_fn`.
+- **`inference/transforms.py`** — parameter-scale transforms:
+  `to_log10_scale`, `from_log10_scale`, `to_bounded_scale`,
+  `from_bounded_scale`, `to_log10_bounded_scale`, `from_log10_bounded_scale`.
+- **`inference/loss_scan.py`** — 1D ground-truth scans: `compute_loss_scan`
+  (loss, gradient, Hessian), `finite_difference_derivatives`, and scan-grid
+  validation/bounds helpers.
+- **`figures/figures.py`** — Plotly plotting functions (`plot_fig_*`,
+  `plot_vid_S5c`, `CheckEquilibrium`) and the full-suite `__main__` driver.
+- **`figures/io.py`**, **`figures/style.py`** — figure persistence (`FigureRecord`,
+  `save_figure`) and publication styling (`_publication_style`).
+- **`figures/fig_*.py`**, **`figures/check_equilibrium.py`** — per-figure import
+  modules that re-export individual helpers from `figures/figures.py`, for
+  example `from figures.fig_5 import plot_fig_5` or
+  `from figures.check_equilibrium import CheckEquilibrium`.
+
 ## Forward simulation
 
 Generate a cached ground-truth dataset over a grid of internal × external
@@ -116,7 +165,20 @@ dataset = simulate_grid(
 `simulate_grid` returns a `GroundTruthDataset` with one entry per
 `(int_idx, ext_idx)` pair. Simulation results are written under
 `checkpoint_str`. Conditions with `w0 == 0` are static equilibria; conditions
-with `w0 > 0` are dynamic trajectories.
+with `w0 > 0` are dynamic trajectories. Datasets can be cached with
+`dataset.save(path)` and restored with `GroundTruthDataset.load(path)`, and
+queried with `get(int_idx, ext_idx)`, `by_int(int_idx)`, `by_ext(ext_idx)`,
+`n_int` and `n_ext`.
+
+The batch helpers support the same Product/Rows and 1-to-1/Product conventions
+as the inverse GUI through `ext_batch_mode`, `ext_param_rows`,
+`sim_batch_mode`, `sim_param_ranges`, `sim_param_rows` and `combine_mode`.
+`resolve_simulation_conditions` resolves those specifications directly.
+Low-level single-run access is available through
+`models.filament.ViscoElasticFilament_Simulate` and
+`ViscoElasticFilament`; most scripts should use `simulate_grid` or the model
+adapter so parameter construction and static/dynamic solver selection are
+handled consistently.
 
 You can also build ground-truth parameter dicts directly:
 
@@ -187,6 +249,11 @@ table.to_csv("results.csv")      # save to CSV
 For each internal model, `infer_grid` runs joint inference over all selected
 batch conditions for each pass. Rows are emitted per `(int_idx, pass, param)`
 and carry `n_conditions`, `ext_params_list` and `sim_params_list` metadata.
+`ResultsTable` supports iteration, `to_dicts()`, `to_full_dicts()` (includes
+Hessian/covariance/trajectory details), `to_csv(path)` and `load_csv(path)`.
+The backward-compatible wrappers `workflow_elastic_viscous_general` and
+`workflow_elastic_viscous_simulation` in `inference.workflow` return the
+legacy dictionary shapes used by `figures/figures.py`.
 
 ### 3. `InferenceEngine` — single-optimization engine (low-level)
 
@@ -224,6 +291,29 @@ print(result.loss)          # final objective value
 
 `InferenceResult` fields: `params`, `loss`, `converged`, `message`, `hessian`,
 `covariance`, `std_errors`, `n_iter`, `trajectory`, `optimizer_result`.
+
+### Optimizers, transforms, and loss scans
+
+- **Optimizers (`inference.optimizers`)** — `basinhopping_optimizer` (default),
+  `dual_annealing_optimizer`, `dual_annealing_optimizer_multistart`,
+  `dual_annealing_optimizer_three_pass`, plus local `lbfgsb_optimizer`,
+  `nelder_mead_optimizer`, `powell_optimizer` and `slsqp_optimizer`.
+  `rel_mse` and `rel_mse_loss_fn` provide the relative-MSE loss used by
+  inference and figure diagnostics.
+- **Transforms (`inference.transforms`)** — log10 and bounded-scale parameter
+  transforms and their inverses (`to_log10_scale`, `from_log10_scale`,
+  `to_bounded_scale`, `from_bounded_scale`, `to_log10_bounded_scale`,
+  `from_log10_bounded_scale`), used to keep positive and bounded parameters
+  well-scaled during optimization.
+- **Loss scans (`inference.loss_scan`)** — `compute_loss_scan(config)` simulates
+  a ground-truth dataset and evaluates the objective across a 1D internal
+  parameter grid. Config keys include `loss_scan_param`, `loss_scan_min`,
+  `loss_scan_max`, `loss_scan_points` or `loss_scan_step`,
+  `loss_scan_spacing` (`linear`/`log`), `loss_scan_quantity`
+  (`loss`/`gradient`/`hessian`), `true_params`, `base_ext_params` and batch
+  options. It returns values, losses, gradients, Hessians and scan metadata.
+  Lower-level grid and finite-difference helpers are exported from the same
+  module.
 
 ### Two-pass vs single-pass inference
 
@@ -408,20 +498,47 @@ Inspector:
 
 ## Figures
 
-Figure scripts live in `figures/`. They read cached results from
-`Paper/Results` and write figures to `Paper/Figures`:
+Figure scripts live in `figures/`. `figures/figures.py` contains the Plotly
+plotting functions and the `__main__` driver, which runs forward simulations
+and inference workflows, caches their outputs under `Paper/Results`, and
+writes PDF and HTML figures to `Paper/Figures`:
 
 ```bash
 cd Python
 export PYTHONPATH=.
-python -m figures.figures       # regenerate the paper figure suite
+python -m figures.figures       # regenerate the full paper figure suite (long-running)
 ```
 
-Individual plotting helpers can be imported from the per-figure modules, for
-example `from figures.fig_5 import plot_fig_5`. Output paths are resolved
+The full-suite command needs `plotly`, `dill`, `joblib` and (for PDF export)
+`kaleido` in addition to the core requirements. Output paths are resolved
 relative to the repository root via `FIGURES_DIR` and `RESULTS_DIR`
 (`Paper/Figures`, `Paper/Results`), independent of the current working
 directory.
+
+Per-figure modules are import-only helpers that re-export the corresponding
+plotting function from `figures.figures`:
+
+- Forward/simulation figures: `fig_1.py` (`plot_fig_1`), `fig_2.py`
+  (`plot_fig_2`), `fig_3.py` (`plot_fig_3`), `fig_s1.py` (`plot_fig_S1`),
+  `fig_s4.py` (`plot_fig_S4`), `fig_s5.py` (`plot_fig_S5`) and
+  `fig_vid_s5c.py` (`plot_vid_S5c`).
+- Inference figures: `fig_5.py` (`plot_fig_5`), `fig_6.py` (`plot_fig_6`),
+  and `fig_s6a.py` / `fig_s6b.py` / `fig_s6c.py` (`plot_fig_S6a`,
+  `plot_fig_S6b`, `plot_fig_S6c`).
+- Analytical helper: `check_equilibrium.py` exposes `CheckEquilibrium` for the
+  small-deflection equilibrium solutions used by the benchmark figures.
+
+For example:
+
+```python
+from figures.fig_5 import plot_fig_5
+from figures.check_equilibrium import CheckEquilibrium
+```
+
+`figures/io.py` provides `FigureRecord` and `save_figure` for saving/replaying
+figure data (JSON plus optional HTML/PNG), and `figures/style.py` provides the
+shared publication styling. `figures/__init__.py` re-exports the plotting
+helpers so `from figures import plot_fig_5` also works.
 
 ## Key parameters
 

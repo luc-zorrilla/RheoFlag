@@ -26,7 +26,7 @@ from model_api.schema import (
 from .collapsible import CollapsibleGroupBox
 from .markdown_math import md_latex
 from .theme import TEXT
-from .ui import NoWheelComboBox
+from .ui import NoWheelComboBox, rich_text_width
 
 
 LABEL_WIDTH = 168
@@ -64,7 +64,7 @@ class ParameterPanel(QWidget):
         self._collapsible_groups = bool(collapsible_groups)
         self._value_formatter = value_formatter or format_value
         self._custom_formatter = value_formatter is not None
-        self._label_width = (
+        label_width = (
             COMPACT_LABEL_WIDTH if self._compact else LABEL_WIDTH
         )
         self._editor_width = (
@@ -74,6 +74,14 @@ class ParameterPanel(QWidget):
             COMPACT_ROW_HEIGHT if self._compact else ROW_HEIGHT
         )
         self._label_font_px = 12 if self._compact else 14
+        for spec in self.specs:
+            measured = rich_text_width(
+                spec.label, font_px=self._label_font_px
+            )
+            label_width = max(
+                label_width, int(math.ceil(float(measured))) + 6
+            )
+        self._label_width = label_width
         self._rows = {}
         self._values = {}
         self._group_boxes = {}

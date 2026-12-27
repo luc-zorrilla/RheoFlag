@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
-    QStatusBar,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -54,8 +53,13 @@ from .plot_settings import (
     PlotSettingsController,
     apply_plot_trace_style,
     autofit_plot,
+    data_bounds,
+    default_range_handler,
+    fallback_plot_range,
     make_plot_settings_button,
+    padded_range,
     prune_all_nan_scatters,
+    to_plot_range,
     trace_line_width,
     trace_marker_size,
 )
@@ -69,6 +73,7 @@ from .ui import (
     RichTextComboBox,
     RichTextHeaderView,
     RichTextItemDelegate,
+    RichTextLineEdit,
     parameter_html,
     parameter_symbols_for,
     parameter_text,
@@ -470,13 +475,11 @@ class InverseWindow(QMainWindow):
         inference_layout.addWidget(pass_box, 0)
 
         # Optimizer
-        self.opt_box = QGroupBox("Optimizer")
+        self.opt_box = CollapsibleGroupBox("Optimizer")
         opt_box = self.opt_box
-        opt_layout = QVBoxLayout(opt_box)
-        opt_layout.setContentsMargins(1, 2, 1, 2)
+        opt_layout = opt_box.content_layout()
+        opt_layout.setContentsMargins(0, 0, 0, 0)
         opt_layout.setSpacing(2)
-        opt_row = QHBoxLayout()
-        opt_row.setSpacing(4)
         self.opt_combo = NoWheelComboBox()
         self.opt_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -516,16 +519,18 @@ class InverseWindow(QMainWindow):
             "(quasi-Newton). When on, a numerical Hessian is computed at the "
             "final optimum."
         )
-        opt_row.addWidget(self.opt_combo)
-        opt_row.addWidget(self.compute_hess_cb)
-        opt_row.addStretch(1)
-        opt_layout.addLayout(opt_row)
+        opt_box.set_header_widget(self.opt_combo)
+        opt_layout.addWidget(self.compute_hess_cb)
         self.opt_layout = opt_layout
         inference_layout.addWidget(opt_box, 0)
 
         body.addWidget(self.inference_box, 0)
         body.addStretch(1)
         self.left_scroll.setWidget(self.left_content)
+        for panel in self.left_content.findChildren(CollapsibleGroupBox):
+            panel.expanded.connect(
+                lambda p=panel: self._scroll_panel_bottom_into_view(p)
+            )
         left_layout.addWidget(self.left_scroll, 1)
 
         # ---------- Footer preset / reset actions ----------
@@ -602,7 +607,8 @@ class InverseWindow(QMainWindow):
         self.plot_widget.setBackground(PLOT_BG)
         self.value_plot = self.plot_widget.addPlot(row=0, col=0)
         self.loss_plot = self.plot_widget.addPlot(row=1, col=0)
-        self.loss_plot.setXLink(self.value_plot)
+        self._syncing_trajectory_x = False
+        self._wire_trajectory_x_sync()
         for plot in (self.value_plot, self.loss_plot):
             plot.setTitle("")
         self.value_plot.getAxis("bottom").setStyle(showValues=False)
@@ -628,21 +634,31 @@ class InverseWindow(QMainWindow):
         self.plot_stack.setCurrentWidget(self.plot_widget)
         plot_container_layout.addWidget(self.plot_stack, 1)
 
-        self.parameter_legend_label = QLabel("")
-        self.loss_legend_label = QLabel("")
-        self.loss_scan_legend_label = QLabel("")
+        self.parameter_legend_label = self._make_plot_legend_label(
+            self.plot_widget.viewport()
+        )
+        self.loss_legend_label = self._make_plot_legend_label(
+            self.plot_widget.viewport()
+        )
+        self.loss_scan_legend_label = self._make_plot_legend_label(
+            self.loss_scan_widget.viewport()
+        )
         self.loss_scan_legend_label.setVisible(False)
-        for legend_label in (
-            self.parameter_legend_label,
-            self.loss_legend_label,
-            self.loss_scan_legend_label,
+        self._legend_views = (
+            self.plot_widget.viewport(),
+            self.loss_scan_widget.viewport(),
+        )
+        for view in self._legend_views:
+            view.installEventFilter(self)
+        for plot in (
+            self.value_plot,
+            self.loss_plot,
+            self.loss_scan_plot,
         ):
-            legend_label.setTextFormat(Qt.TextFormat.RichText)
-            legend_label.setWordWrap(True)
-            legend_label.setStyleSheet(
-                f"color: {TEXT}; font-size: 10pt;"
-            )
-            plot_container_layout.addWidget(legend_label)
+            plot.vb.sigResized.connect(self._position_legends)
+        self.loss_scan_plot.vb.sigRangeChanged.connect(
+            lambda *args: self._position_legends()
+        )
 
         step_row = QHBoxLayout()
         step_row.setContentsMargins(0, 0, 0, 0)
@@ -688,15 +704,20 @@ class InverseWindow(QMainWindow):
         self.right_splitter.setHandleWidth(8)
         self.right_splitter.addWidget(plot_container)
         self.right_splitter.addWidget(self.details_tabs)
-        self.right_splitter.setStretchFactor(0, 3)
-        self.right_splitter.setStretchFactor(1, 2)
-        self.right_splitter.setSizes([540, 300])
+        self.right_splitter.setStretchFactor(0, 1)
+        self.right_splitter.setStretchFactor(1, 0)
+        self._details_target_rows = 1
+        self._update_details_section_height(1)
         right_layout.addWidget(self.right_splitter, 1)
         self.plot_settings = PlotSettingsController(
             self,
             axis_color=AXIS_COLOR,
             dialog_title="Plot settings",
             number_formatter=format_inverse_number,
+            range_handler=self._handle_plot_range,
+        )
+        self.plot_settings.changed.connect(
+            self._on_plot_settings_changed
         )
         self._result_view_keys = [
             self._PLOT_PARAM_KEY, self._PLOT_LOSS_KEY,
@@ -731,11 +752,64 @@ class InverseWindow(QMainWindow):
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([428, 1072])
-        self.setCentralWidget(splitter)
-        self.setStatusBar(QStatusBar(self))
+
+        # Compact in-app header row with transient status/notice text. The
+        # native OS title bar stays, while inference summaries live beside
+        # the title instead of in a bottom status bar.
+        self.banner_widget = QWidget()
+        self.banner_widget.setObjectName("noticeBanner")
+        banner_layout = QHBoxLayout(self.banner_widget)
+        banner_layout.setContentsMargins(8, 2, 8, 2)
+        banner_layout.setSpacing(8)
+        self.warning_label = QLabel()
+        self.warning_label.setObjectName("warningLabel")
+        self.warning_label.setTextFormat(Qt.TextFormat.RichText)
+        self.warning_label.setWordWrap(False)
+        self.warning_label.setMinimumWidth(0)
+        self.warning_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.warning_label.setVisible(False)
         self.status_label = QLabel()
+        self.status_label.setObjectName("statusLabel")
         self.status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.statusBar().addWidget(self.status_label, 1)
+        self.status_label.setWordWrap(False)
+        self.status_label.setMinimumWidth(0)
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.status_label.setVisible(False)
+        banner_layout.addWidget(self.warning_label, 1)
+        banner_layout.addWidget(self.status_label, 1)
+        self.banner_widget.setVisible(False)
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._clear_status)
+
+        header = QWidget()
+        header.setObjectName("appHeader")
+        header.setFixedHeight(32)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(10, 0, 10, 0)
+        header_layout.setSpacing(6)
+        title_label = QLabel(str(
+            getattr(self.plugin, "display_title", "Parameter Inference")
+        ))
+        title_label.setObjectName("appTitle")
+        subtitle_text = str(getattr(self.plugin, "display_subtitle", "") or "")
+        subtitle_label = QLabel(subtitle_text)
+        subtitle_label.setObjectName("appSubtitle")
+        if not subtitle_text:
+            subtitle_label.setVisible(False)
+        header_layout.addWidget(title_label)
+        header_layout.addWidget(subtitle_label)
+        header_layout.addWidget(self.banner_widget, 1)
+
+        # Keep the splitter as the central widget for compatibility and put
+        # the compact header in the main window's top menu area.
+        self.app_header = header
+        self.setMenuWidget(header)
+        self.setCentralWidget(splitter)
 
     def _connect_controls(self):
         self.run_button.clicked.connect(self._on_run_clicked)
@@ -1763,6 +1837,8 @@ class InverseWindow(QMainWindow):
         label = getattr(self, "loss_scan_legend_label", None)
         if label is not None:
             label.setText(self._legend_rich_text(entries))
+        self._position_legends()
+        QTimer.singleShot(0, self._position_legends)
         self._sync_plot_view()
 
     def _sync_plot_view(self):
@@ -1779,6 +1855,8 @@ class InverseWindow(QMainWindow):
         scan_label = getattr(self, "loss_scan_legend_label", None)
         if scan_label is not None:
             scan_label.setVisible(is_scan)
+        self._position_legends()
+        QTimer.singleShot(0, self._position_legends)
 
     @staticmethod
     def _grid_spec_scale(spec):
@@ -2711,7 +2789,7 @@ class InverseWindow(QMainWindow):
             if callable(content_layout):
                 content_layout().activate()
             pass_box.layout().activate()
-            pass_box.setFixedHeight(pass_box.sizeHint().height())
+            pass_box.updateGeometry()
 
     def _optimizer_labels(self):
         hook = getattr(self.plugin, "optimizer_labels", None)
@@ -2858,7 +2936,9 @@ class InverseWindow(QMainWindow):
         )
         layout = getattr(self, "opt_layout", None)
         if layout is not None:
-            layout.addWidget(panel)
+            # Keep the Hessian checkbox below the optimizer controls (and
+            # therefore below the Local minimizer section) on every rebuild.
+            layout.insertWidget(0, panel)
         else:
             panel.setParent(self.opt_box)
             panel.show()
@@ -3114,7 +3194,9 @@ class InverseWindow(QMainWindow):
         if isinstance(initial_guess, dict):
             guess_map.update(initial_guess)
         w_name = QLineEdit(name)
-        w_params = QLineEdit(params)
+        w_params = RichTextLineEdit(
+            params, symbols=self._parameter_symbols
+        )
         w_subset = RichTextComboBox(symbols=self._parameter_symbols)
         w_subset.addItems([
             label for _key, label in self._pass_filter_options
@@ -3131,7 +3213,9 @@ class InverseWindow(QMainWindow):
             guess_map, param_names
         )
         guess_text = self._format_guess_mapping(guess_exact, param_names)
-        w_guess = QLineEdit(guess_text)
+        w_guess = RichTextLineEdit(
+            guess_text, symbols=self._parameter_symbols
+        )
         w_guess._inverse_display_text = guess_text
         w_guess._inverse_exact_mapping = dict(guess_exact)
         w_guess.setPlaceholderText("param=value, ...")
@@ -3146,7 +3230,9 @@ class InverseWindow(QMainWindow):
         else:
             fixed_text = str(fixed or "").strip() or "—"
             fixed_exact = self._text_to_fixed(fixed_text)
-        w_fixed = QLineEdit(fixed_text)
+        w_fixed = RichTextLineEdit(
+            fixed_text, symbols=self._parameter_symbols
+        )
         w_fixed._inverse_display_text = fixed_text
         w_fixed._inverse_exact_mapping = dict(fixed_exact)
         self.passes_table.setCellWidget(0, c, w_name)
@@ -3169,6 +3255,8 @@ class InverseWindow(QMainWindow):
         for key, label in self._pass_filter_options:
             if text == label:
                 return key
+        if text.startswith("min(w0)") or text.startswith("min(ω0)"):
+            return "w0_min"
         if text.startswith("w0 = min"):
             return "w0_min"
         if text.startswith("w0 = 0"):
@@ -3185,7 +3273,7 @@ class InverseWindow(QMainWindow):
             if f == key:
                 return label
         if f == "w0_min":
-            return "w0 = min(w0s) (elastic)"
+            return "min(w0) (elastic)"
         if f == "w0_eq_0":
             return "w0 = 0 (elastic)"
         if f == "w0_gt_0":
@@ -3796,8 +3884,48 @@ class InverseWindow(QMainWindow):
         self._show_status("Cancelling inference...")
         self.controller.cancel()
 
-    def _show_status(self, text, _timeout=0):
+    def _update_banner_visibility(self):
+        show_banner = bool(self.warning_label.text()) or bool(
+            self.status_label.text()
+        )
+        self.banner_widget.setVisible(show_banner)
+
+    def _clear_status(self):
+        self.status_label.setText("")
+        self.status_label.setVisible(False)
+        self._update_banner_visibility()
+
+    def _show_status(self, text, timeout=0):
+        self._status_timer.stop()
+        text = str(text or "")
+        if not text:
+            self._clear_status()
+            return
         self.status_label.setText(md_latex(text, color=MUTED, font_px=13))
+        self.status_label.setVisible(True)
+        if int(timeout or 0) > 0:
+            self._status_timer.start(int(timeout))
+        self._update_banner_visibility()
+
+    def _scroll_panel_bottom_into_view(self, panel):
+        def scroll():
+            if panel is None or not panel.isVisible():
+                return
+            layout = self.left_content.layout()
+            if layout is not None:
+                layout.activate()
+            bottom = panel.mapTo(
+                self.left_content, QPoint(0, panel.height())
+            ).y()
+            viewport_height = self.left_scroll.viewport().height()
+            bar = self.left_scroll.verticalScrollBar()
+            target = bottom - viewport_height + 8
+            # Only scroll downward; keep the panel's bottom visible.
+            bar.setValue(
+                min(bar.maximum(), max(bar.value(), int(target), 0))
+            )
+
+        QTimer.singleShot(0, scroll)
 
     def _on_started(self, seq):
         self._set_run_busy()
@@ -3913,6 +4041,18 @@ class InverseWindow(QMainWindow):
         except Exception:
             pass
 
+    @staticmethod
+    def _trajectory_reference_pen(color, width, alpha=105):
+        pen_color = QColor(str(color))
+        if not pen_color.isValid():
+            pen_color = QColor(MUTED)
+        pen_color.setAlpha(int(alpha))
+        return pg.mkPen(
+            pen_color,
+            width=float(width),
+            style=Qt.PenStyle.DashLine,
+        )
+
     def _add_zero_loss_line(self):
         plot = getattr(self, "loss_plot", None)
         if plot is None:
@@ -3921,15 +4061,149 @@ class InverseWindow(QMainWindow):
             pos=0.0,
             angle=0,
             movable=False,
-            pen=pg.mkPen(
-                "#FFFFFF",
-                width=2.0,
-                style=Qt.PenStyle.DashLine,
-            ),
+            pen=self._trajectory_reference_pen("#FFFFFF", 2.0, alpha=115),
         )
         line._trace_role = "reference"
         plot.addItem(line)
         return line
+
+    _X_RANGE_FIELDS = frozenset({"x_log", "x_auto", "x_min", "x_max"})
+    _Y_RANGE_FIELDS = frozenset({"y_log", "y_auto", "y_min", "y_max"})
+
+    def _wire_trajectory_x_sync(self):
+        self.value_plot.vb.sigXRangeChanged.connect(
+            lambda *_: self._sync_trajectory_x_range(
+                self.value_plot, self.loss_plot
+            )
+        )
+        self.loss_plot.vb.sigXRangeChanged.connect(
+            lambda *_: self._sync_trajectory_x_range(
+                self.loss_plot, self.value_plot
+            )
+        )
+
+    def _sync_trajectory_x_range(self, source_plot, target_plot):
+        if getattr(self, "_syncing_trajectory_x", False):
+            return
+        try:
+            x_range = tuple(source_plot.vb.viewRange()[0])
+        except Exception:
+            return
+        if not all(math.isfinite(float(v)) for v in x_range):
+            return
+        self._syncing_trajectory_x = True
+        try:
+            target_plot.vb.setRange(
+                xRange=x_range,
+                padding=0.0,
+                update=True,
+                disableAutoRange=True,
+            )
+        finally:
+            self._syncing_trajectory_x = False
+
+    def _set_shared_trajectory_x_range(self, x_range):
+        x0, x1 = (float(x_range[0]), float(x_range[1]))
+        if not (math.isfinite(x0) and math.isfinite(x1) and x0 < x1):
+            return
+        self._syncing_trajectory_x = True
+        try:
+            for plot in (self.value_plot, self.loss_plot):
+                plot.vb.setRange(
+                    xRange=(x0, x1),
+                    padding=0.0,
+                    update=True,
+                    disableAutoRange=True,
+                )
+        finally:
+            self._syncing_trajectory_x = False
+
+    def _apply_shared_trajectory_x_range(self, state):
+        x_log = bool(getattr(state, "x_log", False))
+        if getattr(state, "x_auto", True):
+            x_bounds = []
+            for plot in (self.value_plot, self.loss_plot):
+                bounds = data_bounds(
+                    plot.listDataItems(), log_x=x_log
+                )
+                if bounds is not None:
+                    x_bounds.append((float(bounds[0]), float(bounds[1])))
+            if x_bounds:
+                lo = min(pair[0] for pair in x_bounds)
+                hi = max(pair[1] for pair in x_bounds)
+                x_range = padded_range(lo, hi, is_log=x_log)
+            else:
+                x_range = fallback_plot_range()
+        elif (
+            getattr(state, "x_min", None) is not None
+            and getattr(state, "x_max", None) is not None
+        ):
+            x_range = to_plot_range(
+                float(state.x_min), float(state.x_max), x_log
+            )
+        else:
+            try:
+                x_range = tuple(self.value_plot.vb.viewRange()[0])
+            except Exception:
+                x_range = fallback_plot_range()
+        self._set_shared_trajectory_x_range(x_range)
+
+    def _handle_plot_range(
+        self, key, old_state, new_state, changed_fields, reason
+    ):
+        target = self.plot_settings.target(key)
+        if target is None:
+            return
+        if key not in (self._PLOT_PARAM_KEY, self._PLOT_LOSS_KEY):
+            default_range_handler(
+                target.plot, old_state, new_state, changed_fields, reason
+            )
+            return
+        prepare = reason in ("prepare", "reset")
+        x_changed = prepare or bool(
+            changed_fields & self._X_RANGE_FIELDS
+        )
+        y_changed = prepare or bool(
+            changed_fields & self._Y_RANGE_FIELDS
+        )
+        if y_changed:
+            default_range_handler(
+                target.plot,
+                old_state,
+                new_state,
+                self._Y_RANGE_FIELDS,
+                "update",
+            )
+        if x_changed:
+            self._apply_shared_trajectory_x_range(new_state)
+
+    def _on_plot_settings_changed(
+        self, key, old_state, new_state, changed_fields
+    ):
+        if key not in (self._PLOT_PARAM_KEY, self._PLOT_LOSS_KEY):
+            return
+        if not (changed_fields & self._X_RANGE_FIELDS):
+            return
+        other_key = (
+            self._PLOT_LOSS_KEY
+            if key == self._PLOT_PARAM_KEY
+            else self._PLOT_PARAM_KEY
+        )
+        target = self.plot_settings.target(other_key)
+        if target is None:
+            return
+        other_state = self.plot_settings.state(other_key)
+        for field in self._X_RANGE_FIELDS:
+            setattr(other_state, field, getattr(new_state, field))
+        try:
+            target.plot.setLogMode(
+                x=bool(new_state.x_log),
+                y=bool(other_state.y_log),
+            )
+            prune_all_nan_scatters(target.plot)
+        except Exception:
+            pass
+        self._apply_shared_trajectory_x_range(new_state)
 
     def _wire_auto_button(self, plot, key):
         if plot is None:
@@ -4545,6 +4819,229 @@ class InverseWindow(QMainWindow):
             marker.setDynamicRangeLimit(None)
         return curve
 
+    @staticmethod
+    def _legend_label_style(has_content):
+        if not has_content:
+            return (
+                f"color: {TEXT}; font-size: 10pt;"
+                "background: transparent; border: none; padding: 0;"
+            )
+        return (
+            f"color: {TEXT}; font-size: 10pt;"
+            "background-color: rgba(20, 22, 26, 210);"
+            f"border: 1px solid {BORDER}; border-radius: 4px;"
+            "padding: 3px 5px;"
+        )
+
+    @classmethod
+    def _make_plot_legend_label(cls, parent):
+        label = QLabel("", parent)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setWordWrap(True)
+        label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        label._legend_has_content = False
+        label.setStyleSheet(cls._legend_label_style(False))
+        label._legend_anchor = "top-right"
+        return label
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and any(
+            watched is view
+            for view in getattr(self, "_legend_views", ())
+        ):
+            QTimer.singleShot(0, self._position_legends)
+        return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _plot_viewport_rect(graphics_widget, plot_item):
+        try:
+            vb_rect = plot_item.vb.sceneBoundingRect()
+            top_left = graphics_widget.mapFromScene(vb_rect.topLeft())
+            bottom_right = graphics_widget.mapFromScene(
+                vb_rect.bottomRight()
+            )
+            rect = QRect(top_left, bottom_right).normalized()
+            viewport_rect = graphics_widget.viewport().rect()
+            return rect.intersected(viewport_rect)
+        except Exception:
+            return QRect()
+
+    @classmethod
+    def _fit_legend_label(cls, label, rect, margin=8):
+        if label is None or not rect.isValid():
+            return None
+        has_content = bool(label.text().strip())
+        if getattr(label, "_legend_has_content", None) != has_content:
+            label._legend_has_content = has_content
+            label.setStyleSheet(cls._legend_label_style(has_content))
+        if not has_content:
+            label.setMaximumSize(0, 0)
+            label.resize(0, 0)
+            return 0, 0
+        available_w = max(1, rect.width() - 2 * margin)
+        available_h = max(1, rect.height() - 2 * margin)
+        label.setMaximumSize(16777215, 16777215)
+        hint = label.sizeHint()
+        natural_w = max(1, int(hint.width()))
+        natural_h = max(1, int(hint.height()))
+        width = min(natural_w, available_w)
+        height = natural_h
+        if width < natural_w and label.hasHeightForWidth():
+            try:
+                needed_h = int(label.heightForWidth(width))
+                if needed_h > 0:
+                    height = max(height, needed_h)
+            except Exception:
+                pass
+        height = min(max(1, height), available_h)
+        label.setMaximumSize(available_w, available_h)
+        label.resize(width, height)
+        return width, height
+
+    def _scan_legend_anchor(self, label, rect, margin=8):
+        """Choose the corner of *rect* with the least scan-data overlap."""
+        fits = self._fit_legend_label(label, rect, margin)
+        if fits is None:
+            return "top-right"
+        width, height = fits
+        candidates = [
+            ("top-right", rect.right() - width - margin + 1,
+             rect.top() + margin),
+            ("top-left", rect.left() + margin, rect.top() + margin),
+            ("bottom-right", rect.right() - width - margin + 1,
+             rect.bottom() - height - margin + 1),
+            ("bottom-left", rect.left() + margin,
+             rect.bottom() - height - margin + 1),
+        ]
+        points = []
+        vertical_lines = []
+        horizontal_lines = []
+        plot = getattr(self, "loss_scan_plot", None)
+        view = getattr(self, "loss_scan_widget", None)
+        if plot is not None and view is not None:
+            for item in plot.listDataItems():
+                try:
+                    xs, ys = item.getData()
+                except Exception:
+                    continue
+                if xs is None or ys is None:
+                    continue
+                for x, y in zip(xs, ys):
+                    try:
+                        xf = float(x)
+                        yf = float(y)
+                    except (TypeError, ValueError):
+                        continue
+                    if not (math.isfinite(xf) and math.isfinite(yf)):
+                        continue
+                    try:
+                        scene_pt = plot.vb.mapViewToScene(
+                            QPointF(xf, yf)
+                        )
+                        points.append(view.mapFromScene(scene_pt))
+                    except Exception:
+                        continue
+            for item in getattr(plot, "items", ()):
+                if getattr(item, "_trace_role", "") != "reference":
+                    continue
+                try:
+                    pos = float(item.value())
+                    angle = abs(float(getattr(item, "angle", 0))) % 180.0
+                    if abs(angle - 90.0) < 1e-6:
+                        scene_pt = plot.vb.mapViewToScene(
+                            QPointF(pos, 0.0)
+                        )
+                        vertical_lines.append(
+                            view.mapFromScene(scene_pt).x()
+                        )
+                    else:
+                        scene_pt = plot.vb.mapViewToScene(
+                            QPointF(0.0, pos)
+                        )
+                        horizontal_lines.append(
+                            view.mapFromScene(scene_pt).y()
+                        )
+                except Exception:
+                    pass
+        best = None
+        for order, (name, x, y) in enumerate(candidates):
+            candidate = QRect(int(x), int(y), width, height)
+            padded = candidate.adjusted(-4, -4, 4, 4)
+            overlap = sum(
+                1 for point in points if padded.contains(point)
+            )
+            overlap += 10 * sum(
+                1 for line_x in vertical_lines
+                if padded.left() <= line_x <= padded.right()
+            )
+            overlap += 10 * sum(
+                1 for line_y in horizontal_lines
+                if padded.top() <= line_y <= padded.bottom()
+            )
+            score = (overlap, order)
+            if best is None or score < best[0]:
+                best = (score, name)
+        return best[1] if best is not None else "top-right"
+
+    def _position_legend(
+        self, label, graphics_widget, plot, placement="top-right"
+    ):
+        if label is None or graphics_widget is None or plot is None:
+            return
+        rect = self._plot_viewport_rect(graphics_widget, plot)
+        if not rect.isValid():
+            return
+        margin = 8
+        if placement == "auto":
+            anchor = self._scan_legend_anchor(label, rect, margin)
+            width, height = label.width(), label.height()
+        else:
+            anchor = placement
+            fits = self._fit_legend_label(label, rect, margin)
+            if fits is None:
+                return
+            width, height = fits
+        x = (
+            rect.right() - width - margin + 1
+            if "right" in anchor
+            else rect.left() + margin
+        )
+        y = (
+            rect.bottom() - height - margin + 1
+            if "bottom" in anchor
+            else rect.top() + margin
+        )
+        label._legend_anchor = anchor
+        label.move(int(x), int(y))
+        label.raise_()
+
+    def _position_legends(self, *_args):
+        if not hasattr(self, "plot_widget"):
+            return
+        self._position_legend(
+            getattr(self, "parameter_legend_label", None),
+            self.plot_widget,
+            self.value_plot,
+            "top-right",
+        )
+        self._position_legend(
+            getattr(self, "loss_legend_label", None),
+            self.plot_widget,
+            self.loss_plot,
+            "top-right",
+        )
+        self._position_legend(
+            getattr(self, "loss_scan_legend_label", None),
+            getattr(self, "loss_scan_widget", None),
+            getattr(self, "loss_scan_plot", None),
+            "auto",
+        )
+
     def _legend_rich_text(self, entries):
         chunks = []
         for entry in entries or []:
@@ -4583,6 +5080,8 @@ class InverseWindow(QMainWindow):
         loss_label = getattr(self, "loss_legend_label", None)
         if loss_label is not None:
             loss_label.setText(self._legend_rich_text(loss_entries))
+        self._position_legends()
+        QTimer.singleShot(0, self._position_legends)
 
     def _schedule_plot_styles(self):
         for key, plot in (
@@ -4847,10 +5346,8 @@ class InverseWindow(QMainWindow):
                 line = pg.InfiniteLine(
                     pos=float(true_value),
                     angle=0,
-                    pen=pg.mkPen(
-                        self._param_color(param),
-                        width=3.0,
-                        style=Qt.PenStyle.DashLine,
+                    pen=self._trajectory_reference_pen(
+                        self._param_color(param), 3.0
                     ),
                 )
                 line._trace_role = "reference"
@@ -4859,11 +5356,7 @@ class InverseWindow(QMainWindow):
             line = pg.InfiniteLine(
                 pos=0.0,
                 angle=0,
-                pen=pg.mkPen(
-                    MUTED,
-                    width=3.0,
-                    style=Qt.PenStyle.DashLine,
-                ),
+                pen=self._trajectory_reference_pen(MUTED, 3.0),
             )
             line._trace_role = "reference"
             self.value_plot.addItem(line)
@@ -5008,6 +5501,7 @@ class InverseWindow(QMainWindow):
                     i, col, QTableWidgetItem(value)
                 )
         self._fit_results_table_columns(cols)
+        self._update_details_section_height(max(1, len(flat)))
         if flat:
             self.results_table.selectRow(0)
         self.results_table.blockSignals(False)
@@ -5026,6 +5520,52 @@ class InverseWindow(QMainWindow):
             self._set_active_result(0)
         else:
             self._reset_trajectory_empty()
+
+    def _details_section_height(self, row_count):
+        """Height needed to show *row_count* Results rows without scrolling."""
+        tabs = self.details_tabs
+        table = self.results_table
+        tab_bar = tabs.tabBar()
+        tab_height = (
+            tab_bar.sizeHint().height() if tab_bar is not None else 0
+        )
+        header = table.horizontalHeader()
+        vertical_header = table.verticalHeader()
+        header_height = max(
+            header.sizeHint().height(),
+            vertical_header.defaultSectionSize(),
+        )
+        frame = 2 * table.frameWidth() + 4
+        rows = max(1, int(row_count))
+        if table.rowCount() >= rows:
+            rows_height = sum(
+                vertical_header.sectionSize(i) for i in range(rows)
+            )
+        else:
+            rows_height = rows * max(
+                1, vertical_header.defaultSectionSize()
+            )
+        return int(tab_height + header_height + frame + rows_height + 8)
+
+    def _update_details_section_height(self, row_count=None):
+        if row_count is not None:
+            self._details_target_rows = max(1, int(row_count))
+        rows = getattr(self, "_details_target_rows", 1)
+        desired = self._details_section_height(rows)
+        splitter = getattr(self, "right_splitter", None)
+        total = splitter.height() if splitter is not None else 0
+        if total > 0:
+            # Keep at least a usable plot area when results are numerous or
+            # the window is short.
+            desired = min(desired, max(80, total - 180))
+        self.details_tabs.setFixedHeight(max(1, int(desired)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "details_tabs") and hasattr(
+            self, "right_splitter"
+        ):
+            self._update_details_section_height()
 
     def _fit_results_table_columns(self, headers):
         table = self.results_table

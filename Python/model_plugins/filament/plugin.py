@@ -1168,7 +1168,7 @@ class FilamentInversePlugin:
     """Inverse-GUI plugin for the viscoelastic filament model."""
 
     model_id = "filament"
-    display_title = "Inverse Viscoelastic Filament (Parameter Inference)"
+    display_title = "RheoFlag - live viscoelastic filament parameter inference"
     backend_entry = FILAMENT_INFERENCE_BACKEND_ENTRY
     loss_scan_backend_entry = FILAMENT_LOSS_SCAN_BACKEND_ENTRY
     true_panel_schema = INVERSE_TRUE_SCHEMA
@@ -1682,7 +1682,7 @@ class FilamentInversePlugin:
         return [
             (
                 "w0_min",
-                r"$\omega_0 = \min(\omega_{0,s})$ (elastic)",
+                r"$\min(\omega_0)$ (elastic)",
             ),
             ("w0_eq_0", r"$\omega_0 = 0$ (elastic)"),
             ("w0_gt_0", r"$\omega_0 > 0$ (viscous)"),

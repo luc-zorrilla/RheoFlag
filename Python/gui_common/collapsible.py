@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
@@ -24,6 +24,8 @@ class CollapsibleGroupBox(QGroupBox):
     flags are left untouched.  An optional trailing widget can be attached to
     the header row; it is shown only while the panel is expanded.
     """
+
+    expanded = Signal()
 
     def __init__(self, title: str = "", parent=None, *,
                  collapsed: bool = False, header_widget=None):
@@ -122,6 +124,8 @@ class CollapsibleGroupBox(QGroupBox):
 
     def _on_expanded_toggled(self, expanded: bool) -> None:
         self._apply_expanded(bool(expanded))
+        if expanded:
+            self.expanded.emit()
 
     @staticmethod
     def _header_widget_explicitly_hidden(widget: QWidget) -> bool:
@@ -159,3 +163,4 @@ class CollapsibleGroupBox(QGroupBox):
         self.header_button.setToolTip(
             "Collapse panel" if expanded else "Expand panel"
         )
+        self.updateGeometry()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 
 import numpy as np
 import pyqtgraph as pg
@@ -23,9 +24,11 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionComboBox,
+    QStyleOptionFrame,
     QStyleOptionHeader,
     QStyleOptionViewItem,
     QStylePainter,
@@ -464,7 +467,10 @@ class RichTextHeaderView(QHeaderView):
                 else _font_px(self.font(), fallback=13)
             ),
         )
-        size.setWidth(max(size.width(), int(needed) + 18))
+        # Vertical row titles should be only as wide as the widest rendered
+        # title.  Qt's base implementation sizes against the raw ``$...$``
+        # text, which is much wider than the math-rendered result.
+        size.setWidth(int(math.ceil(float(needed))) + 18)
         return size
 
     def paintSection(self, painter, rect, logicalIndex):
@@ -487,6 +493,101 @@ class RichTextHeaderView(QHeaderView):
             )
             text = "" if value is None else str(value)
         self._rich_delegate.paint_section(painter, opt, text, self)
+
+
+class RichTextLineEdit(QLineEdit):
+    """Line edit that renders parameter names richly while retaining raw text.
+
+    The widget stores and edits the same plain text as ``QLineEdit``.  When
+    unfocused it paints that text through the parameter-aware rich-text
+    renderer; focusing it switches to the native editor so cursor movement,
+    selection and raw expression editing continue to work normally.
+    """
+
+    def __init__(
+        self,
+        text: str = "",
+        parent=None,
+        *,
+        symbols: Mapping[str, str] | None = None,
+        color: str = TEXT,
+        font_px: int | None = None,
+    ):
+        super().__init__(text, parent)
+        self._parameter_symbols = parameter_symbols_for(symbols)
+        self._rich_color = str(color)
+        self._rich_font_px = int(font_px) if font_px is not None else None
+
+    def set_parameter_symbols(self, symbols) -> None:
+        self._parameter_symbols = parameter_symbols_for(symbols)
+        self.update()
+
+    def _effective_font_px(self) -> int:
+        if self._rich_font_px is not None:
+            return self._rich_font_px
+        return _font_px(self.font(), fallback=13)
+
+    def rendered_html(self, text: str | None = None) -> str:
+        source = self.text() if text is None else str(text)
+        if not source:
+            return ""
+        return parameter_html(
+            source,
+            symbols=self._parameter_symbols,
+            color=self._rich_color,
+            font_px=self._effective_font_px(),
+        )
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        if (
+            self.hasFocus()
+            or not self.text()
+            or self.echoMode() != QLineEdit.EchoMode.Normal
+        ):
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        try:
+            opt = QStyleOptionFrame()
+            self.initStyleOption(opt)
+            self.style().drawPrimitive(
+                QStyle.PrimitiveElement.PE_PanelLineEdit,
+                opt,
+                painter,
+                self,
+            )
+            rect = self.style().subElementRect(
+                QStyle.SubElement.SE_LineEditContents, opt, self
+            )
+            alignment = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            if self.alignment() & Qt.AlignmentFlag.AlignRight:
+                alignment = (
+                    Qt.AlignmentFlag.AlignRight
+                    | Qt.AlignmentFlag.AlignVCenter
+                )
+            elif self.alignment() & Qt.AlignmentFlag.AlignHCenter:
+                alignment = (
+                    Qt.AlignmentFlag.AlignHCenter
+                    | Qt.AlignmentFlag.AlignVCenter
+                )
+            _paint_rich_html(
+                painter,
+                self.rendered_html(),
+                QRectF(rect.adjusted(2, 0, -2, 0)),
+                font=self.font(),
+                color=self._rich_color,
+                alignment=alignment,
+            )
+        finally:
+            painter.end()
 
 
 class RichTextComboBox(NoWheelComboBox):

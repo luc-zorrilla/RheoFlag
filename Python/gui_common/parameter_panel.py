@@ -23,6 +23,7 @@ from model_api.schema import (
     TimeGridLink,
     infer_schema,
 )
+from .collapsible import CollapsibleGroupBox
 from .markdown_math import md_latex
 from .theme import TEXT
 from .ui import NoWheelComboBox
@@ -47,7 +48,7 @@ class ParameterPanel(QWidget):
     valueChanged = Signal(dict)
 
     def __init__(self, schema=None, parent=None, *, widget_factories=None,
-                 compact=False):
+                 compact=False, collapsible_groups=False):
         super().__init__(parent)
         if schema is None:
             schema = ParameterSchema()
@@ -59,6 +60,7 @@ class ParameterPanel(QWidget):
         self._widget_factories = dict(widget_factories or {})
         self._links = list(schema.links)
         self._compact = bool(compact)
+        self._collapsible_groups = bool(collapsible_groups)
         self._label_width = (
             COMPACT_LABEL_WIDTH if self._compact else LABEL_WIDTH
         )
@@ -189,14 +191,26 @@ class ParameterPanel(QWidget):
             root.setSpacing(6)
 
         for group in self.schema.groups:
-            box = QGroupBox(group.label)
-            layout = QVBoxLayout(box)
-            if self._compact:
-                layout.setContentsMargins(1, 4, 1, 1)
-                layout.setSpacing(2)
+            if self._collapsible_groups:
+                box = CollapsibleGroupBox(group.label)
+                outer_layout = box.layout()
+                if self._compact:
+                    outer_layout.setContentsMargins(1, 2, 1, 1)
+                else:
+                    outer_layout.setContentsMargins(2, 4, 2, 3)
+                outer_layout.setSpacing(2 if self._compact else 3)
+                layout = box.content_layout()
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.setSpacing(2 if self._compact else 3)
             else:
-                layout.setContentsMargins(2, 8, 2, 3)
-                layout.setSpacing(3)
+                box = QGroupBox(group.label)
+                layout = QVBoxLayout(box)
+                if self._compact:
+                    layout.setContentsMargins(1, 4, 1, 1)
+                    layout.setSpacing(2)
+                else:
+                    layout.setContentsMargins(2, 8, 2, 3)
+                    layout.setSpacing(3)
             root.addWidget(box)
             self._group_boxes[group.key] = box
             self._group_layouts[group.key] = layout

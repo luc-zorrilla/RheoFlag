@@ -156,6 +156,39 @@ QGroupBox::title {{
     font-weight: 700;
 }}
 
+/* Foldable group boxes keep the title inside a full-width header button. */
+QGroupBox#collapsibleGroupBox {{
+    margin-top: 0;
+    padding: 1px;
+}}
+
+QToolButton#collapsibleGroupHeader {{
+    background-color: transparent;
+    color: {TEXT};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 2px 4px;
+    text-align: left;
+    font-weight: 700;
+}}
+
+QToolButton#collapsibleGroupHeader:hover {{
+    background-color: {SURFACE};
+    border-color: {BORDER_HOVER};
+}}
+
+QToolButton#collapsibleGroupHeader:pressed {{
+    background-color: {SURFACE_PRESSED};
+}}
+
+QToolButton#collapsibleGroupHeader:focus {{
+    border-color: {ACCENT};
+}}
+
+QWidget#collapsibleGroupContent {{
+    background: transparent;
+}}
+
 QLabel {{
     background: transparent;
     color: {TEXT};

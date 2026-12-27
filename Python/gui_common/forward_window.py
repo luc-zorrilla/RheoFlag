@@ -192,7 +192,9 @@ class ForwardWindow(QMainWindow):
         factories_hook = getattr(self.plugin, "widget_factories", None)
         widget_factories = factories_hook() if callable(factories_hook) else {}
         self.panel = ParameterPanel(
-            self.plugin.schema, widget_factories=widget_factories
+            self.plugin.schema,
+            widget_factories=widget_factories,
+            collapsible_groups=True,
         )
         configure_panel = getattr(self.plugin, "configure_panel", None)
         if callable(configure_panel):

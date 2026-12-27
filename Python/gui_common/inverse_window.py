@@ -44,6 +44,7 @@ from PySide6.QtWidgets import QMenu
 from model_api.schema import ParameterSchema
 from model_plugins import get_inverse_plugin
 
+from .collapsible import CollapsibleGroupBox
 from .markdown_math import md_latex
 from .parameter_panel import ParameterPanel
 from .segmented_toggle import SegmentedToggle
@@ -221,9 +222,11 @@ class InverseWindow(QMainWindow):
         body.setSpacing(4)
 
         # ---------- Ground truth ----------
-        gt_box = QGroupBox("Ground truth")
-        gt_layout = QVBoxLayout(gt_box)
-        gt_layout.setContentsMargins(6, 4, 6, 4)
+        gt_box = CollapsibleGroupBox("Ground truth")
+        self.gt_box = gt_box
+        self.ground_truth_box = gt_box
+        gt_layout = gt_box.content_layout()
+        gt_layout.setContentsMargins(0, 0, 0, 0)
         gt_layout.setSpacing(4)
 
         # Ground-truth batch presets (compact QToolButton + QMenu).
@@ -299,9 +302,9 @@ class InverseWindow(QMainWindow):
         body.addWidget(gt_box, 0)
 
         # ---------- Experimental parameters ----------
-        self.experimental_box = QGroupBox("Experimental Parameters")
-        experimental_layout = QVBoxLayout(self.experimental_box)
-        experimental_layout.setContentsMargins(6, 4, 6, 4)
+        self.experimental_box = CollapsibleGroupBox("Experimental Parameters")
+        experimental_layout = self.experimental_box.content_layout()
+        experimental_layout.setContentsMargins(0, 0, 0, 0)
         experimental_layout.setSpacing(4)
 
         # Batch external parameters
@@ -361,9 +364,9 @@ class InverseWindow(QMainWindow):
         body.addWidget(self.loss_scan_box, 0)
 
         # ---------- Inference parameters ----------
-        self.inference_box = QGroupBox("Inference Parameters")
-        inference_layout = QVBoxLayout(self.inference_box)
-        inference_layout.setContentsMargins(3, 3, 3, 3)
+        self.inference_box = CollapsibleGroupBox("Inference Parameters")
+        inference_layout = self.inference_box.content_layout()
+        inference_layout.setContentsMargins(0, 0, 0, 0)
         inference_layout.setSpacing(4)
 
         # Passes
@@ -815,9 +818,9 @@ class InverseWindow(QMainWindow):
         return internal or fallback
 
     def _build_loss_scan_box(self):
-        box = QGroupBox("Loss scan")
-        layout = QVBoxLayout(box)
-        layout.setContentsMargins(6, 4, 6, 4)
+        box = CollapsibleGroupBox("Loss scan")
+        layout = box.content_layout()
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)

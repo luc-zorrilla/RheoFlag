@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
 )
 
+from gui_common.collapsible import CollapsibleGroupBox
 from gui_common.forward_window import ForwardWindow
 from gui_common.inverse_window import InverseWindow
 from gui_common.plot_settings import padded_range, series_bounds
@@ -3109,5 +3110,145 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         assert window._plot_mode == "loss_function"
         assert window.plot_stack.currentWidget() is window.loss_scan_widget
         assert len(_named_curves(plot, "Sp4 · loss")) == 1
+    finally:
+        window.close()
+
+
+def test_collapsible_group_box_preserves_state_and_hidden_children():
+    box = CollapsibleGroupBox("Foldable section")
+    try:
+        visible_child = QLabel("Visible")
+        hidden_child = QLabel("Explicitly hidden")
+        box.content_layout().addWidget(visible_child)
+        box.content_layout().addWidget(hidden_child)
+        hidden_child.setVisible(False)
+        box.show()
+        APP.processEvents()
+
+        assert box.title() == "Foldable section"
+        assert isinstance(box, QGroupBox)
+        assert not box.is_collapsed()
+        assert box.content_widget().isVisible()
+        assert visible_child.isVisible()
+        assert not hidden_child.isVisible()
+        expanded_height = box.sizeHint().height()
+
+        box.header_button.click()
+        APP.processEvents()
+        assert box.is_collapsed()
+        assert not box.content_widget().isVisible()
+        assert box.sizeHint().height() < expanded_height
+
+        # Outer visibility changes must not override the folded state.
+        box.setVisible(False)
+        box.setVisible(True)
+        APP.processEvents()
+        assert not box.content_widget().isVisible()
+
+        box.set_collapsed(False)
+        APP.processEvents()
+        assert not box.is_collapsed()
+        assert box.content_widget().isVisible()
+        assert visible_child.isVisible()
+        assert not hidden_child.isVisible()
+        assert hidden_child.isHidden()
+
+        box.setTitle("Renamed section")
+        assert box.title() == "Renamed section"
+        assert box.header_button.text() == "Renamed section"
+    finally:
+        box.close()
+
+
+def test_inverse_top_level_panels_are_collapsible():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        panels = [
+            (window.gt_box, "Ground truth"),
+            (window.experimental_box, "Experimental Parameters"),
+            (window.loss_scan_box, "Loss scan"),
+            (window.inference_box, "Inference Parameters"),
+        ]
+        for panel, title in panels:
+            assert isinstance(panel, CollapsibleGroupBox)
+            assert panel.title() == title
+            assert not panel.is_collapsed()
+            assert panel.content_widget().isVisible()
+        # The inverse true panel is content of Ground truth, not a second
+        # nested folding layer.
+        assert not isinstance(
+            window.true_panel.group_box("Internal parameters"),
+            CollapsibleGroupBox,
+        )
+
+        changed = []
+        window.true_panel.valueChanged.connect(changed.append)
+        expanded_height = window.left_content.sizeHint().height()
+        for panel, _title in panels:
+            panel.header_button.click()
+        APP.processEvents()
+        assert all(panel.is_collapsed() for panel, _title in panels)
+        assert all(
+            not panel.content_widget().isVisible()
+            for panel, _title in panels
+        )
+        assert window.left_content.sizeHint().height() < expanded_height
+        assert not window.true_panel.isVisible()
+        assert not window.experimental_box.content_widget().isVisible()
+        assert changed == []
+
+        # Batch editor state hidden by its own mode switch remains preserved.
+        assert not window.ext_product_widget.isVisible()
+        for panel, _title in panels:
+            panel.set_collapsed(False)
+        APP.processEvents()
+        assert all(not panel.is_collapsed() for panel, _title in panels)
+        assert window.true_panel.isVisible()
+        assert window.experimental_box.isVisible()
+        assert window.ext_rows_widget.isVisible()
+        assert not window.ext_product_widget.isVisible()
+        assert changed == []
+    finally:
+        window.close()
+
+
+def test_forward_parameter_groups_are_collapsible():
+    window = ForwardWindow(FilamentForwardPlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        groups = {
+            key: window.panel.group_box(key)
+            for key in ("Simulation", "Internal", "External")
+        }
+        for key, box in groups.items():
+            assert isinstance(box, CollapsibleGroupBox)
+            assert box.title() == key
+            assert not box.is_collapsed()
+            assert box.content_widget().isVisible()
+
+        expanded_height = window.panel.sizeHint().height()
+        groups["Simulation"].header_button.click()
+        APP.processEvents()
+        assert groups["Simulation"].is_collapsed()
+        assert not window.mode_control.isVisible()
+        assert window.initial_control.isVisible()
+        assert window.panel.sizeHint().height() < expanded_height
+
+        groups["Internal"].header_button.click()
+        APP.processEvents()
+        assert groups["Internal"].is_collapsed()
+        assert not window.initial_control.isVisible()
+        assert window.panel.value("N") is not None
+
+        groups["Simulation"].set_collapsed(False)
+        groups["Internal"].set_collapsed(False)
+        APP.processEvents()
+        assert window.mode_control.isVisible()
+        assert window.initial_control.isVisible()
+        assert window.panel.group_box("Simulation") is groups["Simulation"]
+        assert window.panel.group_box("Internal") is groups["Internal"]
     finally:
         window.close()

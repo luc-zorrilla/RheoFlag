@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -37,9 +38,14 @@ class SegmentedToggle(QWidget):
         self.right_button = QPushButton(str(right_label))
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
-        for button in (self.left_button, self.right_button):
+        for button, label in (
+            (self.left_button, str(left_label)),
+            (self.right_button, str(right_label)),
+        ):
             button.setCheckable(True)
-            button.setMinimumHeight(26)
+            metrics = QFontMetrics(button.font())
+            button.setMinimumWidth(metrics.horizontalAdvance(label) + 32)
+            button.setMinimumHeight(32)
             button.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
             )

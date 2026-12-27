@@ -251,8 +251,8 @@ QPushButton#simModeLeft, QPushButton#simModeRight {{
     background-color: {SURFACE_PRESSED};
     color: {MUTED};
     border: 1px solid {BORDER};
-    padding: 3px 9px;
-    min-height: 16px;
+    padding: 4px 12px;
+    min-height: 20px;
 }}
 
 QPushButton#simModeLeft {{

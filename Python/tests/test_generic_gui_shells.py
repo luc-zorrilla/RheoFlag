@@ -4958,6 +4958,52 @@ def test_filament_inverse_view_snapshot_overlays_cache_and_clear():
         APP.processEvents()
         assert len(snapshot_calls) == calls_before + 1
         assert len(rows[1].snapshot_curves) == 1
+
+        # Multiple iteration overlays on one row use an ordered gradient,
+        # independent of the order in which snapshots were added.
+        from model_plugins.filament.inverse_view import (
+            snapshot_gradient_color,
+        )
+
+        view.snapshot_pass_combo.setCurrentIndex(0)
+        APP.processEvents()
+        for iteration in (2, 0, 1):
+            view.snapshot_iteration_spin.setValue(iteration)
+            view.snapshot_add_button.click()
+            APP.processEvents()
+        assert len(rows[0].snapshot_curves) == 3
+        colors_by_iteration = {
+            int(curve._snapshot_key[4]): (
+                curve.opts["pen"].color().name().upper()
+            )
+            for curve in rows[0].snapshot_curves
+        }
+        assert colors_by_iteration == {
+            iteration: snapshot_gradient_color(iteration, 3).upper()
+            for iteration in (0, 1, 2)
+        }
+        assert len(set(colors_by_iteration.values())) == 3
+        truth_color = (
+            rows[0].curves["truth"].opts["pen"].color().name().upper()
+        )
+        assert truth_color not in set(colors_by_iteration.values())
+
+        middle_curve = next(
+            curve for curve in rows[0].snapshot_curves
+            if int(curve._snapshot_key[4]) == 1
+        )
+        rows[0].remove_snapshot_overlay(middle_curve._snapshot_key)
+        assert len(rows[0].snapshot_curves) == 2
+        remaining_colors = {
+            int(curve._snapshot_key[4]): (
+                curve.opts["pen"].color().name().upper()
+            )
+            for curve in rows[0].snapshot_curves
+        }
+        assert remaining_colors == {
+            0: snapshot_gradient_color(0, 2).upper(),
+            2: snapshot_gradient_color(1, 2).upper(),
+        }
     finally:
         window.close()
         APP.processEvents()

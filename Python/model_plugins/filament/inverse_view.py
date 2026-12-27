@@ -17,6 +17,7 @@ from typing import Any, Iterable
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -50,7 +51,49 @@ from model_plugins.filament.adapter import FILAMENT_SNAPSHOT_BACKEND_ENTRY
 TRUTH_COLOR = GREEN
 GUESS_COLOR = ORANGE
 INFERRED_COLOR = PURPLE
-SNAPSHOT_COLOR = BLUE
+# Iteration overlays progress from blue through violet to pink.  The palette
+# deliberately avoids the green used for ground truth.
+SNAPSHOT_GRADIENT = (
+    BLUE,
+    "#4D7CFF",
+    "#A65CFF",
+    "#D65CFF",
+    "#FF4FBD",
+)
+SNAPSHOT_COLOR = SNAPSHOT_GRADIENT[0]
+
+
+def snapshot_gradient_color(index: int, count: int) -> str:
+    """Return an evenly spaced colour from the iteration-overlay gradient."""
+    count = max(1, int(count))
+    index = max(0, min(int(index), count - 1))
+    if count == 1:
+        position = 0.0
+    else:
+        position = index / float(count - 1)
+    stops = SNAPSHOT_GRADIENT
+    scaled = position * (len(stops) - 1)
+    lower = min(int(math.floor(scaled)), len(stops) - 1)
+    upper = min(lower + 1, len(stops) - 1)
+    frac = scaled - lower
+    start = QColor(stops[lower])
+    end = QColor(stops[upper])
+    color = QColor(
+        round(start.red() + (end.red() - start.red()) * frac),
+        round(start.green() + (end.green() - start.green()) * frac),
+        round(start.blue() + (end.blue() - start.blue()) * frac),
+    )
+    return color.name()
+
+
+def snapshot_iteration(key) -> int | None:
+    """Extract the iteration index from a snapshot cache key."""
+    if not isinstance(key, (tuple, list)) or len(key) < 5:
+        return None
+    try:
+        return int(key[4])
+    except (TypeError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1334,6 +1377,25 @@ class FilamentInverseRow(QWidget):
                 curve.setData([], [])
 
     # -- snapshot overlays ----------------------------------------------
+    def _refresh_snapshot_colors(self) -> None:
+        indexed = list(enumerate(self._snapshot_records))
+
+        def sort_key(item):
+            order, record = item
+            iteration = snapshot_iteration(record.get("key"))
+            if iteration is None:
+                return (1, order, order)
+            return (0, iteration, order)
+
+        ordered = sorted(indexed, key=sort_key)
+        count = len(ordered)
+        for color_index, (_order, record) in enumerate(ordered):
+            color = snapshot_gradient_color(color_index, count)
+            record["color"] = color
+            curve = record.get("curve")
+            if curve is not None:
+                curve.setPen(pg.mkPen(color, width=2.0))
+
     def snapshot_overlay_for(self, key):
         for record in self._snapshot_records:
             if record.get("key") == key:
@@ -1351,10 +1413,11 @@ class FilamentInverseRow(QWidget):
             self._render_frame()
             self._notify_alignment_changed()
             return existing
+        color = snapshot_gradient_color(len(self._snapshot_records), 1)
         curve = self.plot.plot(
             [],
             [],
-            pen=pg.mkPen(SNAPSHOT_COLOR, width=2.0),
+            pen=pg.mkPen(color, width=2.0),
             name=str(name),
         )
         curve._trace_role = "standard"
@@ -1363,8 +1426,10 @@ class FilamentInverseRow(QWidget):
             "key": key,
             "trace": trace,
             "curve": curve,
+            "color": color,
         })
         self.snapshot_curves.append(curve)
+        self._refresh_snapshot_colors()
         self._render_frame()
         self._notify_alignment_changed()
         return curve
@@ -1388,6 +1453,7 @@ class FilamentInverseRow(QWidget):
                     self.snapshot_curves.remove(curve)
         self._snapshot_records = keep
         if removed:
+            self._refresh_snapshot_colors()
             self._notify_alignment_changed()
 
     def clear_snapshot_overlays(self) -> None:

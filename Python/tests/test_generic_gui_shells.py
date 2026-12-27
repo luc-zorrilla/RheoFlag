@@ -22,7 +22,14 @@ from PySide6.QtCore import (
     QRect,
     Qt,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QWheelEvent
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QImage,
+    QPainter,
+    QWheelEvent,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -2206,6 +2213,19 @@ def _named_curves(plot, name):
     ]
 
 
+def _axis_draw_ticks(plot, orientation="bottom"):
+    axis = plot.getAxis(orientation)
+    image = QImage(8, 8, QImage.Format.Format_ARGB32)
+    painter = QPainter(image)
+    try:
+        specs = axis.generateDrawSpecs(painter)
+    finally:
+        painter.end()
+    assert specs is not None
+    tick_specs, text_specs = specs[1], specs[2]
+    return tick_specs, [text for _rect, _flags, text in text_specs]
+
+
 def _loss_reference_lines(window):
     return [
         item for item in window.loss_plot.items
@@ -4059,6 +4079,47 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         assert len(_named_curves(plot, "Sp4 · loss")) == 1
     finally:
         window.close()
+
+
+def test_inverse_plot_axes_restore_automatic_ticks():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+
+        top_ticks, top_texts = _axis_draw_ticks(window.value_plot)
+        assert top_ticks
+        assert top_texts == []
+        assert window.value_plot.getAxis("bottom").style["showValues"] is False
+
+        loss_ticks, loss_texts = _axis_draw_ticks(window.loss_plot)
+        assert loss_ticks
+        assert loss_texts
+        assert window.loss_plot.getAxis("bottom").style["showValues"] is True
+
+        result = {
+            "param": "Sp4",
+            "values": [0.5, 1.0, 1.5],
+            "losses": [0.4, 0.0, 0.3],
+            "center": 1.0,
+            "true_value": 1.0,
+            "min": 0.5,
+            "max": 1.5,
+            "points": 3,
+            "step": 0.5,
+            "spacing": "linear",
+        }
+        window._on_loss_scan_finished(1, result)
+        for _ in range(3):
+            APP.processEvents()
+        assert window.view_combo.currentData() == "landscape"
+        scan_ticks, scan_texts = _axis_draw_ticks(window.loss_scan_plot)
+        assert scan_ticks
+        assert scan_texts
+        assert window.loss_scan_plot.getAxis("bottom").style["showValues"] is True
+    finally:
+        window.close()
+        APP.processEvents()
 
 
 def test_inverse_loss_landscape_trajectories_and_quantities():

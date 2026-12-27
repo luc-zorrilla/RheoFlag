@@ -2318,6 +2318,7 @@ class InverseWindow(QMainWindow):
             result = self._loss_scan_result
         plot = self.loss_scan_plot
         self._clear_plot(plot)
+        plot.getAxis("bottom").setStyle(showValues=True)
         if not isinstance(result, dict):
             if hasattr(self, "loss_scan_legend_label"):
                 self.loss_scan_legend_label.setText("")
@@ -4816,10 +4817,11 @@ class InverseWindow(QMainWindow):
         if plot is None:
             return
         plot.clear()
-        try:
-            plot.getAxis("bottom").setTicks([])
-        except Exception:
-            pass
+        for axis_name in ("bottom", "left"):
+            try:
+                plot.getAxis(axis_name).setTicks(None)
+            except Exception:
+                pass
 
     @staticmethod
     def _trajectory_reference_pen(color, width, alpha=105):
@@ -5938,6 +5940,8 @@ class InverseWindow(QMainWindow):
             return
         self._clear_plot(self.value_plot)
         self._clear_plot(self.loss_plot)
+        self.value_plot.getAxis("bottom").setStyle(showValues=False)
+        self.loss_plot.getAxis("bottom").setStyle(showValues=True)
         self._add_zero_loss_line()
         self._set_value_plot_label(self._plot_mode)
         self._set_axis_label(self.loss_plot, "bottom", "optimizer step")
@@ -6443,6 +6447,8 @@ class InverseWindow(QMainWindow):
         self._live_mode = False
         self._clear_plot(self.value_plot)
         self._clear_plot(self.loss_plot)
+        self.value_plot.getAxis("bottom").setStyle(showValues=False)
+        self.loss_plot.getAxis("bottom").setStyle(showValues=True)
         self._add_zero_loss_line()
         self._set_value_plot_label(self._plot_mode)
         self._set_axis_label(self.loss_plot, "bottom", "optimizer step")

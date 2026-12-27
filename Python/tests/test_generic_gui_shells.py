@@ -24,8 +24,13 @@ from PySide6.QtWidgets import (
 
 from gui_common.collapsible import CollapsibleGroupBox
 from gui_common.forward_window import ForwardWindow
+from gui_common.inverse_display import format_inverse_number
 from gui_common.inverse_window import InverseWindow
-from gui_common.plot_settings import padded_range, series_bounds
+from gui_common.plot_settings import (
+    format_number,
+    padded_range,
+    series_bounds,
+)
 from gui_common.theme import (
     BLUE,
     LOSS_COLOR,
@@ -477,7 +482,7 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert [
             window.results_table.item(0, c).text() for c in range(7)
         ] == [
-            "x", "2", "1.5", "25.00%", "1.000e-01", "Main", "True",
+            "x", "2", "1.5", "25%", "0.1", "Main", "True",
         ]
         assert window._live_mode is False
         assert window.value_plot.titleLabel.text == ""
@@ -493,6 +498,222 @@ def test_generic_inverse_shell_uses_fake_plugin():
         window._set_active_result(0)
         APP.processEvents()
         assert window.step_slider.maximum() == 1
+    finally:
+        window.close()
+
+
+def test_inverse_display_formatter_rules():
+    assert format_inverse_number(None) == "—"
+    assert format_inverse_number(float("nan")) == "nan"
+    assert format_inverse_number(float("inf")) == "∞"
+    assert format_inverse_number(float("-inf")) == "-∞"
+    assert format_inverse_number("not-a-number") == "not-a-number"
+    assert format_inverse_number(0) == "0"
+    assert format_inverse_number(-0.0) == "0"
+    assert format_inverse_number(1.0) == "1"
+    assert format_inverse_number(1.23456) == "1.235"
+    assert format_inverse_number(1.2300) == "1.23"
+    assert format_inverse_number(-1.23456) == "-1.235"
+    # Thresholds use the raw magnitude, not the already-rounded value.
+    assert format_inverse_number(0.001) == "0.001"
+    assert format_inverse_number(0.000999) == "9.99e-4"
+    assert format_inverse_number(999999.9) == "999999.9"
+    assert format_inverse_number(1e6) == "1e6"
+    assert format_inverse_number(-1.23456e7) == "-1.235e7"
+
+
+def test_inverse_panel_formatter_is_opt_in_and_integer_aware():
+    from gui_common.parameter_panel import ParameterPanel
+
+    schema = ParameterSchema(specs=(
+        ParamSpec("n", "Main", "N", 1, 10_000_000, 1_234_567, integer=True),
+        ParamSpec("x", "Main", "X", 0.0, 10.0, 1.23456789),
+    ))
+    forward_panel = ParameterPanel(schema)
+    inverse_panel = ParameterPanel(
+        schema, value_formatter=format_inverse_number
+    )
+    try:
+        assert forward_panel._custom_formatter is False
+        assert forward_panel._rows["x"]["editor"].text() == "1.2346"
+        assert inverse_panel._custom_formatter is True
+        assert inverse_panel._rows["n"]["editor"].text() == "1234567"
+        assert inverse_panel._rows["x"]["editor"].text() == "1.235"
+        assert inverse_panel.value("x") == 1.23456789
+        inverse_panel._rows["x"]["editor"].editingFinished.emit()
+        assert inverse_panel.value("x") == 1.23456789
+    finally:
+        forward_panel.deleteLater()
+        inverse_panel.deleteLater()
+
+
+def test_inverse_gui_rounding_preserves_full_precision():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert window.true_panel._custom_formatter is True
+        assert window.plot_settings.number_formatter is format_inverse_number
+
+        # True parameters: rounded display, exact stored value, and focus loss
+        # without edits must not overwrite the exact value or emit changes.
+        exact_true = 0.123456789
+        window.true_panel.set_values({"Sp4": exact_true}, emit=False)
+        true_editor = window.true_panel._rows["Sp4"]["editor"]
+        assert true_editor.text() == "0.123"
+        assert window.true_panel.value("Sp4") == exact_true
+        assert window._build_config()["true_params"]["Sp4"] == exact_true
+        emitted = []
+        window.true_panel.valueChanged.connect(emitted.append)
+        true_editor.editingFinished.emit()
+        APP.processEvents()
+        assert window.true_panel.value("Sp4") == exact_true
+        assert emitted == []
+
+        # An actual edit commits the exact typed value and normalizes display.
+        true_editor.setText("0.23456")
+        true_editor.editingFinished.emit()
+        APP.processEvents()
+        assert window.true_panel.value("Sp4") == 0.23456
+        assert true_editor.text() == "0.235"
+        assert emitted and emitted[-1]["Sp4"] == 0.23456
+        true_editor.setText("bad")
+        true_editor.editingFinished.emit()
+        assert true_editor.text() == "0.235"
+        assert window.true_panel.value("Sp4") == 0.23456
+
+        # Batch product lists keep exact values behind rounded display text.
+        window.ext_batch_toggle.left_button.click()
+        window.sim_batch_toggle.left_button.click()
+        APP.processEvents()
+        ext_edit = window.ext_product_edits["A"]
+        ext_edit.setText("0.123456789")
+        ext_edit.editingFinished.emit()
+        APP.processEvents()
+        assert ext_edit.text() == "0.123"
+        assert window._parse_batch_product("ext")["A"] == [0.123456789]
+        assert window._build_config()["ext_param_ranges"]["A"] == [
+            0.123456789
+        ]
+        ext_edit.editingFinished.emit()
+        APP.processEvents()
+        assert window._parse_batch_product("ext")["A"] == [0.123456789]
+
+        # Loss-scan fields normalize on commit while config/payloads stay exact.
+        window.loss_scan_min_edit.setText("0.123456789")
+        window.loss_scan_min_edit.editingFinished.emit()
+        APP.processEvents()
+        assert window.loss_scan_min_edit.text() == "0.123"
+        assert window._build_config()["loss_scan_min"] == 0.123456789
+        step_exact = window._scan_edit_source(window.loss_scan_step_edit)
+        step_text = window.loss_scan_step_edit.text()
+        window.loss_scan_step_edit.editingFinished.emit()
+        APP.processEvents()
+        assert window.loss_scan_step_edit.text() == step_text
+        assert window._scan_edit_source(window.loss_scan_step_edit) == (
+            step_exact
+        )
+
+        # Pass guess/fixed mappings preserve exact values on load and focus loss.
+        window._add_pass_spec({
+            "name": "Precise",
+            "params": ["Sp4"],
+            "data_filter": "all",
+            "initial_guess": {"Sp4": 0.123456789},
+            "fixed_params": {"tau_b": 0.987654321},
+        })
+        APP.processEvents()
+        col = window.passes_table.columnCount() - 1
+        guess_widget = window.passes_table.cellWidget(3, col)
+        fixed_widget = window.passes_table.cellWidget(4, col)
+        assert guess_widget.text() == "Sp4=0.123"
+        assert fixed_widget.text() == "tau_b=0.988"
+        precise = window._table_to_passes()[-1]
+        assert precise["initial_guess"]["Sp4"] == 0.123456789
+        assert precise["fixed_params"]["tau_b"] == 0.987654321
+        guess_widget.editingFinished.emit()
+        fixed_widget.editingFinished.emit()
+        precise = window._table_to_passes()[-1]
+        assert precise["initial_guess"]["Sp4"] == 0.123456789
+        assert precise["fixed_params"]["tau_b"] == 0.987654321
+
+        guess_widget.setText("Sp4=0.23456")
+        guess_widget.editingFinished.emit()
+        fixed_widget.setText("tau_b=0.45678")
+        fixed_widget.editingFinished.emit()
+        assert guess_widget.text() == "Sp4=0.235"
+        assert fixed_widget.text() == "tau_b=0.457"
+        precise = window._table_to_passes()[-1]
+        assert precise["initial_guess"]["Sp4"] == 0.23456
+        assert precise["fixed_params"]["tau_b"] == 0.45678
+        guess_widget.setText("Sp4=bad")
+        guess_widget.editingFinished.emit()
+        fixed_widget.setText("tau_b=bad")
+        fixed_widget.editingFinished.emit()
+        assert guess_widget.text() == "Sp4=0.235"
+        assert fixed_widget.text() == "tau_b=0.457"
+    finally:
+        window.close()
+
+
+def test_inverse_plot_settings_rounding_preserves_exact_ranges():
+    window = InverseWindow(FilamentInversePlugin())
+    dialog = None
+    try:
+        window.show()
+        APP.processEvents()
+        key = "trajectory::parameters"
+        window.plot_settings.update_state(
+            key,
+            x_auto=False,
+            y_auto=False,
+            x_min=0.123456789,
+            x_max=1.987654321,
+            y_min=-0.000123456789,
+            y_max=1234567.89,
+        )
+        dialog = window.plot_settings.open_dialog(
+            window, target_keys=[key], initial_key=key
+        )
+        APP.processEvents()
+        assert dialog.x_min.text() == "0.123"
+        assert dialog.x_max.text() == "1.988"
+        assert dialog.y_min.text() == "-1.235e-4"
+        assert dialog.y_max.text() == "1.235e6"
+
+        state = window.plot_settings.state(key)
+        original = (
+            state.x_min, state.x_max, state.y_min, state.y_max
+        )
+        dialog.x_min.editingFinished.emit()
+        dialog.x_max.editingFinished.emit()
+        APP.processEvents()
+        state = window.plot_settings.state(key)
+        assert (state.x_min, state.x_max, state.y_min, state.y_max) == original
+
+        dialog.x_min.setText("0.2")
+        dialog.x_min.editingFinished.emit()
+        APP.processEvents()
+        state = window.plot_settings.state(key)
+        assert state.x_min == 0.2
+        assert state.x_max == 1.987654321
+        assert dialog.x_max.text() == "1.988"
+    finally:
+        if dialog is not None:
+            dialog.close()
+        window.close()
+
+
+def test_forward_gui_keeps_default_numeric_formatters():
+    window = ForwardWindow(FakeForwardPlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert window.panel._custom_formatter is False
+        assert window.plot_settings.number_formatter is format_number
+        window.panel.set_values({"x": 1.23456789}, emit=False)
+        assert window.panel._rows["x"]["editor"].text() == "1.2346"
+        assert window.panel.value("x") == 1.23456789
     finally:
         window.close()
 
@@ -1415,11 +1636,11 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
             for r in range(window.results_table.rowCount())
         ]
         assert rows == [
-            ["Sp4", "1", "0.4", "60.00%", "5.000e-02",
+            ["Sp4", "1", "0.4", "60%", "0.05",
              "Elastic", "True"],
-            ["Sp4", "1", "0.9", "10.00%", "2.000e-02",
+            ["Sp4", "1", "0.9", "10%", "0.02",
              "Coupled", "False"],
-            ["tau_b", "0.5", "0.75", "50.00%", "1.000e-01",
+            ["tau_b", "0.5", "0.75", "50%", "0.1",
              "Coupled", "False"],
         ]
         # Every column is sized to the widest header/cell content.
@@ -2886,8 +3107,10 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         )
         APP.processEvents()
         assert window._current_loss_scan_spacing() == "log"
-        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
-            4.0 ** (1.0 / 6.0)
+        log_step = 4.0 ** (1.0 / 6.0)
+        assert window.loss_scan_step_edit.text() == "1.26"
+        assert window._build_config()["loss_scan_step"] == pytest.approx(
+            log_step
         )
         window.loss_scan_step_edit.setText("2")
         APP.processEvents()
@@ -2924,9 +3147,7 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         )
         APP.processEvents()
         expected_step = 9.0 ** 0.25
-        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
-            expected_step
-        )
+        assert window.loss_scan_step_edit.text() == "1.732"
         cfg = window._build_config()
         assert cfg["loss_scan_param"] == "Sp4"
         assert cfg["loss_scan_center"] == pytest.approx(1.5)
@@ -2971,7 +3192,8 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         assert float(window.loss_scan_min_edit.text()) == pytest.approx(0.5)
         assert float(window.loss_scan_max_edit.text()) == pytest.approx(4.5)
         assert window.loss_scan_points_edit.text() == "5"
-        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
+        assert window.loss_scan_step_edit.text() == "1.732"
+        assert window._build_config()["loss_scan_step"] == pytest.approx(
             expected_step
         )
         assert window.loss_scan_spacing_combo.currentData() == "log"

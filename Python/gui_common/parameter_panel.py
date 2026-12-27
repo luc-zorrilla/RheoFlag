@@ -48,7 +48,8 @@ class ParameterPanel(QWidget):
     valueChanged = Signal(dict)
 
     def __init__(self, schema=None, parent=None, *, widget_factories=None,
-                 compact=False, collapsible_groups=False):
+                 compact=False, collapsible_groups=False,
+                 value_formatter=None):
         super().__init__(parent)
         if schema is None:
             schema = ParameterSchema()
@@ -61,6 +62,8 @@ class ParameterPanel(QWidget):
         self._links = list(schema.links)
         self._compact = bool(compact)
         self._collapsible_groups = bool(collapsible_groups)
+        self._value_formatter = value_formatter or format_value
+        self._custom_formatter = value_formatter is not None
         self._label_width = (
             COMPACT_LABEL_WIDTH if self._compact else LABEL_WIDTH
         )
@@ -82,6 +85,20 @@ class ParameterPanel(QWidget):
     def register_widget_factory(self, kind: str, factory):
         """Register a factory for a named custom control kind."""
         self._widget_factories[str(kind)] = factory
+
+    def _format_display_value(self, value, spec=None) -> str:
+        if (
+            self._custom_formatter
+            and spec is not None
+            and getattr(spec, "integer", False)
+        ):
+            try:
+                number = float(value)
+                if math.isfinite(number):
+                    return str(int(round(number)))
+            except (TypeError, ValueError):
+                pass
+        return self._value_formatter(value)
 
     # ---- Coordinate mapping ------------------------------------------------
     @staticmethod
@@ -283,14 +300,19 @@ class ParameterPanel(QWidget):
             label.setStyleSheet("font-size: 12px;")
         if spec.periodic:
             range_text = (
-                f"[{format_value(spec.lo)}, {format_value(spec.hi)})"
+                f"[{self._format_display_value(spec.lo, spec)}, "
+                f"{self._format_display_value(spec.hi, spec)})"
             )
         elif spec.log and spec.allow_zero:
             range_text = "[0 or {lo}, {hi}]".format(
-                lo=format_value(spec.lo), hi=format_value(spec.hi)
+                lo=self._format_display_value(spec.lo, spec),
+                hi=self._format_display_value(spec.hi, spec),
             )
         else:
-            range_text = f"[{format_value(spec.lo)}, {format_value(spec.hi)}]"
+            range_text = (
+                f"[{self._format_display_value(spec.lo, spec)}, "
+                f"{self._format_display_value(spec.hi, spec)}]"
+            )
         tooltip = f"**`{spec.key}`** — range {range_text}"
         if spec.log:
             tooltip += " (log scale"
@@ -300,11 +322,15 @@ class ParameterPanel(QWidget):
         elif spec.integer:
             tooltip += " (integer)"
         if spec.display_scale != 1.0:
+            scale_text = (
+                self._format_display_value(spec.display_scale)
+                if self._custom_formatter else f"{spec.display_scale:g}"
+            )
             tooltip += (
                 r"; displayed in units of $\times$"
-                + f"{spec.display_scale:g}"
+                + scale_text
                 + r" (actual value = shown $\times$ "
-                + f"{spec.display_scale:g})"
+                + scale_text + ")"
             )
         if spec.dial:
             tooltip += "; drag on the circle to set the flow direction"
@@ -336,10 +362,17 @@ class ParameterPanel(QWidget):
         editor = QLineEdit()
         editor.setFixedWidth(self._editor_width)
         editor.setAlignment(Qt.AlignmentFlag.AlignRight)
-        editor.setText(format_value(spec.default / spec.display_scale))
+        display_text = self._format_display_value(
+            spec.default / spec.display_scale, spec
+        )
+        editor.setText(display_text)
+        scale_text = (
+            self._format_display_value(spec.display_scale)
+            if self._custom_formatter else f"{spec.display_scale:g}"
+        )
         editor.setToolTip(md_latex(
             "Type a value and press **Enter**"
-            + (r" (shown in units of $\times$" + f"{spec.display_scale:g})"
+            + (r" (shown in units of $\times$" + scale_text + ")"
                if spec.display_scale != 1.0 else ""),
             color=TEXT,
             font_px=13,
@@ -351,6 +384,7 @@ class ParameterPanel(QWidget):
             "spec": spec,
             "slider": control,
             "editor": editor,
+            "display_text": display_text,
             "frame": frame,
         }
 
@@ -387,7 +421,7 @@ class ParameterPanel(QWidget):
 
     # ---- Event handlers ----------------------------------------------------
     def _editor_text(self, spec: ParamSpec, value: float) -> str:
-        return format_value(value / spec.display_scale)
+        return self._format_display_value(value / spec.display_scale, spec)
 
     def _set_row_value(self, key: str, value, update_slider: bool = True):
         """Update stored value and widget display without emitting signals."""
@@ -401,7 +435,9 @@ class ParameterPanel(QWidget):
             row["combo"].blockSignals(False)
             return
         self._values[key] = value
-        row["editor"].setText(self._editor_text(spec, value))
+        display_text = self._editor_text(spec, value)
+        row["editor"].setText(display_text)
+        row["display_text"] = display_text
         if update_slider:
             tick = self._value_to_tick(spec, value)
             row["slider"].blockSignals(True)
@@ -427,12 +463,17 @@ class ParameterPanel(QWidget):
         row = self._rows[key]
         spec = row["spec"]
         text = row["editor"].text().strip()
+        # A rounded display must not overwrite the full-precision stored value
+        # when the field merely loses focus without an actual edit.
+        if text == row.get("display_text"):
+            return
         try:
             raw_display = float(text)
             if not math.isfinite(raw_display):
                 raise ValueError
         except ValueError:
             row["editor"].setText(self._editor_text(spec, self._values[key]))
+            row["display_text"] = row["editor"].text()
             return
 
         value = self._coerce_input(spec, raw_display)

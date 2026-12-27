@@ -488,10 +488,12 @@ class PlotSettingsController(QObject):
         axis_color: str = DEFAULT_AXIS_COLOR,
         range_handler: Callable | None = None,
         dialog_title: str = "Plot settings",
+        number_formatter: Callable | None = None,
     ):
         super().__init__(parent)
         self.axis_color = axis_color
         self.dialog_title = dialog_title
+        self.number_formatter = number_formatter or format_number
         self._targets: dict[str, PlotTarget] = {}
         self._states: dict[str, PlotSettingsState] = {}
         self._dialog: PlotSettingsDialog | None = None
@@ -740,6 +742,7 @@ class PlotSettingsDialog(QDialog):
         self._keys = [str(key) for key in target_keys if str(key) in controller._targets]
         self._current_key = self._keys[0] if self._keys else ""
         self._loading = True
+        self._range_snapshots = {}
         self._build_ui()
         self._loading = False
         self._load_from_state(refresh_ranges=True)
@@ -929,6 +932,13 @@ class PlotSettingsDialog(QDialog):
         edit.setMinimumWidth(68)
         return edit
 
+    def _format_range_number(self, value: float) -> str:
+        return self._controller.number_formatter(value)
+
+    def _set_range_text(self, edit: QLineEdit, text: str) -> None:
+        edit.setText(text)
+        self._range_snapshots[edit] = text
+
     # ---- state <-> widgets --------------------------------------------
     def _target(self):
         return self._controller.target(self._current_key)
@@ -946,11 +956,19 @@ class PlotSettingsDialog(QDialog):
         except Exception:
             return
         if state.x_auto:
-            self.x_min.setText(format_number(xr[0]))
-            self.x_max.setText(format_number(xr[1]))
+            self._set_range_text(
+                self.x_min, self._format_range_number(xr[0])
+            )
+            self._set_range_text(
+                self.x_max, self._format_range_number(xr[1])
+            )
         if state.y_auto:
-            self.y_min.setText(format_number(yr[0]))
-            self.y_max.setText(format_number(yr[1]))
+            self._set_range_text(
+                self.y_min, self._format_range_number(yr[0])
+            )
+            self._set_range_text(
+                self.y_max, self._format_range_number(yr[1])
+            )
 
     def _load_from_state(self, *, refresh_ranges: bool = True):
         target = self._target()
@@ -973,18 +991,42 @@ class PlotSettingsDialog(QDialog):
             self.y_max.setEnabled(not state.y_auto)
             if state.x_auto:
                 if state.x_min is not None and state.x_max is not None and not refresh_ranges:
-                    self.x_min.setText(format_number(state.x_min))
-                    self.x_max.setText(format_number(state.x_max))
+                    self._set_range_text(
+                        self.x_min,
+                        self._format_range_number(state.x_min),
+                    )
+                    self._set_range_text(
+                        self.x_max,
+                        self._format_range_number(state.x_max),
+                    )
             else:
-                self.x_min.setText(format_number(state.x_min or 0.0))
-                self.x_max.setText(format_number(state.x_max or 0.0))
+                self._set_range_text(
+                    self.x_min,
+                    self._format_range_number(state.x_min or 0.0),
+                )
+                self._set_range_text(
+                    self.x_max,
+                    self._format_range_number(state.x_max or 0.0),
+                )
             if state.y_auto:
                 if state.y_min is not None and state.y_max is not None and not refresh_ranges:
-                    self.y_min.setText(format_number(state.y_min))
-                    self.y_max.setText(format_number(state.y_max))
+                    self._set_range_text(
+                        self.y_min,
+                        self._format_range_number(state.y_min),
+                    )
+                    self._set_range_text(
+                        self.y_max,
+                        self._format_range_number(state.y_max),
+                    )
             else:
-                self.y_min.setText(format_number(state.y_min or 0.0))
-                self.y_max.setText(format_number(state.y_max or 0.0))
+                self._set_range_text(
+                    self.y_min,
+                    self._format_range_number(state.y_min or 0.0),
+                )
+                self._set_range_text(
+                    self.y_max,
+                    self._format_range_number(state.y_max or 0.0),
+                )
             if refresh_ranges:
                 self._refresh_range_fields()
             self.tick_width.setValue(float(state.tick_width))
@@ -996,13 +1038,21 @@ class PlotSettingsDialog(QDialog):
             self._loading = was_loading
         self._show_data_warning()
 
+    def _range_value(self, axis: str, bound: str, edit: QLineEdit) -> float:
+        text = edit.text().strip()
+        if text and text == self._range_snapshots.get(edit):
+            exact = getattr(self._state(), f"{axis}_{bound}")
+            if exact is not None:
+                return float(exact)
+        return float(text)
+
     def _parse_pair(self, axis: str):
         lo_edit = self.x_min if axis == "x" else self.y_min
         hi_edit = self.x_max if axis == "x" else self.y_max
         label = "X" if axis == "x" else "Y"
         try:
-            lo = float(lo_edit.text().strip())
-            hi = float(hi_edit.text().strip())
+            lo = self._range_value(axis, "min", lo_edit)
+            hi = self._range_value(axis, "max", hi_edit)
         except ValueError:
             return None, None, f"{label} range needs two numbers."
         if not (math.isfinite(lo) and math.isfinite(hi)):
@@ -1116,6 +1166,15 @@ class PlotSettingsDialog(QDialog):
             return
         state = self._state()
         if bool(getattr(state, f"{axis}_auto")):
+            return
+        lo_edit = self.x_min if axis == "x" else self.y_min
+        hi_edit = self.x_max if axis == "x" else self.y_max
+        if (
+            lo_edit.text().strip()
+            == self._range_snapshots.get(lo_edit)
+            and hi_edit.text().strip()
+            == self._range_snapshots.get(hi_edit)
+        ):
             return
         lo, hi, error = self._parse_pair(axis)
         if error:

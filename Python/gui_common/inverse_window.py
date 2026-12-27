@@ -45,6 +45,7 @@ from model_api.schema import ParameterSchema
 from model_plugins import get_inverse_plugin
 
 from .collapsible import CollapsibleGroupBox
+from .inverse_display import format_inverse_number
 from .markdown_math import md_latex
 from .parameter_panel import ParameterPanel
 from .segmented_toggle import SegmentedToggle
@@ -78,6 +79,9 @@ from inference.loss_scan import (
 
 _RUN_IDLE_STYLE = PRIMARY_ACTION_STYLE
 _RUN_BUSY_STYLE = STOP_ACTION_STYLE
+
+_BATCH_EXACT_ROLE = int(Qt.ItemDataRole.UserRole)
+_BATCH_DISPLAY_ROLE = _BATCH_EXACT_ROLE + 1
 
 
 class InverseWindow(QMainWindow):
@@ -283,6 +287,7 @@ class InverseWindow(QMainWindow):
             self.plugin.true_panel_schema,
             widget_factories=widget_factories,
             compact=True,
+            value_formatter=format_inverse_number,
         )
         configure_true_panel = getattr(
             self.plugin, "configure_true_panel", None
@@ -664,6 +669,7 @@ class InverseWindow(QMainWindow):
             self,
             axis_color=AXIS_COLOR,
             dialog_title="Plot settings",
+            number_formatter=format_inverse_number,
         )
         self._result_view_keys = [
             self._PLOT_PARAM_KEY, self._PLOT_LOSS_KEY,
@@ -735,17 +741,42 @@ class InverseWindow(QMainWindow):
             self.loss_scan_center_edit.textChanged.connect(
                 self._on_loss_scan_center_edited
             )
+            self.loss_scan_center_edit.editingFinished.connect(
+                lambda: self._finish_loss_scan_edit(
+                    self.loss_scan_center_edit, "center"
+                )
+            )
             self.loss_scan_min_edit.textChanged.connect(
                 self._on_loss_scan_range_changed
+            )
+            self.loss_scan_min_edit.editingFinished.connect(
+                lambda: self._finish_loss_scan_edit(
+                    self.loss_scan_min_edit, "min"
+                )
             )
             self.loss_scan_max_edit.textChanged.connect(
                 self._on_loss_scan_range_changed
             )
+            self.loss_scan_max_edit.editingFinished.connect(
+                lambda: self._finish_loss_scan_edit(
+                    self.loss_scan_max_edit, "max"
+                )
+            )
             self.loss_scan_points_edit.textChanged.connect(
                 self._on_loss_scan_points_changed
             )
+            self.loss_scan_points_edit.editingFinished.connect(
+                lambda: self._finish_loss_scan_edit(
+                    self.loss_scan_points_edit, "points"
+                )
+            )
             self.loss_scan_step_edit.textChanged.connect(
                 self._on_loss_scan_step_changed
+            )
+            self.loss_scan_step_edit.editingFinished.connect(
+                lambda: self._finish_loss_scan_edit(
+                    self.loss_scan_step_edit, "step"
+                )
             )
             self.loss_scan_spacing_combo.currentIndexChanged.connect(
                 self._on_loss_scan_spacing_changed
@@ -992,23 +1023,92 @@ class InverseWindow(QMainWindow):
 
     @staticmethod
     def _format_scan_value(value):
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return str(value)
-        if number == 0.0:
-            return "0"
-        return f"{number:.10g}"
+        return format_inverse_number(value)
 
-    @staticmethod
-    def _set_scan_edit_text(edit, text):
+    def _set_scan_edit_text(self, edit, text, exact=None):
         if edit is None:
             return
+        text = str(text)
         edit.blockSignals(True)
         try:
-            edit.setText(str(text))
+            edit.setText(text)
         finally:
             edit.blockSignals(False)
+        edit._inverse_display_text = text
+        if exact is not None:
+            edit._inverse_exact_value = exact
+
+    @staticmethod
+    def _scan_edit_matches_display(edit):
+        if edit is None:
+            return False
+        snapshot = getattr(edit, "_inverse_display_text", None)
+        return (
+            snapshot is not None
+            and edit.text().strip() == str(snapshot).strip()
+        )
+
+    @staticmethod
+    def _scan_edit_source(edit):
+        exact = getattr(edit, "_inverse_exact_value", None)
+        if (
+            exact is not None
+            and InverseWindow._scan_edit_matches_display(edit)
+        ):
+            return exact
+        return edit.text().strip()
+
+    def _finish_loss_scan_edit(self, edit, kind):
+        if self._scan_edit_matches_display(edit):
+            return
+        raw_text = edit.text().strip()
+        try:
+            if kind == "points":
+                value = validate_scan_points(raw_text)
+                text = str(int(value))
+            else:
+                value = float(raw_text)
+                if not math.isfinite(value):
+                    raise ValueError
+                if kind == "step" and value <= 0.0:
+                    raise ValueError
+                text = self._format_scan_value(value)
+        except (TypeError, ValueError):
+            old = getattr(edit, "_inverse_exact_value", None)
+            if old is not None:
+                if kind == "points":
+                    self._set_scan_edit_text(
+                        edit, str(int(old)), int(old)
+                    )
+                else:
+                    self._set_scan_edit_text(
+                        edit, self._format_scan_value(old), old
+                    )
+            if kind == "center":
+                self._update_loss_scan_center_follows_truth()
+            elif kind in ("min", "max", "points"):
+                self._recompute_loss_scan_step_from_points()
+            return
+        self._set_scan_edit_text(edit, text, value)
+        if kind == "center":
+            self._update_loss_scan_center_follows_truth(value)
+        elif kind in ("min", "max", "points"):
+            self._recompute_loss_scan_step_from_points()
+
+    def _update_loss_scan_center_follows_truth(self, value=None):
+        if value is None:
+            try:
+                value = float(
+                    self._scan_edit_source(self.loss_scan_center_edit)
+                )
+            except (TypeError, ValueError):
+                self._loss_scan_center_follows_truth = False
+                return
+        truth = self._loss_scan_truth_value()
+        self._loss_scan_center_follows_truth = bool(
+            np.isfinite(value)
+            and np.isclose(value, truth, rtol=1e-12, atol=1e-15)
+        )
 
     def _set_loss_scan_spacing(self, spacing):
         combo = getattr(self, "loss_scan_spacing_combo", None)
@@ -1024,31 +1124,34 @@ class InverseWindow(QMainWindow):
             combo.blockSignals(False)
 
     def _loss_scan_bounds_from_ui(self):
-        lo_text = self.loss_scan_min_edit.text().strip()
-        hi_text = self.loss_scan_max_edit.text().strip()
         try:
-            lo = float(lo_text)
-            hi = float(hi_text)
+            lo = float(self._scan_edit_source(self.loss_scan_min_edit))
+            hi = float(self._scan_edit_source(self.loss_scan_max_edit))
         except (TypeError, ValueError):
             raise ValueError(
                 "Loss scan range min and max must be numbers."
             ) from None
         return validate_scan_bounds(lo, hi)
 
+    def _loss_scan_points_from_ui(self):
+        return validate_scan_points(
+            self._scan_edit_source(self.loss_scan_points_edit)
+        )
+
     def _recompute_loss_scan_step_from_points(self):
         if self._loss_scan_syncing:
             return
         try:
             lo, hi = self._loss_scan_bounds_from_ui()
-            points = validate_scan_points(
-                self.loss_scan_points_edit.text().strip()
-            )
+            points = self._loss_scan_points_from_ui()
             spacing = self._current_loss_scan_spacing()
             step = step_for_points(lo, hi, points, spacing)
         except ValueError:
             return
         self._set_scan_edit_text(
-            self.loss_scan_step_edit, self._format_scan_value(step)
+            self.loss_scan_step_edit,
+            self._format_scan_value(step),
+            step,
         )
 
     def _on_loss_scan_param_changed(self, *_args):
@@ -1062,12 +1165,17 @@ class InverseWindow(QMainWindow):
             self._set_scan_edit_text(
                 self.loss_scan_center_edit,
                 self._format_scan_value(truth),
+                truth,
             )
             self._set_scan_edit_text(
-                self.loss_scan_min_edit, self._format_scan_value(lo)
+                self.loss_scan_min_edit,
+                self._format_scan_value(lo),
+                lo,
             )
             self._set_scan_edit_text(
-                self.loss_scan_max_edit, self._format_scan_value(hi)
+                self.loss_scan_max_edit,
+                self._format_scan_value(hi),
+                hi,
             )
             if self._current_loss_scan_spacing() == "log" and lo <= 0.0:
                 self._set_loss_scan_spacing("linear")
@@ -1078,6 +1186,9 @@ class InverseWindow(QMainWindow):
         self._recompute_loss_scan_step_from_points()
 
     def _on_loss_scan_center_edited(self, text):
+        if self._scan_edit_matches_display(self.loss_scan_center_edit):
+            self._update_loss_scan_center_follows_truth()
+            return
         try:
             value = float(text)
         except (TypeError, ValueError):
@@ -1098,9 +1209,7 @@ class InverseWindow(QMainWindow):
         if self._loss_scan_syncing:
             return
         try:
-            validate_scan_points(
-                self.loss_scan_points_edit.text().strip()
-            )
+            self._loss_scan_points_from_ui()
         except ValueError:
             return
         self._recompute_loss_scan_step_from_points()
@@ -1111,13 +1220,16 @@ class InverseWindow(QMainWindow):
         try:
             spacing = self._current_loss_scan_spacing()
             step = validate_scan_step(
-                self.loss_scan_step_edit.text().strip(), spacing
+                self._scan_edit_source(self.loss_scan_step_edit),
+                spacing,
             )
             lo, hi = self._loss_scan_bounds_from_ui()
             points = points_for_step(lo, hi, step, spacing)
         except ValueError:
             return
-        self._set_scan_edit_text(self.loss_scan_points_edit, str(points))
+        self._set_scan_edit_text(
+            self.loss_scan_points_edit, str(points), int(points)
+        )
 
     def _on_loss_scan_spacing_changed(self, *_args):
         if self._loss_scan_syncing:
@@ -1134,7 +1246,9 @@ class InverseWindow(QMainWindow):
             "loss_scan_center": truth,
         }
         try:
-            center = float(self.loss_scan_center_edit.text().strip())
+            center = float(
+                self._scan_edit_source(self.loss_scan_center_edit)
+            )
             if np.isfinite(center):
                 fields["loss_scan_center"] = center
         except (TypeError, ValueError):
@@ -1146,14 +1260,14 @@ class InverseWindow(QMainWindow):
         except ValueError:
             lo = hi = None
         try:
-            points = validate_scan_points(
-                self.loss_scan_points_edit.text().strip()
-            )
+            points = self._loss_scan_points_from_ui()
             fields["loss_scan_points"] = int(points)
         except ValueError:
             points = None
         try:
-            step = float(self.loss_scan_step_edit.text().strip())
+            step = float(
+                self._scan_edit_source(self.loss_scan_step_edit)
+            )
             if np.isfinite(step) and step > 0.0:
                 fields["loss_scan_step"] = step
         except (TypeError, ValueError):
@@ -1182,20 +1296,20 @@ class InverseWindow(QMainWindow):
             )
         lo, hi = self._loss_scan_bounds_from_ui()
         spacing = self._current_loss_scan_spacing()
-        points_text = self.loss_scan_points_edit.text().strip()
-        if points_text:
-            points = validate_scan_points(points_text)
-        else:
+        try:
+            points = self._loss_scan_points_from_ui()
+        except ValueError:
             step = validate_scan_step(
-                self.loss_scan_step_edit.text().strip(), spacing
+                self._scan_edit_source(self.loss_scan_step_edit),
+                spacing,
             )
             points = points_for_step(lo, hi, step, spacing)
         step = step_for_points(lo, hi, points, spacing)
-        center_text = self.loss_scan_center_edit.text().strip()
+        center_source = self._scan_edit_source(self.loss_scan_center_edit)
         truth = self._loss_scan_truth_value(param)
-        if center_text:
+        if center_source != "" and center_source is not None:
             try:
-                center = float(center_text)
+                center = float(center_source)
             except (TypeError, ValueError):
                 raise ValueError("Central value must be a number.") from None
             if not np.isfinite(center):
@@ -1281,18 +1395,27 @@ class InverseWindow(QMainWindow):
             self._set_scan_edit_text(
                 self.loss_scan_center_edit,
                 self._format_scan_value(center),
+                center,
             )
             self._set_scan_edit_text(
-                self.loss_scan_min_edit, self._format_scan_value(lo)
+                self.loss_scan_min_edit,
+                self._format_scan_value(lo),
+                lo,
             )
             self._set_scan_edit_text(
-                self.loss_scan_max_edit, self._format_scan_value(hi)
+                self.loss_scan_max_edit,
+                self._format_scan_value(hi),
+                hi,
             )
             self._set_scan_edit_text(
-                self.loss_scan_points_edit, str(int(points))
+                self.loss_scan_points_edit,
+                str(int(points)),
+                int(points),
             )
             self._set_scan_edit_text(
-                self.loss_scan_step_edit, self._format_scan_value(step)
+                self.loss_scan_step_edit,
+                self._format_scan_value(step),
+                step,
             )
         finally:
             self._loss_scan_syncing = False
@@ -1329,6 +1452,7 @@ class InverseWindow(QMainWindow):
             self._set_scan_edit_text(
                 self.loss_scan_center_edit,
                 self._format_scan_value(truth),
+                truth,
             )
             if (
                 cur_lo is not None
@@ -1340,10 +1464,12 @@ class InverseWindow(QMainWindow):
                 self._set_scan_edit_text(
                     self.loss_scan_min_edit,
                     self._format_scan_value(new_lo),
+                    new_lo,
                 )
                 self._set_scan_edit_text(
                     self.loss_scan_max_edit,
                     self._format_scan_value(new_hi),
+                    new_hi,
                 )
         finally:
             self._loss_scan_syncing = False
@@ -1622,9 +1748,15 @@ class InverseWindow(QMainWindow):
         shown = []
         for value in values:
             try:
-                shown.append(f"{float(value) / scale:.15g}")
+                display_value = float(value) / scale
             except (TypeError, ValueError):
                 shown.append(str(value))
+                continue
+            if getattr(spec, "integer", False):
+                if math.isfinite(display_value):
+                    shown.append(str(int(round(display_value))))
+                    continue
+            shown.append(format_inverse_number(display_value))
         return ", ".join(shown)
 
     def _parse_grid_text(self, spec, text, label=None):
@@ -1699,7 +1831,7 @@ class InverseWindow(QMainWindow):
         if abs(scale - math.pi) < 1e-9:
             return f"{key} (\u00d7\u03c0)"
         if abs(scale - 1.0) > 1e-12:
-            return f"{key} (\u00d7{scale:g})"
+            return f"{key} (\u00d7{format_inverse_number(scale)})"
         return key
 
     def _build_batch_box(self, kind, title, specs):
@@ -1752,11 +1884,9 @@ class InverseWindow(QMainWindow):
             label.setToolTip(md_latex(
                 str(getattr(spec, "label", spec.key)), font_px=12
             ))
-            edit = QLineEdit(
-                self._format_grid_values(
-                    spec, [getattr(spec, "default", 0.0)]
-                )
-            )
+            default_values = [getattr(spec, "default", 0.0)]
+            edit = QLineEdit(self._format_grid_values(spec, default_values))
+            self._prime_batch_product_edit(edit, default_values)
             edit.setPlaceholderText("comma-separated values")
             edit.setToolTip(md_latex(
                 f"**{spec.key}** \u2014 enter one or more values separated "
@@ -1765,6 +1895,11 @@ class InverseWindow(QMainWindow):
             ))
             edit.textChanged.connect(
                 lambda _text, k=kind: self._update_batch_summary(k)
+            )
+            edit.editingFinished.connect(
+                lambda k=kind, key=spec.key: (
+                    self._on_batch_product_finished(k, key)
+                )
             )
             grid.addWidget(label, row, 0)
             grid.addWidget(edit, row, 1)
@@ -1889,8 +2024,86 @@ class InverseWindow(QMainWindow):
     def _batch_summary_label(self, kind):
         return getattr(self, f"{kind}_batch_summary", None)
 
+    @staticmethod
+    def _prime_batch_product_edit(edit, values):
+        text = edit.text()
+        edit._inverse_display_text = text
+        edit._inverse_exact_values = list(values)
+
+    def _set_batch_product_edit(self, edit, spec, values):
+        text = self._format_grid_values(spec, values)
+        edit.blockSignals(True)
+        try:
+            edit.setText(text)
+        finally:
+            edit.blockSignals(False)
+        edit._inverse_display_text = text
+        edit._inverse_exact_values = list(values)
+
+    def _batch_product_values(self, kind, spec, edit, *, label=None):
+        raw_text = edit.text()
+        snapshot = getattr(edit, "_inverse_display_text", None)
+        exact = getattr(edit, "_inverse_exact_values", None)
+        if (
+            snapshot is not None
+            and raw_text.strip() == str(snapshot).strip()
+            and isinstance(exact, (list, tuple))
+        ):
+            return list(exact)
+        return self._parse_grid_text(
+            spec,
+            raw_text,
+            label=label or f"{self._batch_label(kind)}.{spec.key}",
+        )
+
+    def _on_batch_product_finished(self, kind, key):
+        specs = {spec.key: spec for spec in self._batch_specs(kind)}
+        spec = specs.get(key)
+        edit = self._batch_product_edits(kind).get(key)
+        if spec is None or edit is None:
+            return
+        raw_text = edit.text()
+        snapshot = getattr(edit, "_inverse_display_text", None)
+        if snapshot is not None and raw_text.strip() == str(snapshot).strip():
+            return
+        try:
+            values = self._parse_grid_text(
+                spec,
+                raw_text,
+                label=f"{self._batch_label(kind)}.{key}",
+            )
+        except ValueError:
+            old_values = getattr(edit, "_inverse_exact_values", None)
+            if old_values is not None:
+                self._set_batch_product_edit(edit, spec, old_values)
+        else:
+            self._set_batch_product_edit(edit, spec, values)
+        self._update_batch_summary(kind)
+
     def _format_batch_row_cell(self, spec, value):
         return self._format_grid_values(spec, [value])
+
+    def _batch_table_item(self, spec, value=None):
+        text = (
+            "" if value is None
+            else self._format_batch_row_cell(spec, value)
+        )
+        item = QTableWidgetItem(text)
+        item.setTextAlignment(
+            Qt.AlignmentFlag.AlignRight |
+            Qt.AlignmentFlag.AlignVCenter
+        )
+        if value is not None:
+            try:
+                if getattr(spec, "integer", False):
+                    exact = int(round(float(value)))
+                else:
+                    exact = float(value)
+            except (TypeError, ValueError):
+                exact = value
+            item.setData(_BATCH_EXACT_ROLE, exact)
+            item.setData(_BATCH_DISPLAY_ROLE, text)
+        return item
 
     def _default_batch_row(self, kind, seed_values=None):
         specs = self._batch_specs(kind)
@@ -1901,7 +2114,9 @@ class InverseWindow(QMainWindow):
                 if edit is None:
                     continue
                 try:
-                    values = self._parse_grid_text(spec, edit.text())
+                    values = self._batch_product_values(
+                        kind, spec, edit
+                    )
                 except ValueError:
                     continue
                 if values:
@@ -1930,14 +2145,7 @@ class InverseWindow(QMainWindow):
             table.insertRow(r)
             for c, spec in enumerate(specs):
                 value = row.get(spec.key, getattr(spec, "default", 0.0))
-                item = QTableWidgetItem(
-                    self._format_batch_row_cell(spec, value)
-                )
-                item.setTextAlignment(
-                    Qt.AlignmentFlag.AlignRight |
-                    Qt.AlignmentFlag.AlignVCenter
-                )
-                table.setItem(r, c, item)
+                table.setItem(r, c, self._batch_table_item(spec, value))
         finally:
             table.blockSignals(False)
 
@@ -1956,16 +2164,11 @@ class InverseWindow(QMainWindow):
                 specs = self._batch_specs(kind)
                 for c, spec in enumerate(specs):
                     if spec.key in row and row[spec.key] is not None:
-                        text = self._format_batch_row_cell(
+                        item = self._batch_table_item(
                             spec, row[spec.key]
                         )
                     else:
-                        text = ""
-                    item = QTableWidgetItem(text)
-                    item.setTextAlignment(
-                        Qt.AlignmentFlag.AlignRight |
-                        Qt.AlignmentFlag.AlignVCenter
-                    )
+                        item = self._batch_table_item(spec, None)
                     table.setItem(r, c, item)
         finally:
             table.blockSignals(False)
@@ -2012,8 +2215,11 @@ class InverseWindow(QMainWindow):
             edit = edits.get(spec.key)
             if edit is None:
                 continue
-            ranges[spec.key] = self._parse_grid_text(
-                spec, edit.text(), label=f"{self._batch_label(kind)}.{spec.key}"
+            ranges[spec.key] = self._batch_product_values(
+                kind,
+                spec,
+                edit,
+                label=f"{self._batch_label(kind)}.{spec.key}",
             )
         return ranges
 
@@ -2031,6 +2237,27 @@ class InverseWindow(QMainWindow):
             for c, spec in enumerate(specs):
                 item = table.item(r, c)
                 text = item.text() if item is not None else ""
+                exact = (
+                    item.data(_BATCH_EXACT_ROLE)
+                    if item is not None else None
+                )
+                snapshot = (
+                    item.data(_BATCH_DISPLAY_ROLE)
+                    if item is not None else None
+                )
+                if (
+                    snapshot is not None
+                    and exact is not None
+                    and text.strip() == str(snapshot).strip()
+                ):
+                    try:
+                        if getattr(spec, "integer", False):
+                            row[spec.key] = int(round(float(exact)))
+                        else:
+                            row[spec.key] = float(exact)
+                        continue
+                    except (TypeError, ValueError):
+                        pass
                 row[spec.key] = self._parse_grid_cell(
                     spec, text, r + 1, label
                 )
@@ -2339,9 +2566,7 @@ class InverseWindow(QMainWindow):
             edit = edits.get(spec.key)
             if edit is None:
                 continue
-            edit.blockSignals(True)
-            edit.setText(self._format_grid_values(spec, values))
-            edit.blockSignals(False)
+            self._set_batch_product_edit(edit, spec, values)
         row_list = [
             dict(row) for row in (rows or []) if isinstance(row, dict)
         ]
@@ -2542,7 +2767,11 @@ class InverseWindow(QMainWindow):
         specs = tuple(getattr(schema, "specs", ()) or ()) if schema else ()
         if not specs:
             return
-        panel = ParameterPanel(schema, compact=True)
+        panel = ParameterPanel(
+            schema,
+            compact=True,
+            value_formatter=format_inverse_number,
+        )
         self._optimizer_panel = panel
         self.opt_panel = panel
         self.optimizer_panel = panel
@@ -2705,24 +2934,70 @@ class InverseWindow(QMainWindow):
         return out
 
     @staticmethod
-    def _format_guess_mapping(mapping, params=None):
-        mapping = dict(mapping or {})
-        ordered = []
-        for key in (params or []):
-            if str(key) in mapping and str(key) not in ordered:
-                ordered.append(str(key))
-        for key in mapping:
-            if str(key) not in ordered:
-                ordered.append(str(key))
-        parts = []
-        for key in ordered:
+    def _finite_numeric_mapping(mapping):
+        out = {}
+        for key, value in dict(mapping or {}).items():
             try:
-                value = float(mapping[key])
+                number = float(value)
             except (TypeError, ValueError):
                 continue
-            if np.isfinite(value):
-                parts.append(f"{key}={value:g}")
-        return ", ".join(parts)
+            if np.isfinite(number):
+                out[str(key)] = number
+        return out
+
+    @staticmethod
+    def _ordered_finite_mapping(mapping, params=None):
+        finite = InverseWindow._finite_numeric_mapping(mapping)
+        ordered = {}
+        for key in (params or []):
+            key = str(key)
+            if key in finite and key not in ordered:
+                ordered[key] = finite[key]
+        for key, value in finite.items():
+            if key not in ordered:
+                ordered[key] = value
+        return ordered
+
+    @staticmethod
+    def _fixed_exact_mapping(mapping):
+        out = {}
+        for key, value in dict(mapping or {}).items():
+            try:
+                out[str(key)] = float(value)
+            except (TypeError, ValueError):
+                out[str(key)] = value
+        return out
+
+    @staticmethod
+    def _mapping_widget_matches_display(widget):
+        if widget is None:
+            return False
+        snapshot = getattr(widget, "_inverse_display_text", None)
+        return (
+            snapshot is not None
+            and widget.text().strip() == str(snapshot).strip()
+        )
+
+    @staticmethod
+    def _set_mapping_widget(widget, text, mapping):
+        if widget is None:
+            return
+        text = str(text)
+        widget.blockSignals(True)
+        try:
+            widget.setText(text)
+        finally:
+            widget.blockSignals(False)
+        widget._inverse_display_text = text
+        widget._inverse_exact_mapping = dict(mapping or {})
+
+    @staticmethod
+    def _format_guess_mapping(mapping, params=None):
+        ordered = InverseWindow._ordered_finite_mapping(mapping, params)
+        return ", ".join(
+            f"{key}={format_inverse_number(value)}"
+            for key, value in ordered.items()
+        )
 
     @staticmethod
     def _parse_guess_text(text, params=None, label="Pass"):
@@ -2789,20 +3064,40 @@ class InverseWindow(QMainWindow):
                 label = self._filter_to_subset(filter_key)
                 if w_subset.findText(label) >= 0:
                     w_subset.setCurrentText(label)
-        w_guess = QLineEdit(self._format_guess_mapping(guess_map, param_names))
+        guess_exact = self._ordered_finite_mapping(
+            guess_map, param_names
+        )
+        guess_text = self._format_guess_mapping(guess_exact, param_names)
+        w_guess = QLineEdit(guess_text)
+        w_guess._inverse_display_text = guess_text
+        w_guess._inverse_exact_mapping = dict(guess_exact)
         w_guess.setPlaceholderText("param=value, ...")
         w_guess.setToolTip(md_latex(
             "Per-pass initial guess as comma-separated `param=value` pairs. "
             "Leave blank to use plugin defaults.",
             font_px=12,
         ))
-        w_fixed = QLineEdit(fixed)
+        if isinstance(fixed, dict):
+            fixed_exact = self._fixed_exact_mapping(fixed)
+            fixed_text = self._fixed_to_text(fixed_exact)
+        else:
+            fixed_text = str(fixed or "").strip() or "—"
+            fixed_exact = self._text_to_fixed(fixed_text)
+        w_fixed = QLineEdit(fixed_text)
+        w_fixed._inverse_display_text = fixed_text
+        w_fixed._inverse_exact_mapping = dict(fixed_exact)
         self.passes_table.setCellWidget(0, c, w_name)
         self.passes_table.setCellWidget(1, c, w_params)
         self.passes_table.setCellWidget(2, c, w_subset)
         self.passes_table.setCellWidget(3, c, w_guess)
         self.passes_table.setCellWidget(4, c, w_fixed)
         w_subset.currentTextChanged.connect(self._on_passes_ui_changed)
+        w_guess.editingFinished.connect(
+            lambda w=w_guess: self._finish_guess_edit(w)
+        )
+        w_fixed.editingFinished.connect(
+            lambda w=w_fixed: self._finish_fixed_edit(w)
+        )
         self.passes_table.setCurrentCell(0, c)
         self._fit_passes_table_height()
 
@@ -2834,14 +3129,24 @@ class InverseWindow(QMainWindow):
             return "w0 > 0 (viscous)"
         return "all data"
 
-    def _fixed_to_text(self, d):
-        if not d:
+    @staticmethod
+    def _fixed_to_text(d):
+        items = list(dict(d or {}).items())
+        if not items:
             return "—"
-        return ", ".join(f"{k}={v}" for k, v in d.items())
+        parts = []
+        for key, value in items:
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                parts.append(f"{key}={value}")
+                continue
+            parts.append(f"{key}={format_inverse_number(number)}")
+        return ", ".join(parts)
 
     def _text_to_fixed(self, text):
-        text = text.strip()
-        if not text or text == "—":
+        text = str(text or "").strip()
+        if not text or text in ("—", "-"):
             return {}
         out = {}
         for part in text.split(","):
@@ -2855,6 +3160,130 @@ class InverseWindow(QMainWindow):
                 out[k.strip()] = v.strip()
         return out
 
+    @staticmethod
+    def _parse_fixed_text(text, label="Pass"):
+        raw_text = str(text or "").strip()
+        if not raw_text or raw_text in ("—", "-"):
+            return {}
+        out = {}
+        for part in raw_text.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if "=" not in part:
+                raise ValueError(
+                    f"{label}: fixed parameter {part!r} must use key=value."
+                )
+            key, raw_value = part.split("=", 1)
+            key = key.strip()
+            raw_value = raw_value.strip()
+            if not key:
+                raise ValueError(
+                    f"{label}: fixed parameter {part!r} has no parameter name."
+                )
+            try:
+                value = float(raw_value)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"{label}: fixed parameter {key}={raw_value!r} is not "
+                    "a number."
+                ) from None
+            if not np.isfinite(value):
+                raise ValueError(
+                    f"{label}: fixed parameter {key} must be finite."
+                )
+            out[key] = value
+        return out
+
+    def _pass_widget_context(self, widget, row):
+        table = getattr(self, "passes_table", None)
+        if table is None:
+            return [], "Pass"
+        for c in range(table.columnCount()):
+            if table.cellWidget(row, c) is not widget:
+                continue
+            name_widget = table.cellWidget(0, c)
+            params_widget = table.cellWidget(1, c)
+            name = (
+                name_widget.text().strip()
+                if name_widget is not None else ""
+            ) or f"Pass {c+1}"
+            params = [
+                part.strip()
+                for part in (
+                    params_widget.text()
+                    if params_widget is not None else ""
+                ).split(",")
+                if part.strip()
+            ]
+            return params, name
+        return [], "Pass"
+
+    def _finish_guess_edit(self, widget):
+        if widget is None or self._mapping_widget_matches_display(widget):
+            return
+        params, name = self._pass_widget_context(widget, 3)
+        old_text = getattr(widget, "_inverse_display_text", None)
+        old_exact = getattr(widget, "_inverse_exact_mapping", None)
+        try:
+            mapping = self._parse_guess_text(
+                widget.text(), params=params, label=f"Pass '{name}'"
+            )
+        except ValueError:
+            if old_text is not None:
+                self._set_mapping_widget(
+                    widget, old_text, old_exact or {}
+                )
+            return
+        self._set_mapping_widget(
+            widget,
+            self._format_guess_mapping(mapping, params),
+            mapping,
+        )
+
+    def _finish_fixed_edit(self, widget):
+        if widget is None or self._mapping_widget_matches_display(widget):
+            return
+        _params, name = self._pass_widget_context(widget, 4)
+        old_text = getattr(widget, "_inverse_display_text", None)
+        old_exact = getattr(widget, "_inverse_exact_mapping", None)
+        try:
+            mapping = self._parse_fixed_text(
+                widget.text(), label=f"Pass '{name}'"
+            )
+        except ValueError:
+            if old_text is not None:
+                self._set_mapping_widget(
+                    widget, old_text, old_exact or {}
+                )
+            return
+        self._set_mapping_widget(
+            widget, self._fixed_to_text(mapping), mapping
+        )
+
+    def _guess_mapping_from_widget(self, widget, params=None, label="Pass"):
+        if widget is None:
+            return {}
+        if self._mapping_widget_matches_display(widget):
+            exact = getattr(widget, "_inverse_exact_mapping", None)
+            if isinstance(exact, dict):
+                if not params or all(
+                    str(key) in [str(p) for p in params] for key in exact
+                ):
+                    return self._ordered_finite_mapping(exact, params)
+        return self._parse_guess_text(
+            widget.text(), params=params, label=label
+        )
+
+    def _fixed_mapping_from_widget(self, widget):
+        if widget is None:
+            return {}
+        if self._mapping_widget_matches_display(widget):
+            exact = getattr(widget, "_inverse_exact_mapping", None)
+            if isinstance(exact, dict):
+                return dict(exact)
+        return self._text_to_fixed(widget.text())
+
     def _add_pass_spec(self, spec):
         spec = dict(spec or {})
         params = spec.get("params", [])
@@ -2862,11 +3291,16 @@ class InverseWindow(QMainWindow):
             params_text = ", ".join(str(p) for p in params)
         else:
             params_text = str(params)
+        fixed = spec.get("fixed_params") or {}
+        fixed_value = (
+            dict(fixed) if isinstance(fixed, dict)
+            else self._fixed_to_text(fixed)
+        )
         self._add_row(
             str(spec.get("name", "Pass")),
             params_text,
             self._filter_to_subset(spec.get("data_filter", "all")),
-            self._fixed_to_text(spec.get("fixed_params") or {}),
+            fixed_value,
             initial_guess=spec.get("initial_guess"),
         )
 
@@ -2911,7 +3345,7 @@ class InverseWindow(QMainWindow):
         self._on_passes_ui_changed()
 
     def _add_pass_row(self):
-        self._add_row("New pass", "", "all data", "—")
+        self._add_row("New pass", "", "all data", {})
         self._on_passes_ui_changed()
 
     def _remove_pass_row(self):
@@ -2947,14 +3381,12 @@ class InverseWindow(QMainWindow):
                 subset_widget.currentText()
                 if subset_widget is not None else "all data"
             )
-            initial_guess = self._parse_guess_text(
-                guess_widget.text() if guess_widget is not None else "",
+            initial_guess = self._guess_mapping_from_widget(
+                guess_widget,
                 params=params,
                 label=f"Pass '{name}'",
             )
-            fixed = self._text_to_fixed(
-                fixed_widget.text() if fixed_widget is not None else ""
-            )
+            fixed = self._fixed_mapping_from_widget(fixed_widget)
             passes.append({
                 "name": name,
                 "params": params,
@@ -3342,23 +3774,7 @@ class InverseWindow(QMainWindow):
     # ------------------------------------------------------------------ results
     @staticmethod
     def _format_value(value, *, sigma: bool = False):
-        if value is None:
-            return "—"
-        try:
-            v = float(value)
-        except (TypeError, ValueError):
-            return str(value)
-        if np.isnan(v):
-            return "nan"
-        if np.isposinf(v):
-            return "∞"
-        if np.isneginf(v):
-            return "-∞"
-        if v == 0:
-            return "0"
-        if sigma or abs(v) >= 1e4 or abs(v) < 1e-3:
-            return f"{v:.3e}" if sigma else f"{v:.4g}"
-        return f"{v:.5g}"
+        return format_inverse_number(value)
 
     @staticmethod
     def _result_param_keys(rows):
@@ -4464,10 +4880,9 @@ class InverseWindow(QMainWindow):
             else:
                 try:
                     rel_val = float(rel)
-                    err_text = (
-                        f"{rel_val * 100.0:.2f}%"
-                        if np.isfinite(rel_val) else "nan"
-                    )
+                    err_text = format_inverse_number(rel_val * 100.0)
+                    if math.isfinite(rel_val):
+                        err_text += "%"
                 except (TypeError, ValueError):
                     err_text = "—"
             pass_name = str(

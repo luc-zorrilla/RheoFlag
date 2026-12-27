@@ -4259,7 +4259,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         plot = window.loss_scan_plot
         assert window.plot_stack.currentWidget() is window.landscape_page
 
-        elastic_curves = _named_curves(plot, "Elastic · trajectory")
+        elastic_curves = _named_curves(plot, "Elastic · pass")
         assert len(elastic_curves) == 1
         np.testing.assert_allclose(
             elastic_curves[0].getData()[0], [0.2, 0.6, 1.05]
@@ -4272,7 +4272,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         scan_color = scan_curve.opts["pen"].color().name()
         assert iteration_color != scan_color
         assert not _named_curves(plot, "Sp4 · minimum")
-        assert not _named_curves(plot, "Viscous · trajectory")
+        assert not _named_curves(plot, "Viscous · pass")
         guess = _named_curves(plot, "Elastic · guess")
         inferred = _named_curves(plot, "Elastic · inferred")
         assert len(guess) == 1 and len(inferred) == 1
@@ -4288,7 +4288,14 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         legend_labels = [
             entry["label"] for entry in window._loss_scan_legend_entries
         ]
-        assert "Elastic · trajectory" in legend_labels
+        assert "Elastic · pass" in legend_labels
+        pass_entries = [
+            entry for entry in window._loss_scan_legend_entries
+            if entry["label"] == "Elastic · pass"
+        ]
+        assert len(pass_entries) == 1
+        assert pass_entries[0]["display_label"].endswith("· pass")
+        assert "Elastic · pass" in window.loss_scan_legend_label.text()
         assert "Inferred" in legend_labels
         inferred_entries = [
             entry for entry in window._loss_scan_legend_entries
@@ -4340,7 +4347,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         assert zero_lines[0].pen.style() == Qt.PenStyle.DashLine
         assert zero_lines[0].pen.color().name() == "#ffffff"
         assert 0 < zero_lines[0].pen.color().alpha() <= 100
-        assert not _named_curves(plot, "Elastic · trajectory")
+        assert not _named_curves(plot, "Elastic · pass")
         assert not _named_curves(plot, "Elastic · guess")
         assert not _named_curves(plot, "Elastic · inferred")
         assert sorted(
@@ -4361,7 +4368,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
             getattr(item, "_zero_gradient_line", False)
             for item in plot.items
         )
-        assert not _named_curves(plot, "Elastic · trajectory")
+        assert not _named_curves(plot, "Elastic · pass")
 
         quantity_combo.setCurrentIndex(quantity_combo.findData("loss"))
         APP.processEvents()
@@ -4370,7 +4377,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
             getattr(item, "_zero_gradient_line", False)
             for item in plot.items
         )
-        assert _named_curves(plot, "Elastic · trajectory")
+        assert _named_curves(plot, "Elastic · pass")
         assert _named_curves(plot, "Elastic · guess")
         assert _named_curves(plot, "Elastic · inferred")
     finally:

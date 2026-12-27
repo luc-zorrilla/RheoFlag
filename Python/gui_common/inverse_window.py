@@ -2595,12 +2595,12 @@ class InverseWindow(QMainWindow):
                             Qt.PenStyle.SolidLine,
                             2.5,
                             5.0,
-                            f"{run_label} · trajectory",
+                            f"{run_label} · pass",
                         ) is not None:
                             add_legend(
-                                f"{run_label} · trajectory",
+                                f"{run_label} · pass",
                                 f"{parameter_text(run_label, self._parameter_symbols)}"
-                                " · trajectory",
+                                " · pass",
                                 run_color,
                                 "▬",
                             )

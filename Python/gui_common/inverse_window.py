@@ -5,12 +5,23 @@ import json
 import math
 import re
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import (
+    QBuffer,
+    QEvent,
+    QIODevice,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -101,6 +112,44 @@ _RUN_BUSY_STYLE = STOP_ACTION_STYLE
 
 _BATCH_EXACT_ROLE = int(Qt.ItemDataRole.UserRole)
 _BATCH_DISPLAY_ROLE = _BATCH_EXACT_ROLE + 1
+
+
+@lru_cache(maxsize=128)
+def _inferred_legend_marker_html(color: str, square: bool) -> str:
+    """Build a crisp legend icon for an inferred vertical reference line."""
+    qcolor = QColor(str(color or "#FFFFFF"))
+    if not qcolor.isValid():
+        qcolor = QColor("#FFFFFF")
+    logical = 16
+    scale = 2
+    image = QImage(
+        logical * scale, logical * scale, QImage.Format.Format_ARGB32
+    )
+    image.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.scale(scale, scale)
+    line_pen = QPen(qcolor, 1.35)
+    line_pen.setStyle(Qt.PenStyle.DashLine)
+    line_pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+    if square:
+        painter.setPen(QPen(qcolor, 1.2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(2.25, 2.25, 11.5, 11.5))
+        painter.setPen(line_pen)
+        painter.drawLine(QPointF(8.0, 3.6), QPointF(8.0, 12.4))
+    else:
+        painter.setPen(line_pen)
+        painter.drawLine(QPointF(8.0, 1.5), QPointF(8.0, 14.5))
+    painter.end()
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    payload = bytes(buffer.data().toBase64()).decode("ascii")
+    return (
+        f"<img src='data:image/png;base64,{payload}' "
+        "width='16' height='16' style='vertical-align:middle;'>"
+    )
 
 
 class InverseWindow(QMainWindow):
@@ -2405,14 +2454,17 @@ class InverseWindow(QMainWindow):
         entries = []
 
         def add_legend(label, display_label, color, marker,
-                       marker_size=None):
-            entries.append({
+                       marker_size=None, marker_html=None):
+            entry = {
                 "label": label,
                 "display_label": display_label,
                 "color": color,
                 "marker": marker,
                 "marker_size": marker_size,
-            })
+            }
+            if marker_html:
+                entry["marker_html"] = marker_html
+            entries.append(entry)
 
         curve_color = LOSS_PALETTE[0] if LOSS_PALETTE else TEXT
         quantity_word = normalize_scan_quantity(quantity)
@@ -2469,7 +2521,8 @@ class InverseWindow(QMainWindow):
 
         # Vertical parameter reference lines are visible for every quantity.
         def add_vertical(pos, label, display_label, color, marker="│",
-                         pen=None, show_legend=True, marker_size=None):
+                         pen=None, show_legend=True, marker_size=None,
+                         marker_html=None):
             try:
                 pos = float(pos)
             except (TypeError, ValueError):
@@ -2495,6 +2548,7 @@ class InverseWindow(QMainWindow):
                 add_legend(
                     label, display_label, color, marker,
                     marker_size=marker_size,
+                    marker_html=marker_html,
                 )
 
         try:
@@ -2532,6 +2586,9 @@ class InverseWindow(QMainWindow):
                 show_legend=True,
             )
 
+        has_inferred_square = (
+            normalize_scan_quantity(quantity) != "gradient"
+        )
         for run_label, run_color, geometry in plot_entries:
             inferred_value = geometry.get("inferred_value")
             if inferred_value is not None and np.isfinite(
@@ -2542,14 +2599,15 @@ class InverseWindow(QMainWindow):
                     "Inferred",
                     "Inferred",
                     run_color,
-                    marker="■",
-                    marker_size=16.0,
+                    marker="■" if has_inferred_square else "┆",
+                    marker_size=16.0 if has_inferred_square else None,
+                    marker_html=_inferred_legend_marker_html(
+                        run_color, has_inferred_square
+                    ),
                     pen=self._trajectory_reference_pen(
                         run_color, 2.0, alpha=200
                     ),
-                    show_legend=(
-                        normalize_scan_quantity(quantity) != "gradient"
-                    ),
+                    show_legend=True,
                 )
 
         # The final computed Hessian diagonal is marked at each inferred
@@ -6013,7 +6071,20 @@ class InverseWindow(QMainWindow):
         chunks = []
         for entry in entries or []:
             color = str(entry.get("color") or TEXT)
-            marker = str(entry.get("marker") or "\u25ac")
+            marker_html = entry.get("marker_html")
+            if marker_html:
+                marker_chunk = str(marker_html)
+            else:
+                marker = str(entry.get("marker") or "\u25ac")
+                marker_size = entry.get("marker_size")
+                size_style = (
+                    f" font-size:{float(marker_size):g}px;"
+                    if marker_size is not None else ""
+                )
+                marker_chunk = (
+                    f"<span style='color:{color}; font-weight:bold;"
+                    f"{size_style}'>{marker}</span>"
+                )
             if entry.get("display_label"):
                 rendered = parameter_html(
                     str(entry["display_label"]),
@@ -6027,15 +6098,7 @@ class InverseWindow(QMainWindow):
                     .replace("<", "&lt;")
                     .replace(">", "&gt;")
                 )
-            marker_size = entry.get("marker_size")
-            size_style = (
-                f" font-size:{float(marker_size):g}px;"
-                if marker_size is not None else ""
-            )
-            chunks.append(
-                f"<span style='color:{color}; font-weight:bold;"
-                f"{size_style}'>{marker}</span>&nbsp;{rendered}"
-            )
+            chunks.append(f"{marker_chunk}&nbsp;{rendered}")
         separator = "<br>" if one_column else "&nbsp;&nbsp;&nbsp; "
         return separator.join(chunks)
 

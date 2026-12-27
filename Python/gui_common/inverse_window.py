@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSlider,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
@@ -44,7 +43,7 @@ from model_api.parameter_latex import parameter_latex
 from model_api.schema import ParameterSchema
 from model_plugins import get_inverse_plugin
 
-from .collapsible import CollapsibleGroupBox
+from .collapsible import CollapsibleGroupBox, install_collapsible_scroll
 from .inverse_display import format_inverse_number
 from .markdown_math import md_latex
 from .parameter_panel import ParameterPanel
@@ -527,10 +526,9 @@ class InverseWindow(QMainWindow):
         body.addWidget(self.inference_box, 0)
         body.addStretch(1)
         self.left_scroll.setWidget(self.left_content)
-        for panel in self.left_content.findChildren(CollapsibleGroupBox):
-            panel.expanded.connect(
-                lambda p=panel: self._scroll_panel_bottom_into_view(p)
-            )
+        install_collapsible_scroll(
+            self.left_scroll, self.left_content, self.left_content
+        )
         left_layout.addWidget(self.left_scroll, 1)
 
         # ---------- Footer preset / reset actions ----------
@@ -660,16 +658,6 @@ class InverseWindow(QMainWindow):
             lambda *args: self._position_legends()
         )
 
-        step_row = QHBoxLayout()
-        step_row.setContentsMargins(0, 0, 0, 0)
-        step_row.addWidget(_rich_label("**Step**", font_px=13))
-        self.step_slider = QSlider(Qt.Orientation.Horizontal)
-        self.step_slider.setRange(0, 0)
-        step_row.addWidget(self.step_slider, 1)
-        self.step_label = QLabel("0")
-        step_row.addWidget(self.step_label)
-        plot_container_layout.addLayout(step_row)
-
         self.details_tabs = QTabWidget()
         self.results_table = QTableWidget()
         self.results_table.setEditTriggers(
@@ -706,8 +694,9 @@ class InverseWindow(QMainWindow):
         self.right_splitter.addWidget(self.details_tabs)
         self.right_splitter.setStretchFactor(0, 1)
         self.right_splitter.setStretchFactor(1, 0)
-        self._details_target_rows = 1
-        self._update_details_section_height(1)
+        self._details_target_rows = 0
+        self._details_visible = False
+        self._update_details_section_height(0)
         right_layout.addWidget(self.right_splitter, 1)
         self.plot_settings = PlotSettingsController(
             self,
@@ -811,11 +800,32 @@ class InverseWindow(QMainWindow):
         self.setMenuWidget(header)
         self.setCentralWidget(splitter)
 
+        self.left_scroll.verticalScrollBar().ensurePolished()
+        left_margins = left_layout.contentsMargins()
+        content_width = max(
+            int(self.left_content.minimumSizeHint().width()),
+            int(self.true_panel.preferred_width()),
+        )
+        scroll_chrome = (
+            self.left_scroll.frameWidth() * 2
+            + self.left_scroll.verticalScrollBar().sizeHint().width()
+            + left_margins.left() + left_margins.right()
+        )
+        required_left_width = content_width + scroll_chrome
+        left_panel_width = max(428, int(required_left_width))
+        left.setMinimumWidth(max(340, int(required_left_width)))
+        self.left_scroll.setMinimumWidth(
+            max(340, left_panel_width - left_margins.left()
+                - left_margins.right())
+        )
+        splitter.setSizes([
+            left_panel_width, max(480, 1500 - left_panel_width)
+        ])
+
     def _connect_controls(self):
         self.run_button.clicked.connect(self._on_run_clicked)
         self.btn_add_pass.clicked.connect(self._add_pass_row)
         self.btn_rem_pass.clicked.connect(self._remove_pass_row)
-        self.step_slider.valueChanged.connect(self._on_step_changed)
         self.results_table.itemSelectionChanged.connect(
             self._on_result_selection_changed
         )
@@ -1698,12 +1708,12 @@ class InverseWindow(QMainWindow):
             if message and message.strip() else "unknown error"
         )
         self._show_status(f"Loss scan #{seq} failed: {last}")
-        self.log_edit.append(f"ERROR: {message}")
+        self._append_log(f"ERROR: {message}")
 
     def _on_loss_scan_progress(self, text):
         text = str(text or "")
         if text.strip():
-            self.log_edit.append(text)
+            self._append_log(text)
 
     def _on_loss_scan_finished(self, seq, result):
         self._set_loss_scan_idle()
@@ -3907,35 +3917,15 @@ class InverseWindow(QMainWindow):
             self._status_timer.start(int(timeout))
         self._update_banner_visibility()
 
-    def _scroll_panel_bottom_into_view(self, panel):
-        def scroll():
-            if panel is None or not panel.isVisible():
-                return
-            layout = self.left_content.layout()
-            if layout is not None:
-                layout.activate()
-            bottom = panel.mapTo(
-                self.left_content, QPoint(0, panel.height())
-            ).y()
-            viewport_height = self.left_scroll.viewport().height()
-            bar = self.left_scroll.verticalScrollBar()
-            target = bottom - viewport_height + 8
-            # Only scroll downward; keep the panel's bottom visible.
-            bar.setValue(
-                min(bar.maximum(), max(bar.value(), int(target), 0))
-            )
-
-        QTimer.singleShot(0, scroll)
-
     def _on_started(self, seq):
         self._set_run_busy()
         self._show_status(f"Inference #{seq} running...")
-        self.log_edit.clear()
+        self._clear_log()
 
     def _on_cancelled(self, seq):
         self._set_run_idle()
         self._show_status(f"Inference #{seq} cancelled — previous result kept.")
-        self.log_edit.append(md_latex(
+        self._append_log(md_latex(
             f"**Cancelled** request #{seq}", color=MUTED, font_px=13
         ))
 
@@ -3943,12 +3933,12 @@ class InverseWindow(QMainWindow):
         self._set_run_idle()
         last = message.strip().splitlines()[-1] if message.strip() else "unknown error"
         self._show_status(f"Inference #{seq} failed: {last}")
-        self.log_edit.append(f"ERROR: {message}")
+        self._append_log(f"ERROR: {message}")
 
     def _on_progress(self, text):
         text = str(text)
         if text.strip():
-            self.log_edit.append(text)
+            self._append_log(text)
 
     def _on_finished(self, seq, result):
         self._set_run_idle()
@@ -3956,7 +3946,7 @@ class InverseWindow(QMainWindow):
         self._populate_results(result)
         log_text = result.get("log")
         if log_text and str(log_text).strip():
-            self.log_edit.append(str(log_text).rstrip())
+            self._append_log(str(log_text).rstrip())
         self._show_status(
             f"Inference #{seq} finished. Passed: {result.get('passed', 0)}, "
             f"Failed: {result.get('failed', 0)}"
@@ -5430,21 +5420,7 @@ class InverseWindow(QMainWindow):
         self._render_result_plots()
 
     def _render_selected_result(self, row):
-        entry = row.get("_entry") if isinstance(row, dict) else None
-        if not isinstance(entry, dict):
-            entry = dict(row or {})
-        segments = self._trajectory_segments(entry.get("trajectory"))
-        max_step = 0
-        for segment in segments:
-            if segment["steps"].size:
-                max_step = max(
-                    max_step, int(segment["steps"][-1])
-                )
-        self.step_slider.blockSignals(True)
-        self.step_slider.setRange(0, max_step)
-        self.step_slider.setValue(0)
-        self.step_slider.blockSignals(False)
-        self.step_label.setText("0")
+        """Compatibility hook for plugin-specific selected-row updates."""
 
     def _populate_results(self, result):
         rs = list(result.get("results_summary", []) or [])
@@ -5501,7 +5477,14 @@ class InverseWindow(QMainWindow):
                     i, col, QTableWidgetItem(value)
                 )
         self._fit_results_table_columns(cols)
-        self._update_details_section_height(max(1, len(flat)))
+        if flat:
+            self._show_details_panel(len(flat))
+        elif self.log_edit.toPlainText().strip():
+            self._show_details_panel(1)
+        else:
+            self._details_target_rows = 0
+            self._details_visible = False
+            self._update_details_section_height(0)
         if flat:
             self.results_table.selectRow(0)
         self.results_table.blockSignals(False)
@@ -5525,6 +5508,9 @@ class InverseWindow(QMainWindow):
         """Height needed to show *row_count* Results rows without scrolling."""
         tabs = self.details_tabs
         table = self.results_table
+        rows = int(row_count)
+        if rows <= 0:
+            return 0
         tab_bar = tabs.tabBar()
         tab_height = (
             tab_bar.sizeHint().height() if tab_bar is not None else 0
@@ -5536,7 +5522,6 @@ class InverseWindow(QMainWindow):
             vertical_header.defaultSectionSize(),
         )
         frame = 2 * table.frameWidth() + 4
-        rows = max(1, int(row_count))
         if table.rowCount() >= rows:
             rows_height = sum(
                 vertical_header.sectionSize(i) for i in range(rows)
@@ -5547,18 +5532,53 @@ class InverseWindow(QMainWindow):
             )
         return int(tab_height + header_height + frame + rows_height + 8)
 
-    def _update_details_section_height(self, row_count=None):
+    def _show_details_panel(self, row_count=None):
         if row_count is not None:
             self._details_target_rows = max(1, int(row_count))
-        rows = getattr(self, "_details_target_rows", 1)
-        desired = self._details_section_height(rows)
+        elif getattr(self, "_details_target_rows", 0) <= 0:
+            self._details_target_rows = 1
+        self._details_visible = True
+        self._update_details_section_height()
+
+    def _append_log(self, text):
+        self.log_edit.append(text)
+        self._show_details_panel(max(
+            1,
+            int(self.results_table.rowCount()),
+            int(getattr(self, "_details_target_rows", 0)),
+        ))
+
+    def _clear_log(self):
+        self.log_edit.clear()
+        if self.results_table.rowCount() <= 0:
+            self._details_target_rows = 0
+            self._details_visible = False
+            self._update_details_section_height(0)
+
+    def _update_details_section_height(self, row_count=None):
+        if row_count is not None:
+            self._details_target_rows = max(0, int(row_count))
+        rows = max(0, int(getattr(self, "_details_target_rows", 0)))
+        visible = bool(getattr(self, "_details_visible", False)) and rows > 0
         splitter = getattr(self, "right_splitter", None)
         total = splitter.height() if splitter is not None else 0
+        if not visible:
+            self.details_tabs.setVisible(False)
+            self.details_tabs.setFixedHeight(0)
+            if splitter is not None and total > 0:
+                splitter.setSizes([max(1, int(total)), 0])
+            return
+        desired = self._details_section_height(rows)
         if total > 0:
             # Keep at least a usable plot area when results are numerous or
             # the window is short.
             desired = min(desired, max(80, total - 180))
-        self.details_tabs.setFixedHeight(max(1, int(desired)))
+        height = max(1, int(desired))
+        if not self.details_tabs.isVisible():
+            self.details_tabs.setVisible(True)
+        self.details_tabs.setFixedHeight(height)
+        if splitter is not None and total > 0:
+            splitter.setSizes([max(1, int(total) - height), height])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -5622,11 +5642,6 @@ class InverseWindow(QMainWindow):
         self._set_axis_label(self.loss_plot, "left", "loss")
         self._render_legends([], [])
         self._schedule_plot_styles()
-        self.step_slider.blockSignals(True)
-        self.step_slider.setRange(0, 0)
-        self.step_slider.setValue(0)
-        self.step_slider.blockSignals(False)
-        self.step_label.setText("0")
 
     def _set_active_result(self, index: int):
         rows = getattr(self, "_result_rows", [])
@@ -5900,10 +5915,6 @@ class InverseWindow(QMainWindow):
         self._render_trajectory_entries(
             entries, list(getattr(self, "_param_order", []) or [])
         )
-
-    # ------------------------------------------------------------------ step slider
-    def _on_step_changed(self, value):
-        self.step_label.setText(str(value))
 
     def closeEvent(self, event):
         self.controller.shutdown()

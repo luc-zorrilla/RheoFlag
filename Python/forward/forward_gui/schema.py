@@ -22,7 +22,7 @@ _DEFAULT_DT = _DEFAULT_T_MAX / (_DEFAULT_N_T - 1)
 PARAM_SPECS = [
     # Internal parameters
     ParamSpec("N", "Internal", "Segments $N$", 2, 10_000, 10, integer=True),
-    ParamSpec("Sp4", "Internal", r"Hydrodynamic timescale $\mathrm{Sp}^4$",
+    ParamSpec("Sp4", "Internal", r"Elasto-hydrodynamic timescale $\mathrm{Sp}^4$",
               1e-12, 1e12, 1.0, log=True),
     ParamSpec("k0", "Internal", r"Base elasticity $k_0$",
               1e-12, 1e12, 1e12, log=True, allow_zero=True),

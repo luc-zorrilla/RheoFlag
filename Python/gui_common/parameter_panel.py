@@ -30,12 +30,16 @@ from .ui import NoWheelComboBox, rich_text_width
 
 
 LABEL_WIDTH = 168
+LABEL_WRAP_WIDTH = 188
 EDITOR_WIDTH = 80
 ROW_HEIGHT = 22
+SLIDER_WIDTH = 100
 
 COMPACT_LABEL_WIDTH = 158
+COMPACT_LABEL_WRAP_WIDTH = 180
 COMPACT_EDITOR_WIDTH = 68
 COMPACT_ROW_HEIGHT = 20
+COMPACT_SLIDER_WIDTH = 112
 
 
 def format_value(value: float) -> str:
@@ -67,8 +71,15 @@ class ParameterPanel(QWidget):
         label_width = (
             COMPACT_LABEL_WIDTH if self._compact else LABEL_WIDTH
         )
+        label_wrap_width = (
+            COMPACT_LABEL_WRAP_WIDTH
+            if self._compact else LABEL_WRAP_WIDTH
+        )
         self._editor_width = (
             COMPACT_EDITOR_WIDTH if self._compact else EDITOR_WIDTH
+        )
+        self._slider_width = (
+            COMPACT_SLIDER_WIDTH if self._compact else SLIDER_WIDTH
         )
         self._row_height = (
             COMPACT_ROW_HEIGHT if self._compact else ROW_HEIGHT
@@ -78,8 +89,10 @@ class ParameterPanel(QWidget):
             measured = rich_text_width(
                 spec.label, font_px=self._label_font_px
             )
+            measured_width = int(math.ceil(float(measured))) + 6
             label_width = max(
-                label_width, int(math.ceil(float(measured))) + 6
+                label_width,
+                min(measured_width, label_wrap_width),
             )
         self._label_width = label_width
         self._rows = {}
@@ -251,21 +264,47 @@ class ParameterPanel(QWidget):
             return self._create_choice_row(spec)
         return self._create_numeric_row(spec)
 
+    def _create_label(self, spec, *, expanding=False) -> QLabel:
+        label = QLabel()
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setText(md_latex(
+            spec.label, color=TEXT, font_px=self._label_font_px
+        ))
+        label.setWordWrap(True)
+        if expanding:
+            label.setMinimumWidth(self._label_width)
+            label.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Preferred,
+            )
+        else:
+            label.setFixedWidth(self._label_width)
+            label.setSizePolicy(
+                QSizePolicy.Policy.Fixed,
+                QSizePolicy.Policy.Preferred,
+            )
+        label.setMinimumHeight(self._row_height)
+        label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        if self._compact:
+            label.setStyleSheet("font-size: 12px;")
+        return label
+
+    def preferred_width(self) -> int:
+        """Minimum panel width that keeps every parameter row unclipped."""
+        return max(
+            int(self.sizeHint().width()),
+            int(self.minimumSizeHint().width()),
+        )
+
     def _create_choice_row(self, spec: ChoiceParamSpec) -> QWidget:
         frame = QFrame()
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3 if self._compact else 4)
 
-        label = QLabel()
-        label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText(md_latex(
-            spec.label, color=TEXT, font_px=self._label_font_px
-        ))
-        label.setFixedWidth(self._label_width)
-        label.setMinimumHeight(self._row_height)
-        if self._compact:
-            label.setStyleSheet("font-size: 12px;")
+        label = self._create_label(spec)
         tooltip = spec.tooltip or f"**`{spec.key}`**"
         label.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
         layout.addWidget(label)
@@ -277,7 +316,7 @@ class ParameterPanel(QWidget):
         combo.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        layout.addWidget(combo, 1)
+        layout.addWidget(combo, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self._values[spec.key] = spec.default
         self._rows[spec.key] = {
@@ -297,15 +336,7 @@ class ParameterPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3 if self._compact else 4)
 
-        label = QLabel()
-        label.setTextFormat(Qt.TextFormat.RichText)
-        label.setText(md_latex(
-            spec.label, color=TEXT, font_px=self._label_font_px
-        ))
-        label.setFixedWidth(self._label_width)
-        label.setMinimumHeight(self._row_height)
-        if self._compact:
-            label.setStyleSheet("font-size: 12px;")
+        label = self._create_label(spec, expanding=True)
         if spec.periodic:
             range_text = (
                 f"[{self._format_display_value(spec.lo, spec)}, "
@@ -343,7 +374,7 @@ class ParameterPanel(QWidget):
         if spec.dial:
             tooltip += "; drag on the circle to set the flow direction"
         label.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
-        layout.addWidget(label)
+        layout.addWidget(label, 1)
 
         ticks = self._ticks(spec)
         if spec.dial:
@@ -356,14 +387,17 @@ class ParameterPanel(QWidget):
             control = factory()
             control.setRange(0, ticks - 1)
             control.setValue(self._value_to_tick(spec, spec.default))
-            layout.addWidget(control, 1, Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(control, 0, Qt.AlignmentFlag.AlignCenter)
         else:
             control = QSlider(Qt.Orientation.Horizontal)
             control.setRange(0, ticks)
             control.setSingleStep(1)
             control.setPageStep(max(1, ticks // 100))
             control.setValue(self._value_to_tick(spec, spec.default))
-            layout.addWidget(control, 1)
+            control.setFixedWidth(self._slider_width)
+            layout.addWidget(
+                control, 0, Qt.AlignmentFlag.AlignVCenter
+            )
 
         control.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
 
@@ -385,7 +419,7 @@ class ParameterPanel(QWidget):
             color=TEXT,
             font_px=13,
         ))
-        layout.addWidget(editor)
+        layout.addWidget(editor, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._values[spec.key] = spec.default
         self._rows[spec.key] = {

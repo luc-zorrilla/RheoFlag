@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
+    QScrollArea,
     QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
+
+
+PANEL_SCROLL_DURATION_MS = 260
 
 
 class CollapsibleGroupBox(QGroupBox):
@@ -26,6 +37,7 @@ class CollapsibleGroupBox(QGroupBox):
     """
 
     expanded = Signal()
+    collapsed = Signal()
 
     def __init__(self, title: str = "", parent=None, *,
                  collapsed: bool = False, header_widget=None):
@@ -126,6 +138,8 @@ class CollapsibleGroupBox(QGroupBox):
         self._apply_expanded(bool(expanded))
         if expanded:
             self.expanded.emit()
+        else:
+            self.collapsed.emit()
 
     @staticmethod
     def _header_widget_explicitly_hidden(widget: QWidget) -> bool:
@@ -164,3 +178,87 @@ class CollapsibleGroupBox(QGroupBox):
             "Collapse panel" if expanded else "Expand panel"
         )
         self.updateGeometry()
+
+
+def _panel_header(panel: QWidget) -> QWidget:
+    header = getattr(panel, "header_button", None)
+    return header if isinstance(header, QWidget) else panel
+
+
+def smooth_scroll_to_panel(
+    scroll_area: QScrollArea,
+    content: QWidget,
+    panel: QWidget,
+    *,
+    duration: int = PANEL_SCROLL_DURATION_MS,
+    only_upward: bool = False,
+) -> None:
+    """Animate *scroll_area* until *panel*'s header is at the viewport top."""
+    if not isinstance(scroll_area, QScrollArea) or not isinstance(
+        panel, QWidget
+    ):
+        return
+
+    def start() -> None:
+        if not scroll_area.isVisible() or not panel.isVisible():
+            return
+        layout = content.layout()
+        if layout is not None:
+            layout.activate()
+        bar = scroll_area.verticalScrollBar()
+        header = _panel_header(panel)
+        offset = header.mapTo(content, QPoint(0, 0)).y()
+        target = max(bar.minimum(), min(bar.maximum(), int(offset)))
+
+        previous = getattr(scroll_area, "_panel_scroll_animation", None)
+        if isinstance(previous, QPropertyAnimation):
+            try:
+                previous.stop()
+            except RuntimeError:
+                pass
+        current = int(bar.value())
+        if only_upward and target >= current:
+            return
+        if target == current:
+            return
+
+        animation = QPropertyAnimation(bar, b"value", scroll_area)
+        animation.setDuration(max(0, int(duration)))
+        animation.setStartValue(current)
+        animation.setEndValue(target)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        scroll_area._panel_scroll_animation = animation
+        animation.start()
+
+    QTimer.singleShot(0, start)
+
+
+def install_collapsible_scroll(
+    scroll_area: QScrollArea,
+    content: QWidget,
+    root: QWidget | None = None,
+    *,
+    duration: int = PANEL_SCROLL_DURATION_MS,
+) -> list[CollapsibleGroupBox]:
+    """Connect all collapsible panels under *root* to smooth title scrolling."""
+    target = root if root is not None else content
+    panels: list[CollapsibleGroupBox] = []
+    if isinstance(target, CollapsibleGroupBox):
+        panels.append(target)
+    panels.extend(target.findChildren(CollapsibleGroupBox))
+    for panel in panels:
+        panel.expanded.connect(
+            lambda p=panel: smooth_scroll_to_panel(
+                scroll_area, content, p, duration=duration
+            )
+        )
+        panel.collapsed.connect(
+            lambda p=panel: smooth_scroll_to_panel(
+                scroll_area,
+                content,
+                p,
+                duration=duration,
+                only_upward=True,
+            )
+        )
+    return panels

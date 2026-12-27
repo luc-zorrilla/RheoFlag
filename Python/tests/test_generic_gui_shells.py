@@ -13,16 +13,29 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRect,
+    Qt,
+)
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QGroupBox,
     QLabel,
     QScrollArea,
+    QSlider,
 )
 
-from gui_common.collapsible import CollapsibleGroupBox
+from gui_common.collapsible import (
+    PANEL_SCROLL_DURATION_MS,
+    CollapsibleGroupBox,
+)
 from gui_common.forward_window import ForwardWindow
 from gui_common.inverse_display import format_inverse_number
 from gui_common.inverse_window import InverseWindow
@@ -414,6 +427,8 @@ def test_generic_inverse_shell_uses_fake_plugin():
             "initial_guess": {},
             "fixed_params": {},
         }]
+        assert not hasattr(window, "step_slider")
+        assert not hasattr(window, "step_label")
         assert window.opt_combo.currentText() == "fake_optimizer"
         assert "configure_true_panel" in plugin.calls
         assert window._active_plot_target == "trajectory::parameters"
@@ -525,7 +540,6 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert _named_curves(window.loss_plot, "Main · loss")
         window._set_active_result(0)
         APP.processEvents()
-        assert window.step_slider.maximum() == 1
     finally:
         window.close()
     assert isinstance(FilamentForwardPlugin(), ForwardModelPlugin)
@@ -1026,20 +1040,20 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         )
         assert window.pass_box.height() == window.pass_box.sizeHint().height()
         sp4_spec = window.true_panel._rows["Sp4"]["spec"]
-        sp4_label = window.true_panel._rows["Sp4"]["frame"].layout().itemAt(0).widget()
+        sp4_frame = window.true_panel._rows["Sp4"]["frame"]
+        sp4_label = sp4_frame.layout().itemAt(0).widget()
         sp4_slider = window.true_panel._rows["Sp4"]["slider"]
         sp4_editor = window.true_panel._rows["Sp4"]["editor"]
-        assert sp4_label.width() >= rich_text_width(
-            sp4_spec.label, font_px=12
+        assert sp4_spec.label == (
+            r"Elasto-hydrodynamic timescale $\mathrm{Sp}^4$"
         )
+        assert sp4_label.wordWrap()
+        assert sp4_label.height() > window.true_panel._row_height
         assert window.true_panel._label_width > 158
-        assert sp4_slider.width() == (
-            window.true_panel._rows["Sp4"]["frame"].width()
-            - sp4_label.width()
-            - sp4_editor.width()
-            - 2 * window.true_panel._rows["Sp4"]["frame"]
-            .layout().spacing()
-        )
+        assert sp4_slider.width() == window.true_panel._slider_width
+        assert sp4_slider.width() == 112
+        assert sp4_editor.width() == window.true_panel._editor_width
+        assert sp4_editor.width() == 68
         # Inverse-only compact layout keeps the narrow left panel scroll-free.
         assert window.true_panel._compact is True
         assert window.left_scroll.horizontalScrollBar().maximum() == 0
@@ -1151,9 +1165,9 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         assert window.details_tabs.isAncestorOf(window.results_table)
         assert window.details_tabs.isAncestorOf(window.log_edit)
         assert window.right_splitter.orientation().name == "Vertical"
-        assert window.details_tabs.height() == (
-            window._details_section_height(1)
-        )
+        assert not window.details_tabs.isVisible()
+        assert window.details_tabs.height() == 0
+        assert window.right_splitter.sizes()[1] == 0
 
         # Single button toggles Run inference / Stop inference styling.
         with patch.object(window.controller, "request_payload") as request:
@@ -1201,7 +1215,11 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         assert window.opt_combo.isVisible()
         assert window.compute_hess_cb.isVisible()
 
-        # Expanding a panel scrolls its bottom into view.
+        # Expanding a panel smoothly scrolls its title to the viewport top,
+        # clamped to the available scroll range.
+        previous = getattr(window.left_scroll, "_panel_scroll_animation", None)
+        if previous is not None:
+            previous.stop()
         scroll_bar = window.left_scroll.verticalScrollBar()
         scroll_bar.setValue(0)
         window.inference_box.set_collapsed(True)
@@ -1210,16 +1228,421 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         window.inference_box.set_collapsed(False)
         for _ in range(5):
             APP.processEvents()
-        bottom = window.inference_box.mapTo(
-            window.left_content,
-            QPoint(0, window.inference_box.height()),
-        ).y()
-        assert scroll_bar.value() > 0
-        assert bottom <= (
-            scroll_bar.value() + window.left_scroll.viewport().height()
+        animation = getattr(
+            window.left_scroll, "_panel_scroll_animation", None
         )
+        assert isinstance(animation, QPropertyAnimation)
+        header_y = window.inference_box.header_button.mapTo(
+            window.left_content, QPoint(0, 0)
+        ).y()
+        expected_target = min(scroll_bar.maximum(), header_y)
+        assert animation.startValue() == 0
+        assert animation.endValue() == expected_target
+        assert animation.state() == QAbstractAnimation.State.Running
+        assert animation.easingCurve().type() == QEasingCurve.Type.OutCubic
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert animation.state() == QAbstractAnimation.State.Stopped
+        assert scroll_bar.value() == expected_target
     finally:
         window.close()
+
+
+def test_inverse_results_log_zero_height_growth_and_clear():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert not window.details_tabs.isVisible()
+        assert window.details_tabs.height() == 0
+        assert window.right_splitter.sizes()[1] == 0
+
+        def assert_bottom_anchored():
+            assert window.details_tabs.geometry().bottom() == (
+                window.right_splitter.contentsRect().bottom()
+            )
+
+        # A log line reveals the panel sized for one Results row.
+        window._append_log("processing")
+        APP.processEvents()
+        assert window.details_tabs.isVisible()
+        assert window.details_tabs.height() == (
+            window._details_section_height(1)
+        )
+        assert_bottom_anchored()
+
+        summary = [
+            {
+                "int_idx": 0,
+                "pass_index": 1,
+                "pass_name": "Elastic",
+                "n_conditions": 1,
+                "ext_params_list": [{}],
+                "sim_params_list": [{}],
+                "param_keys": ["Sp4"],
+                "converged": True,
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 0.4,
+                "Sp4_rel_error": 0.6,
+                "Sp4_sigma": 0.05,
+                "initial_guess": {"Sp4": 0.1},
+                "trajectory": {
+                    "X_global": [[0.1], [0.4]],
+                    "F_global": [2.0, 1.0],
+                },
+            },
+            {
+                "int_idx": 0,
+                "pass_index": 2,
+                "pass_name": "Coupled",
+                "n_conditions": 1,
+                "ext_params_list": [{}],
+                "sim_params_list": [{}],
+                "param_keys": ["Sp4", "tau_b"],
+                "converged": False,
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 0.9,
+                "Sp4_rel_error": 0.1,
+                "Sp4_sigma": 0.02,
+                "tau_b_true": 0.5,
+                "tau_b_inferred": 0.75,
+                "tau_b_rel_error": 0.5,
+                "tau_b_sigma": 0.1,
+                "initial_guess": {"Sp4": 0.8, "tau_b": 0.25},
+                "trajectory": {
+                    "X_global": [[0.8, 0.25], [0.9, 0.75]],
+                    "F_global": [1.5, 0.5],
+                },
+            },
+        ]
+        window._populate_results({"results_summary": summary})
+        APP.processEvents()
+        assert window.results_table.rowCount() == 3
+        assert window.details_tabs.isVisible()
+        assert window.details_tabs.height() == (
+            window._details_section_height(3)
+        )
+        assert window.details_tabs.height() > (
+            window._details_section_height(1)
+        )
+        assert window.results_table.viewport().height() >= (
+            window.results_table.verticalHeader().length()
+        )
+        assert_bottom_anchored()
+
+        # Resizing keeps the panel fitted and bottom-anchored.
+        window.resize(1200, 780)
+        APP.processEvents()
+        assert window.details_tabs.height() == (
+            window._details_section_height(3)
+        )
+        assert_bottom_anchored()
+
+        # Additional log lines do not shrink the space needed by results.
+        window._append_log("more log text")
+        APP.processEvents()
+        assert window.details_tabs.height() == (
+            window._details_section_height(3)
+        )
+        assert_bottom_anchored()
+
+        # Clearing the log keeps the panel while result rows remain.
+        window._clear_log()
+        APP.processEvents()
+        assert window.details_tabs.isVisible()
+        assert window.details_tabs.height() == (
+            window._details_section_height(3)
+        )
+        assert_bottom_anchored()
+
+        # Empty results with no log return to zero height.
+        window._populate_results({"results_summary": []})
+        APP.processEvents()
+        assert window.results_table.rowCount() == 0
+        assert not window.details_tabs.isVisible()
+        assert window.details_tabs.height() == 0
+        assert window.right_splitter.sizes()[1] == 0
+
+        # A new log line reveals it again, and clearing hides it again.
+        window._append_log("new run")
+        APP.processEvents()
+        assert window.details_tabs.isVisible()
+        assert window.details_tabs.height() == (
+            window._details_section_height(1)
+        )
+        assert_bottom_anchored()
+        window._clear_log()
+        APP.processEvents()
+        assert not window.details_tabs.isVisible()
+        assert window.details_tabs.height() == 0
+        assert window.right_splitter.sizes()[1] == 0
+    finally:
+        window.close()
+
+
+def test_parameter_panel_wrapping_and_width_fitting():
+    from gui_common.parameter_panel import (
+        COMPACT_LABEL_WRAP_WIDTH,
+        COMPACT_SLIDER_WIDTH,
+        LABEL_WRAP_WIDTH,
+        SLIDER_WIDTH,
+    )
+
+    forward = ForwardWindow(FilamentForwardPlugin())
+    try:
+        forward.show()
+        APP.processEvents()
+        panel = forward.panel
+        assert panel._compact is False
+        assert panel._label_width == LABEL_WRAP_WIDTH
+        assert panel._slider_width == SLIDER_WIDTH
+        assert panel.preferred_width() <= panel.width()
+        assert forward.panel_scroll.horizontalScrollBar().maximum() == 0
+        assert {spec.group for spec in panel.specs} == {
+            "Internal", "External", "Simulation",
+        }
+        assert {
+            box.title() for box in panel._group_boxes.values()
+        } == {"Internal", "External", "Simulation"}
+        sp4_spec = panel._rows["Sp4"]["spec"]
+        sp4_label = panel._rows["Sp4"]["frame"].layout().itemAt(0).widget()
+        assert sp4_spec.label == (
+            r"Elasto-hydrodynamic timescale $\mathrm{Sp}^4$"
+        )
+        assert sp4_label.wordWrap()
+        assert sp4_label.sizeHint().height() > panel._row_height
+        for key, row in panel._rows.items():
+            label = row["frame"].layout().itemAt(0).widget()
+            assert label.wordWrap(), key
+            slider = row.get("slider")
+            if isinstance(slider, QSlider) and not row["spec"].dial:
+                assert slider.width() == SLIDER_WIDTH, key
+    finally:
+        forward.close()
+
+    inverse = InverseWindow(FilamentInversePlugin())
+    try:
+        inverse.show()
+        APP.processEvents()
+        panel = inverse.true_panel
+        assert panel._compact is True
+        assert panel._label_width == COMPACT_LABEL_WRAP_WIDTH
+        assert panel._slider_width == COMPACT_SLIDER_WIDTH
+        assert panel.preferred_width() <= panel.width()
+        assert inverse.left_scroll.horizontalScrollBar().maximum() == 0
+        assert inverse.left_scroll.viewport().width() >= (
+            inverse.left_content.minimumSizeHint().width()
+        )
+        sp4_spec = panel._rows["Sp4"]["spec"]
+        sp4_label = panel._rows["Sp4"]["frame"].layout().itemAt(0).widget()
+        assert sp4_spec.label == (
+            r"Elasto-hydrodynamic timescale $\mathrm{Sp}^4$"
+        )
+        assert sp4_label.wordWrap()
+        assert sp4_label.height() > panel._row_height
+        for key, row in panel._rows.items():
+            label = row["frame"].layout().itemAt(0).widget()
+            assert label.wordWrap(), key
+            slider = row.get("slider")
+            if isinstance(slider, QSlider) and not row["spec"].dial:
+                assert slider.width() == COMPACT_SLIDER_WIDTH, key
+    finally:
+        inverse.close()
+
+
+def test_collapsible_panels_smooth_scroll_to_title():
+    forward = ForwardWindow(FilamentForwardPlugin())
+    try:
+        forward.resize(900, 520)
+        forward.show()
+        APP.processEvents()
+        groups = {
+            panel.title(): panel
+            for panel in forward.panel.findChildren(CollapsibleGroupBox)
+        }
+        assert {"Internal", "External", "Simulation"} <= set(groups)
+        bar = forward.panel_scroll.verticalScrollBar()
+        internal = groups["Internal"]
+
+        # Collapsing scrolls upward to place the title at the viewport top.
+        bar.setValue(bar.maximum())
+        APP.processEvents()
+        internal.set_collapsed(True)
+        APP.processEvents()
+        collapse = getattr(
+            forward.panel_scroll, "_panel_scroll_animation", None
+        )
+        assert isinstance(collapse, QPropertyAnimation)
+        header_y = internal.header_button.mapTo(
+            forward.panel, QPoint(0, 0)
+        ).y()
+        assert collapse.endValue() == header_y
+        assert collapse.endValue() < collapse.startValue()
+        assert collapse.state() == QAbstractAnimation.State.Running
+        assert collapse.easingCurve().type() == QEasingCurve.Type.OutCubic
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert collapse.state() == QAbstractAnimation.State.Stopped
+        assert bar.value() == header_y
+        assert internal.header_button.mapTo(
+            forward.panel_scroll.viewport(), QPoint(0, 0)
+        ).y() == 0
+
+        # Expanding scrolls to place the title at the viewport top.
+        bar.setValue(0)
+        APP.processEvents()
+        internal.set_collapsed(False)
+        APP.processEvents()
+        animation = getattr(
+            forward.panel_scroll, "_panel_scroll_animation", None
+        )
+        assert isinstance(animation, QPropertyAnimation)
+        assert animation.endValue() == header_y
+        assert animation.startValue() == 0
+        assert animation.state() == QAbstractAnimation.State.Running
+        assert animation.easingCurve().type() == QEasingCurve.Type.OutCubic
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert animation.state() == QAbstractAnimation.State.Stopped
+        assert bar.value() == header_y
+        assert internal.header_button.mapTo(
+            forward.panel_scroll.viewport(), QPoint(0, 0)
+        ).y() == 0
+    finally:
+        forward.close()
+
+    inverse = InverseWindow(FilamentInversePlugin())
+    try:
+        inverse.show()
+        APP.processEvents()
+        bar = inverse.left_scroll.verticalScrollBar()
+
+        # Collapsing a top-level panel scrolls up to its title.
+        gt_box = inverse.gt_box
+        gt_header_y = gt_box.header_button.mapTo(
+            inverse.left_content, QPoint(0, 0)
+        ).y()
+        bar.setValue(bar.maximum())
+        APP.processEvents()
+        gt_box.set_collapsed(True)
+        APP.processEvents()
+        collapse = getattr(
+            inverse.left_scroll, "_panel_scroll_animation", None
+        )
+        assert isinstance(collapse, QPropertyAnimation)
+        assert collapse.endValue() == gt_header_y
+        assert collapse.endValue() < collapse.startValue()
+        assert collapse.state() == QAbstractAnimation.State.Running
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert collapse.state() == QAbstractAnimation.State.Stopped
+        assert bar.value() == gt_header_y
+        assert gt_box.header_button.mapTo(
+            inverse.left_scroll.viewport(), QPoint(0, 0)
+        ).y() == 0
+
+        # Expanding a top-level panel aligns its title at the top.
+        bar.setValue(0)
+        APP.processEvents()
+        gt_box.set_collapsed(False)
+        APP.processEvents()
+        gt_expand = getattr(
+            inverse.left_scroll, "_panel_scroll_animation", None
+        )
+        assert isinstance(gt_expand, QPropertyAnimation)
+        assert gt_expand.startValue() == 0
+        assert gt_expand.endValue() == gt_header_y
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert bar.value() == gt_header_y
+        assert gt_box.header_button.mapTo(
+            inverse.left_scroll.viewport(), QPoint(0, 0)
+        ).y() == 0
+
+        # A top-level collapsible panel aligns its title at the top.
+        experimental = inverse.experimental_box
+        experimental.set_collapsed(True)
+        APP.processEvents()
+        bar.setValue(0)
+        APP.processEvents()
+        experimental.set_collapsed(False)
+        APP.processEvents()
+        animation = getattr(
+            inverse.left_scroll, "_panel_scroll_animation", None
+        )
+        assert isinstance(animation, QPropertyAnimation)
+        header_y = experimental.header_button.mapTo(
+            inverse.left_content, QPoint(0, 0)
+        ).y()
+        assert animation.startValue() == 0
+        assert animation.endValue() == header_y
+        assert animation.endValue() <= bar.maximum()
+        assert animation.state() == QAbstractAnimation.State.Running
+        assert animation.easingCurve().type() == QEasingCurve.Type.OutCubic
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert animation.state() == QAbstractAnimation.State.Stopped
+        assert bar.value() == header_y
+        assert experimental.header_button.mapTo(
+            inverse.left_scroll.viewport(), QPoint(0, 0)
+        ).y() == 0
+
+        # The nested Passes subpanel is wired to smooth scrolling too; its
+        # target clamps to the available scrollbar range near the bottom.
+        bar.setValue(0)
+        APP.processEvents()
+        inverse.pass_box.set_collapsed(True)
+        APP.processEvents()
+        bar.setValue(0)
+        APP.processEvents()
+        inverse.pass_box.set_collapsed(False)
+        APP.processEvents()
+        nested = getattr(
+            inverse.left_scroll, "_panel_scroll_animation", None
+        )
+        assert isinstance(nested, QPropertyAnimation)
+        pass_header_y = inverse.pass_box.header_button.mapTo(
+            inverse.left_content, QPoint(0, 0)
+        ).y()
+        expected = min(bar.maximum(), pass_header_y)
+        assert nested.startValue() == 0
+        assert nested.endValue() == expected
+        assert nested.state() == QAbstractAnimation.State.Running
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert nested.state() == QAbstractAnimation.State.Stopped
+        assert bar.value() == expected
+        assert inverse.pass_box.header_button.mapTo(
+            inverse.left_scroll.viewport(), QPoint(0, 0)
+        ).y() == pass_header_y - expected
+
+        # With a viewport short enough to scroll past Passes, collapsing the
+        # nested subpanel also animates upward to its title.
+        inverse.left_scroll.setFixedHeight(200)
+        APP.processEvents()
+        pass_header_y = inverse.pass_box.header_button.mapTo(
+            inverse.left_content, QPoint(0, 0)
+        ).y()
+        bar.setValue(bar.maximum())
+        APP.processEvents()
+        inverse.pass_box.set_collapsed(True)
+        APP.processEvents()
+        nested_collapse = getattr(
+            inverse.left_scroll, "_panel_scroll_animation", None
+        )
+        assert isinstance(nested_collapse, QPropertyAnimation)
+        assert nested_collapse.endValue() == pass_header_y
+        assert nested_collapse.endValue() < nested_collapse.startValue()
+        assert nested_collapse.state() == QAbstractAnimation.State.Running
+        QTest.qWait(PANEL_SCROLL_DURATION_MS + 120)
+        APP.processEvents()
+        assert nested_collapse.state() == QAbstractAnimation.State.Stopped
+        assert bar.value() == pass_header_y
+        assert inverse.pass_box.header_button.mapTo(
+            inverse.left_scroll.viewport(), QPoint(0, 0)
+        ).y() == 0
+    finally:
+        inverse.close()
 
 
 def test_filament_inverse_batch_editors_and_validation():
@@ -2169,7 +2592,6 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
             assert line.pen.style() == Qt.PenStyle.DashLine
             assert line.pen.widthF() == pytest.approx(3.0)
             assert line.pen.color().alpha() < 255
-        assert window.step_slider.maximum() == 2
 
         # Relative-error mode plots stepwise error per optimizer step.
         window.plot_mode_toggle.right_button.click()
@@ -2198,10 +2620,9 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         window.plot_mode_toggle.left_button.click()
         APP.processEvents()
 
-        # Table selection updates the slider range but never filters plots.
+        # Table selection updates the active result but never filters plots.
         window.results_table.selectRow(2)
         APP.processEvents()
-        assert window.step_slider.maximum() == 1
         assert _named_curves(window.value_plot, "Sp4 · Elastic")
         assert _named_curves(window.value_plot, "tau_b · Coupled")
         assert _named_curves(window.loss_plot, "Elastic · loss")

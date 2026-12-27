@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from model_api.trace import SimulationRequest
 from model_plugins import get_forward_plugin
 
+from .collapsible import install_collapsible_scroll
 from .custom_script import (
     run_compression_isolated,
     run_compression_isolated_with_metadata,
@@ -204,6 +205,9 @@ class ForwardWindow(QMainWindow):
         self.panel_scroll.setWidgetResizable(True)
         self.panel_scroll.setWidget(self.panel)
         self.panel_scroll.setMinimumWidth(280)
+        install_collapsible_scroll(
+            self.panel_scroll, self.panel, self.panel
+        )
         left_layout.addWidget(self.panel_scroll, 1)
 
         # Bottom-left actions: Reset, Save and Load on one row.
@@ -481,6 +485,22 @@ class ForwardWindow(QMainWindow):
         root_layout.addWidget(header)
         root_layout.addWidget(splitter, 1)
         self.setCentralWidget(central)
+
+        self.panel_scroll.verticalScrollBar().ensurePolished()
+        left_margins = left_layout.contentsMargins()
+        scroll_chrome = (
+            self.panel_scroll.frameWidth() * 2
+            + self.panel_scroll.verticalScrollBar().sizeHint().width()
+            + left_margins.left() + left_margins.right()
+        )
+        required_left_width = self.panel.preferred_width() + scroll_chrome
+        left_panel_width = max(400, int(required_left_width))
+        left.setMinimumWidth(left_panel_width)
+        self.panel_scroll.setMinimumWidth(
+            max(280, left_panel_width - left_margins.left()
+                - left_margins.right())
+        )
+        splitter.setSizes([left_panel_width, max(280, 1600 - left_panel_width)])
 
         # Auto-fit tracking: manual pan/zoom disables auto-fit; resizing the
         # viewport re-centers only while auto-fit remains active.

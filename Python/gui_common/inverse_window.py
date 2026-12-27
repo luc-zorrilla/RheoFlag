@@ -2369,12 +2369,14 @@ class InverseWindow(QMainWindow):
 
         entries = []
 
-        def add_legend(label, display_label, color, marker):
+        def add_legend(label, display_label, color, marker,
+                       marker_size=None):
             entries.append({
                 "label": label,
                 "display_label": display_label,
                 "color": color,
                 "marker": marker,
+                "marker_size": marker_size,
             })
 
         curve_color = LOSS_PALETTE[0] if LOSS_PALETTE else TEXT
@@ -2435,7 +2437,7 @@ class InverseWindow(QMainWindow):
 
         # Vertical parameter reference lines are visible for every quantity.
         def add_vertical(pos, label, display_label, color, marker="│",
-                         pen=None, show_legend=True):
+                         pen=None, show_legend=True, marker_size=None):
             try:
                 pos = float(pos)
             except (TypeError, ValueError):
@@ -2458,7 +2460,10 @@ class InverseWindow(QMainWindow):
             line._trace_role = "reference"
             plot.addItem(line)
             if show_legend:
-                add_legend(label, display_label, color, marker)
+                add_legend(
+                    label, display_label, color, marker,
+                    marker_size=marker_size,
+                )
 
         try:
             center = float(result.get("center"))
@@ -2501,12 +2506,11 @@ class InverseWindow(QMainWindow):
             ):
                 add_vertical(
                     inferred_value,
-                    f"{run_label} · inferred "
-                    f"{param}={self._format_scan_value(inferred_value)}",
-                    f"{parameter_text(run_label, self._parameter_symbols)}"
-                    f" · inferred {param_latex}="
-                    f"{self._format_scan_value(inferred_value)}",
+                    "Inferred",
+                    "Inferred",
                     run_color,
+                    marker="■",
+                    marker_size=16.0,
                     pen=self._trajectory_reference_pen(
                         run_color, 2.0, alpha=200
                     ),
@@ -2574,8 +2578,10 @@ class InverseWindow(QMainWindow):
                             iy,
                             run_color,
                             "s",
-                            8.0,
+                            12.0,
                             f"{run_label} · inferred",
+                            edge_color="#FFFFFF",
+                            edge_width=1.5,
                         )
 
         minimum_text = None
@@ -5894,9 +5900,14 @@ class InverseWindow(QMainWindow):
                     .replace("<", "&lt;")
                     .replace(">", "&gt;")
                 )
+            marker_size = entry.get("marker_size")
+            size_style = (
+                f" font-size:{float(marker_size):g}px;"
+                if marker_size is not None else ""
+            )
             chunks.append(
-                f"<span style='color:{color}; font-weight:bold;'>"
-                f"{marker}</span>&nbsp;{rendered}"
+                f"<span style='color:{color}; font-weight:bold;"
+                f"{size_style}'>{marker}</span>&nbsp;{rendered}"
             )
         return "&nbsp;&nbsp;&nbsp; ".join(chunks)
 
@@ -6721,7 +6732,8 @@ class InverseWindow(QMainWindow):
             return None
         return value if np.isfinite(value) else None
 
-    def _plot_marker(self, plot, x, y, color, symbol, marker_size, name):
+    def _plot_marker(self, plot, x, y, color, symbol, marker_size, name,
+                     edge_color=None, edge_width=1.0):
         try:
             x = float(x)
             y = float(y)
@@ -6729,6 +6741,10 @@ class InverseWindow(QMainWindow):
             return None
         if not (np.isfinite(x) and np.isfinite(y)):
             return None
+        symbol_pen = (
+            pg.mkPen(edge_color, width=float(edge_width))
+            if edge_color is not None else color
+        )
         marker = plot.plot(
             [x],
             [y],
@@ -6736,7 +6752,7 @@ class InverseWindow(QMainWindow):
             symbol=symbol,
             symbolSize=max(7.0, marker_size),
             symbolBrush=color,
-            symbolPen=color,
+            symbolPen=symbol_pen,
             name=name,
         )
         marker._trace_role = "standard"

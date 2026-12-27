@@ -4298,7 +4298,29 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
             entry["label"] for entry in window._loss_scan_legend_entries
         ]
         assert "Elastic · trajectory" in legend_labels
-        assert "Elastic · inferred Sp4=1.05" in legend_labels
+        assert "Inferred" in legend_labels
+        inferred_entries = [
+            entry for entry in window._loss_scan_legend_entries
+            if entry["label"] == "Inferred"
+        ]
+        assert len(inferred_entries) == 1
+        assert inferred_entries[0]["display_label"] == "Inferred"
+        assert inferred_entries[0]["marker"] == "■"
+        assert inferred_entries[0]["marker_size"] == pytest.approx(16.0)
+        inferred_color = QColor(inferred_entries[0]["color"]).name()
+        marker_brush = inferred[0].opts["symbolBrush"]
+        marker_brush_color = (
+            marker_brush.color()
+            if hasattr(marker_brush, "color")
+            else QColor(str(marker_brush))
+        )
+        assert marker_brush_color.name().upper() == inferred_color.upper()
+        assert inferred[0].opts["symbolSize"] >= 12.0
+        marker_pen = inferred[0].opts["symbolPen"]
+        assert marker_pen.color().name().upper() == "#FFFFFF"
+        scan_legend = window.loss_scan_legend_label.text()
+        assert "Inferred" in scan_legend
+        assert "inferred Sp4" not in scan_legend
         assert not any("guess" in label for label in legend_labels)
         assert not any("min " in label for label in legend_labels)
         assert not any("central " in label for label in legend_labels)

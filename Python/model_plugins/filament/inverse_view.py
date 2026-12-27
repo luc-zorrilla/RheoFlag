@@ -32,6 +32,11 @@ from PySide6.QtWidgets import (
 )
 
 from gui_common.plot_alignment import align_plot_axes
+from gui_common.plot_settings import (
+    padded_range,
+    series_bounds,
+    to_plot_range,
+)
 from gui_common.theme import (
     AMBER,
     BORDER,
@@ -900,9 +905,38 @@ def trace_frame_nodes(trace, index: int) -> np.ndarray:
             data = getattr(frame, "data", None)
             if isinstance(data, dict) and data.get("nodes") is not None:
                 return np.asarray(data["nodes"], dtype=float)
+            frame_nodes = getattr(frame, "nodes", None)
+            if frame_nodes is not None:
+                return np.asarray(frame_nodes, dtype=float)
         except Exception:
             pass
     return np.zeros((0, 2), dtype=float)
+
+
+def trace_all_frame_coordinates(trace):
+    """Return flattened x/y coordinates for every frame of a trace."""
+    if trace is None:
+        return None
+    nodes = trace_nodes_array(trace)
+    count = trace_frame_count(trace)
+    if nodes.shape[0] > 0 and (count <= 0 or nodes.shape[0] >= count):
+        return nodes[..., 0].ravel(), nodes[..., 1].ravel()
+    count = max(count, int(nodes.shape[0]))
+    xs = []
+    ys = []
+    for index in range(count):
+        frame_nodes = trace_frame_nodes(trace, index)
+        try:
+            arr = np.asarray(frame_nodes, dtype=float)
+        except (TypeError, ValueError):
+            continue
+        if arr.ndim != 2 or arr.shape[1] < 2 or arr.shape[0] == 0:
+            continue
+        xs.append(arr[:, 0].ravel())
+        ys.append(arr[:, 1].ravel())
+    if not xs:
+        return None
+    return np.concatenate(xs), np.concatenate(ys)
 
 
 def trace_time_value(trace, index: int) -> float:
@@ -1156,12 +1190,16 @@ class FilamentInverseRow(QWidget):
         self.plot.setLabel("left", "y")
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.setAspectLocked(True, ratio=1.0)
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         layout.addWidget(self.plot_widget, 1)
         layout.addWidget(self.playback_widget, 0)
         self.plot.vb.sigResized.connect(self._notify_alignment_changed)
         self.plot.vb.sigRangeChanged.connect(self._notify_alignment_changed)
+        self._auto_fit_active = True
+        self._plot_settings_state = None
+        self.plot.vb.sigRangeChangedManually.connect(
+            self._on_user_range_changed
+        )
 
         self.anim_timer = QTimer(self)
         self.anim_timer.setInterval(33)
@@ -1218,6 +1256,101 @@ class FilamentInverseRow(QWidget):
         super().resizeEvent(event)
         self._notify_alignment_changed()
 
+    def _on_user_range_changed(self, *_args) -> None:
+        self._auto_fit_active = False
+
+    def set_plot_settings_state(self, state) -> None:
+        self._plot_settings_state = state
+        # Filament rows unlock equal aspect by default. Re-apply the policy
+        # every time a row becomes the active settings target so stale locks
+        # from an earlier pass cannot survive a pass switch or Reset defaults.
+        lock = (
+            bool(getattr(state, "equal_aspect", None))
+            if state is not None else False
+        )
+        try:
+            self.plot.setAspectLocked(lock, ratio=1)
+        except Exception:
+            pass
+
+    def refit_autozoom_from_settings(self) -> bool:
+        self._auto_fit_active = True
+        return self._apply_full_trace_autozoom(force=True)
+
+    def _full_trace_bounds(self, log_x: bool = False, log_y: bool = False):
+        series = []
+        for role in self.curves:
+            trace = self.traces.get(role)
+            if role == "inferred" and self._iterations_enabled():
+                if self._iteration_trace is not None:
+                    trace = self._iteration_trace
+            coordinates = trace_all_frame_coordinates(trace)
+            if coordinates is not None:
+                series.append(coordinates)
+        if not series:
+            return None
+        return series_bounds(series, log_x=log_x, log_y=log_y)
+
+    def _apply_full_trace_autozoom(self, *, force: bool = False) -> bool:
+        if not force and not self._auto_fit_active:
+            return False
+        state = self._plot_settings_state
+        log_x = bool(getattr(state, "x_log", False))
+        log_y = bool(getattr(state, "y_log", False))
+        bounds = self._full_trace_bounds(log_x=log_x, log_y=log_y)
+        fit_x = fit_y = None
+        if bounds is not None:
+            fit_x = padded_range(bounds[0], bounds[1], is_log=log_x)
+            fit_y = padded_range(bounds[2], bounds[3], is_log=log_y)
+        if state is None and fit_x is None:
+            return False
+        try:
+            current = self.plot.vb.viewRange()
+            x_range = (float(current[0][0]), float(current[0][1]))
+            y_range = (float(current[1][0]), float(current[1][1]))
+        except Exception:
+            return False
+        if state is None:
+            x_range, y_range = fit_x, fit_y
+        else:
+            if state.x_auto:
+                if fit_x is not None:
+                    x_range = fit_x
+            elif state.x_min is not None and state.x_max is not None:
+                try:
+                    x_range = to_plot_range(
+                        float(state.x_min), float(state.x_max), log_x
+                    )
+                except (TypeError, ValueError):
+                    return False
+            if state.y_auto:
+                if fit_y is not None:
+                    y_range = fit_y
+            elif state.y_min is not None and state.y_max is not None:
+                try:
+                    y_range = to_plot_range(
+                        float(state.y_min), float(state.y_max), log_y
+                    )
+                except (TypeError, ValueError):
+                    return False
+        if not (
+            all(math.isfinite(value) for value in (*x_range, *y_range))
+            and x_range[0] < x_range[1]
+            and y_range[0] < y_range[1]
+        ):
+            return False
+        try:
+            self.plot.vb.setRange(
+                xRange=x_range,
+                yRange=y_range,
+                padding=0.0,
+                update=True,
+                disableAutoRange=True,
+            )
+        except Exception:
+            return False
+        return True
+
     def set_role_trace(self, role: str, trace) -> None:
         if trace is None:
             return
@@ -1229,6 +1362,7 @@ class FilamentInverseRow(QWidget):
                 self._iteration_trace = trace
         self._configure_playback()
         self._render_frame()
+        self._apply_full_trace_autozoom()
         self._notify_alignment_changed()
 
     def set_traces(self, traces: dict) -> None:
@@ -1251,6 +1385,7 @@ class FilamentInverseRow(QWidget):
                 self._iteration_trace = inferred
         self._configure_playback()
         self._render_frame()
+        self._apply_full_trace_autozoom()
         self._notify_alignment_changed()
 
     def _primary_trace(self):
@@ -1462,6 +1597,7 @@ class FilamentInverseRow(QWidget):
         if iteration == self.iteration:
             self._use_inferred_trace(trace)
             self._render_frame()
+            self._apply_full_trace_autozoom()
         self._update_iteration_label()
         self._sync_play_buttons()
 
@@ -1546,6 +1682,7 @@ class FilamentInverseRow(QWidget):
             self._ensure_iteration_trace(iteration)
         self._update_iteration_label()
         self._render_frame()
+        self._apply_full_trace_autozoom()
         self._sync_play_buttons()
 
     def set_frame(self, frame: int) -> None:
@@ -1749,6 +1886,54 @@ class FilamentInverseViewController:
             return index
         return -1
 
+    def plot_settings_target(self):
+        row = self.current_row()
+        plot = getattr(row, "plot", None) if row is not None else None
+        if plot is None:
+            return None
+        label = str(getattr(row, "label_text", "") or "")
+        if not label and row is not None:
+            label = f"Pass {int(getattr(row, 'row_index', 0)) + 1}"
+        target_label = f"Filament \u00b7 {label}" if label else "Filament"
+        return f"{self.key}::current", target_label, plot
+
+    def apply_plot_settings(
+        self, key, old_state, new_state, changed_fields, reason
+    ):
+        target = self.plot_settings_target()
+        if target is None or str(key) != target[0]:
+            return False
+        row = self.current_row()
+        if row is None:
+            return False
+        row.set_plot_settings_state(new_state)
+        refit_fields = {
+            "x_log",
+            "y_log",
+            "x_auto",
+            "y_auto",
+            "x_min",
+            "x_max",
+            "y_min",
+            "y_max",
+            "equal_aspect",
+        }
+        if reason in ("prepare", "reset") or bool(
+            set(changed_fields) & refit_fields
+        ):
+            row.refit_autozoom_from_settings()
+        return True
+
+    def _notify_plot_target_changed(self) -> None:
+        callback = getattr(
+            self.host, "_on_plugin_plot_target_changed", None
+        )
+        if callable(callback):
+            try:
+                callback(self.key)
+            except Exception:
+                pass
+
     def _on_pass_selected(self, index: int) -> None:
         if not (0 <= index < len(self.rows)):
             return
@@ -1759,6 +1944,7 @@ class FilamentInverseViewController:
         self.rows_stack.setCurrentIndex(int(index))
         self._update_mode_badge_for_row(int(index))
         self._schedule_row_alignment()
+        self._notify_plot_target_changed()
 
     def _schedule_row_alignment(self, *_args) -> None:
         timer = getattr(self, "_row_align_timer", None)
@@ -1854,6 +2040,7 @@ class FilamentInverseViewController:
             combo.setEnabled(True)
             self.context_controls.setVisible(True)
             self._update_mode_badge_for_row(0)
+            self._notify_plot_target_changed()
         else:
             combo.setEnabled(False)
             self.mode_badge.setVisible(False)
@@ -1951,6 +2138,7 @@ class FilamentInverseViewController:
             self.context_controls.setVisible(False)
         except Exception:
             pass
+        self._notify_plot_target_changed()
 
     # -- base trace batch ------------------------------------------------
     def _base_jobs(self) -> list[dict]:

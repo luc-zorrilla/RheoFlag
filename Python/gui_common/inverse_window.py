@@ -1334,6 +1334,7 @@ class InverseWindow(QMainWindow):
                 self._render_result_plots()
         else:
             self._render_plugin_view(key)
+            self._sync_plugin_plot_settings_target(key)
 
     def _update_view_context(self, key):
         label = getattr(self, "view_context_label", None)
@@ -5336,6 +5337,19 @@ class InverseWindow(QMainWindow):
         if target is None:
             return
         if key not in (self._PLOT_PARAM_KEY, self._PLOT_LOSS_KEY):
+            view_key = str(getattr(target, "group", "") or "")
+            if not view_key:
+                view_key = str(key).split("::", 1)[0]
+            view_obj = getattr(self, "_plugin_views", {}).get(view_key)
+            handler = getattr(view_obj, "apply_plot_settings", None)
+            if callable(handler):
+                try:
+                    if handler(
+                        key, old_state, new_state, changed_fields, reason
+                    ):
+                        return
+                except Exception:
+                    pass
             default_range_handler(
                 target.plot, old_state, new_state, changed_fields, reason
             )
@@ -5409,14 +5423,80 @@ class InverseWindow(QMainWindow):
                 keys.append(text)
         self._param_order = keys
 
+    def _plugin_plot_settings_target(self, view_key):
+        view_obj = getattr(self, "_plugin_views", {}).get(str(view_key))
+        hook = getattr(view_obj, "plot_settings_target", None)
+        if not callable(hook):
+            return None
+        try:
+            spec = hook()
+        except Exception:
+            return None
+        if not isinstance(spec, (tuple, list)) or len(spec) < 3:
+            return None
+        return str(spec[0]), str(spec[1]), spec[2]
+
+    def _sync_plugin_plot_settings_target(self, view_key):
+        spec = self._plugin_plot_settings_target(view_key)
+        if spec is None:
+            return None
+        key, label, plot = spec
+        existing = self.plot_settings.target(key)
+        plot_changed = existing is None or existing.plot is not plot
+        self.plot_settings.register_target(
+            key,
+            label,
+            plot,
+            group=str(view_key),
+            default_style=False,
+        )
+        if plot_changed:
+            self.plot_settings.prepare(key)
+        return key
+
+    def _plot_settings_keys_for_current_view(self):
+        current = self._current_view_key()
+        if current in ("steps", "landscape"):
+            return list(getattr(self, "_result_view_keys", []) or [])
+        key = self._sync_plugin_plot_settings_target(current)
+        return [key] if key else []
+
+    def _on_plugin_plot_target_changed(self, view_key):
+        if str(view_key) != self._current_view_key():
+            return
+        key = self._sync_plugin_plot_settings_target(view_key)
+        dialog = self.plot_settings.dialog
+        if dialog is None or not dialog.isVisible():
+            return
+        if key is None:
+            try:
+                dialog.close()
+            except Exception:
+                pass
+            return
+        new_dialog = self.plot_settings.open_dialog(
+            self, [key], initial_key=key
+        )
+        if new_dialog is not None:
+            new_dialog.refresh()
+
     def _open_plot_settings(self, *_args):
-        keys = list(getattr(self, "_result_view_keys", []) or [])
+        if not hasattr(self, "plot_settings"):
+            return None
+        keys = self._plot_settings_keys_for_current_view()
         if not keys:
             return None
+        initial_key = (
+            keys[0]
+            if len(keys) == 1 and keys[0] not in self._result_view_keys
+            else self._active_plot_target
+        )
+        if initial_key not in keys:
+            initial_key = keys[0]
         dialog = self.plot_settings.open_dialog(
             self,
             keys,
-            initial_key=self._active_plot_target,
+            initial_key=initial_key,
         )
         if dialog is not None:
             dialog.refresh()

@@ -63,6 +63,9 @@ class PlotSettingsState:
     x_max: float | None = None
     y_min: float | None = None
     y_max: float | None = None
+    # ``None`` keeps the application's default aspect policy (for example,
+    # geometry views in the forward GUI); explicit values override it.
+    equal_aspect: bool | None = None
     tick_width: float = DEFAULT_TICK_WIDTH
     tick_length: float = DEFAULT_TICK_LENGTH
     tick_font_size: float = DEFAULT_TICK_FONT_SIZE
@@ -84,6 +87,7 @@ class PlotTarget:
     label: str
     plot: pg.PlotItem
     group: str | None = None
+    default_style: bool = True
 
 
 def format_number(value: float) -> str:
@@ -508,16 +512,20 @@ class PlotSettingsController(QObject):
 
     # ---- target / state management ------------------------------------
     def register_target(self, key: str, label: str, plot: pg.PlotItem,
-                        group: str | None = None) -> PlotTarget:
+                        group: str | None = None,
+                        default_style: bool = True) -> PlotTarget:
         key = str(key)
         old = self._targets.get(key)
         if old is None:
-            target = PlotTarget(key, str(label), plot, group)
+            target = PlotTarget(
+                key, str(label), plot, group, bool(default_style)
+            )
             self._targets[key] = target
         else:
             old.label = str(label)
             old.plot = plot
             old.group = group
+            old.default_style = bool(default_style)
             target = old
         self._states.setdefault(key, PlotSettingsState())
         return target
@@ -561,15 +569,40 @@ class PlotSettingsController(QObject):
             except Exception:
                 pass
             prune_all_nan_scatters(target.plot)
-        apply_axis_style(target.plot, new, self.axis_color)
-        if (
+        axis_changed = (
+            force
+            or old is None
+            or old.tick_width != new.tick_width
+            or old.tick_length != new.tick_length
+            or old.tick_font_size != new.tick_font_size
+        )
+        if axis_changed and (target.default_style or not force):
+            apply_axis_style(target.plot, new, self.axis_color)
+        trace_changed = (
             force
             or old is None
             or old.trace_width != new.trace_width
             or old.marker_size != new.marker_size
-        ):
+        )
+        if trace_changed and (target.default_style or not force):
             apply_plot_trace_style(target.plot, new)
             prune_all_nan_scatters(target.plot)
+        aspect_changed = old is None or old.equal_aspect != new.equal_aspect
+        if new.equal_aspect is not None:
+            if force or aspect_changed:
+                try:
+                    target.plot.setAspectLocked(
+                        bool(new.equal_aspect), ratio=1
+                    )
+                except Exception:
+                    pass
+        elif old is not None and old.equal_aspect is not None:
+            # Reset to the application default. Forward geometry views will
+            # re-apply their own equal-aspect policy from the range handler.
+            try:
+                target.plot.setAspectLocked(False, ratio=1)
+            except Exception:
+                pass
 
     def _dispatch(self, key: str, old: PlotSettingsState,
                   new: PlotSettingsState, changed_fields: frozenset[str],
@@ -770,7 +803,8 @@ class PlotSettingsDialog(QDialog):
 
         hint = QLabel(
             "Manual limits are in data units. Log scales ignore "
-            "non-positive values."
+            "non-positive values. Equal-aspect locking keeps X and Y at "
+            "the same visual scale without freezing ranges."
         )
         hint.setObjectName("plotSettingsHint")
         hint.setWordWrap(True)
@@ -790,6 +824,11 @@ class PlotSettingsDialog(QDialog):
 
         self.x_auto = QCheckBox("Auto")
         self.y_auto = QCheckBox("Auto")
+        self.equal_aspect = QCheckBox("Lock X/Y (equal aspect)")
+        self.equal_aspect.setToolTip(
+            "Keep equal data scaling on both axes. This does not freeze "
+            "the visible ranges or disable pan/zoom."
+        )
 
         self.x_min = self._range_edit()
         self.x_max = self._range_edit()
@@ -815,6 +854,7 @@ class PlotSettingsDialog(QDialog):
         grid.addWidget(self.y_auto, 2, 2)
         grid.addWidget(QLabel("Y range"), 3, 0)
         grid.addLayout(range_row(self.y_min, self.y_max), 3, 1, 1, 2)
+        grid.addWidget(self.equal_aspect, 4, 0, 1, 3)
         root.addLayout(grid)
 
         divider = QFrame()
@@ -904,6 +944,9 @@ class PlotSettingsDialog(QDialog):
         self.y_auto.toggled.connect(
             lambda checked: self._on_auto_toggled("y", checked)
         )
+        self.equal_aspect.toggled.connect(
+            self._on_equal_aspect_toggled
+        )
         self.x_min.editingFinished.connect(
             lambda: self._on_range_finished("x")
         )
@@ -985,6 +1028,16 @@ class PlotSettingsDialog(QDialog):
             self.y_scale.setCurrentIndex(1 if state.y_log else 0)
             self.x_auto.setChecked(bool(state.x_auto))
             self.y_auto.setChecked(bool(state.y_auto))
+            if state.equal_aspect is None:
+                try:
+                    aspect_locked = bool(
+                        target.plot.vb.state.get("aspectLocked", False)
+                    )
+                except Exception:
+                    aspect_locked = False
+            else:
+                aspect_locked = bool(state.equal_aspect)
+            self.equal_aspect.setChecked(aspect_locked)
             self.x_min.setEnabled(not state.x_auto)
             self.x_max.setEnabled(not state.x_auto)
             self.y_min.setEnabled(not state.y_auto)
@@ -1126,6 +1179,14 @@ class PlotSettingsDialog(QDialog):
                 return
         if self._controller.update_state(
             self._current_key, **{f"{axis}_log": new_log}
+        ):
+            self._load_from_state(refresh_ranges=True)
+
+    def _on_equal_aspect_toggled(self, checked: bool):
+        if self._loading:
+            return
+        if self._controller.update_state(
+            self._current_key, equal_aspect=bool(checked)
         ):
             self._load_from_state(refresh_ranges=True)
 

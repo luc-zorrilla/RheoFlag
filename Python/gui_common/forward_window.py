@@ -820,14 +820,16 @@ class ForwardWindow(QMainWindow):
             return
         _mode, role = self._split_target_key(key)
         try:
-            if role != "main":
-                target.plot.setAspectLocked(False)
-                return
-            hook = getattr(self.plugin, "target_geometry", None)
-            geometry = (
-                bool(hook(self, key, state)) if callable(hook) else False
-            )
-            lock = geometry and not state.x_log and not state.y_log
+            if state.equal_aspect is not None:
+                lock = bool(state.equal_aspect)
+            elif role != "main":
+                lock = False
+            else:
+                hook = getattr(self.plugin, "target_geometry", None)
+                geometry = (
+                    bool(hook(self, key, state)) if callable(hook) else False
+                )
+                lock = geometry and not state.x_log and not state.y_log
             target.plot.setAspectLocked(lock, ratio=1)
         except Exception:
             pass
@@ -864,7 +866,8 @@ class ForwardWindow(QMainWindow):
         y_fields = {"y_log", "y_auto", "y_min", "y_max", "x_log"}
         update_x = bool(set(changed_fields) & x_fields)
         update_y = bool(set(changed_fields) & y_fields)
-        if not update_x and not update_y:
+        aspect_changed = "equal_aspect" in changed_fields
+        if not update_x and not update_y and not aspect_changed:
             # Style-only change: keep the current trace range intact.
             return
         # Refit both axes together so log toggles and equal-aspect geometry
@@ -1894,11 +1897,14 @@ class ForwardWindow(QMainWindow):
         mode, role = self._split_target_key(key)
         self._sync_geometry_aspect(key, state)
         geometry_hook = getattr(self.plugin, "target_geometry", None)
-        geometry = (
-            role == "main"
-            and bool(geometry_hook(self, key, state))
-            if callable(geometry_hook) else False
-        ) and not state.x_log and not state.y_log
+        if state.equal_aspect is not None:
+            geometry = bool(state.equal_aspect)
+        else:
+            geometry = (
+                role == "main"
+                and bool(geometry_hook(self, key, state))
+                if callable(geometry_hook) else False
+            ) and not state.x_log and not state.y_log
         fixed_hook = getattr(self.plugin, "target_fixed_y", None)
         fixed_y = (
             fixed_hook(self, key, state) if callable(fixed_hook) else None

@@ -173,12 +173,14 @@ class InverseWindow(QMainWindow):
 
     _PLOT_PARAM_KEY = "trajectory::parameters"
     _PLOT_LOSS_KEY = "trajectory::loss"
-    _INSPECTOR_MIN_WIDTH = 230
-    _INSPECTOR_MAX_WIDTH = 520
-    _INSPECTOR_DEFAULT_WIDTH = 320
-    _INSPECTOR_RAIL_WIDTH = 34
+    _INSPECTOR_MIN_HEIGHT = 300
+    _INSPECTOR_MAX_HEIGHT = 620
+    _INSPECTOR_DEFAULT_HEIGHT = 380
+    _INSPECTOR_RAIL_HEIGHT = 32
     _INSPECTOR_NARROW_WIDTH = 1240
     _INSPECTOR_DIM_OPACITY = 0.30
+    _PARAMETER_RAIL_WIDTH = 34
+    _PARAMETER_MAX_WIDTH = 640
     _SECTION_FORMATS = {
         "ground_truth": "rheoflag.inverse.ground_truth.v1",
         "experimental": "rheoflag.inverse.experimental_parameters.v1",
@@ -253,11 +255,16 @@ class InverseWindow(QMainWindow):
         self._inspector_requested_open = False
         self._inspector_pending_open = False
         self._inspector_effective_open = False
-        self._inspector_width = self._INSPECTOR_DEFAULT_WIDTH
+        self._inspector_height = self._INSPECTOR_DEFAULT_HEIGHT
         self._inspector_log_unread = False
         self._inspector_layout_syncing = False
         self._inspector_tree_syncing = False
         self._inspector_selection_syncing = False
+        self._parameter_collapsed = False
+        self._parameter_width = None
+        self._parameter_min_width = 340
+        self._parameter_max_width = self._PARAMETER_MAX_WIDTH
+        self._parameter_layout_syncing = False
         self._optimizer_panel = None
         self.opt_panel = None
         self.optimizer_panel = None
@@ -414,10 +421,35 @@ class InverseWindow(QMainWindow):
             self._pass_filter_options = [("all", "all data")]
 
         left = QWidget()
+        left.setObjectName("parameterPanel")
         left.setMinimumWidth(340)
+        self.left_panel = left
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(4, 4, 4, 4)
         left_layout.setSpacing(4)
+
+        # ---------- Parameter panel header / collapse ----------
+        parameter_header = QHBoxLayout()
+        parameter_header.setContentsMargins(0, 0, 0, 0)
+        parameter_header.setSpacing(4)
+        self.parameter_title = QLabel("Parameters")
+        self.parameter_title.setObjectName("parameterTitle")
+        parameter_header.addWidget(self.parameter_title, 1)
+        self.parameter_collapse_button = QPushButton("\u2039")
+        self.parameter_collapse_button.setObjectName(
+            "parameterToggleButton"
+        )
+        self.parameter_collapse_button.setFixedSize(24, 24)
+        self.parameter_collapse_button.setToolTip(
+            "Collapse parameters panel"
+        )
+        self.parameter_collapse_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        parameter_header.addWidget(
+            self.parameter_collapse_button, 0
+        )
+        left_layout.addLayout(parameter_header)
 
         # ---------- Pinned Run / Stop action ----------
         self.run_button = QPushButton("Run inference")
@@ -780,6 +812,38 @@ class InverseWindow(QMainWindow):
         ))
         left_layout.addLayout(actions_row)
 
+        # Collapsed parameters rail shown in place of the setup panel.
+        self.parameter_rail = QWidget()
+        self.parameter_rail.setObjectName("parameterRail")
+        self.parameter_rail.setFixedWidth(self._PARAMETER_RAIL_WIDTH)
+        parameter_rail_layout = QVBoxLayout(self.parameter_rail)
+        parameter_rail_layout.setContentsMargins(2, 5, 2, 5)
+        parameter_rail_layout.setSpacing(4)
+        self.parameter_rail_button = QPushButton(
+            "\u203a\n" + "\n".join("Parameters")
+        )
+        self.parameter_rail_button.setObjectName("parameterRailButton")
+        self.parameter_rail_button.setFlat(True)
+        self.parameter_rail_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.parameter_rail_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.parameter_rail_button.setToolTip(
+            "Expand parameters panel"
+        )
+        parameter_rail_layout.addWidget(self.parameter_rail_button, 1)
+        self.parameter_rail.setVisible(False)
+
+        self.parameter_host = QWidget()
+        self.parameter_host.setObjectName("parameterHost")
+        parameter_host_layout = QHBoxLayout(self.parameter_host)
+        parameter_host_layout.setContentsMargins(0, 0, 0, 0)
+        parameter_host_layout.setSpacing(0)
+        parameter_host_layout.addWidget(left, 1)
+        parameter_host_layout.addWidget(self.parameter_rail, 0)
+
         # ---------- Right panel ----------
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -921,7 +985,7 @@ class InverseWindow(QMainWindow):
         )
 
         self.inspector_host = self._build_inspector()
-        self.inspector_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.inspector_splitter = QSplitter(Qt.Orientation.Vertical)
         self.inspector_splitter.setHandleWidth(8)
         self.inspector_splitter.setChildrenCollapsible(False)
         self.inspector_splitter.addWidget(plot_container)
@@ -969,13 +1033,17 @@ class InverseWindow(QMainWindow):
             self._wire_auto_button(plot, key)
 
         right.setMinimumWidth(480)
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(8)
-        splitter.addWidget(left)
-        splitter.addWidget(right)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([428, 1072])
+        self.right_panel = right
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.setHandleWidth(8)
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.addWidget(self.parameter_host)
+        self.main_splitter.addWidget(right)
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.splitterMoved.connect(
+            self._on_main_splitter_moved
+        )
 
         # Compact in-app header row with transient status/notice text. The
         # native OS title bar stays, while inference summaries live beside
@@ -1029,11 +1097,11 @@ class InverseWindow(QMainWindow):
         header_layout.addWidget(subtitle_label)
         header_layout.addWidget(self.banner_widget, 1)
 
-        # Keep the splitter as the central widget for compatibility and put
-        # the compact header in the main window's top menu area.
+        # Keep the main splitter as the central widget and put the compact
+        # header in the main window's top menu area.
         self.app_header = header
         self.setMenuWidget(header)
-        self.setCentralWidget(splitter)
+        self.setCentralWidget(self.main_splitter)
 
         self.left_scroll.verticalScrollBar().ensurePolished()
         left_margins = left_layout.contentsMargins()
@@ -1048,17 +1116,24 @@ class InverseWindow(QMainWindow):
         )
         required_left_width = content_width + scroll_chrome
         left_panel_width = max(428, int(required_left_width))
-        left.setMinimumWidth(max(340, int(required_left_width)))
+        left_min_width = max(340, int(required_left_width))
+        left.setMinimumWidth(left_min_width)
+        self._parameter_min_width = left_min_width
+        self._parameter_max_width = max(
+            left_min_width, self._PARAMETER_MAX_WIDTH
+        )
+        self._parameter_width = left_panel_width
         self.left_scroll.setMinimumWidth(
             max(340, left_panel_width - left_margins.left()
                 - left_margins.right())
         )
-        splitter.setSizes([
+        self._update_parameter_splitter_handle()
+        self.main_splitter.setSizes([
             left_panel_width, max(480, 1500 - left_panel_width)
         ])
 
     def _build_inspector(self):
-        """Build the collapsible right-side Inspector panel and rail."""
+        """Build the collapsible bottom Inspector panel and rail."""
         self.inspector_panel = QWidget()
         self.inspector_panel.setObjectName("inspectorPanel")
         self.inspector_panel.setMinimumWidth(0)
@@ -1072,7 +1147,7 @@ class InverseWindow(QMainWindow):
         self.inspector_title = QLabel("Inspector")
         self.inspector_title.setObjectName("inspectorTitle")
         header.addWidget(self.inspector_title, 1)
-        self.inspector_collapse_button = QPushButton("\u203a")
+        self.inspector_collapse_button = QPushButton("\u25be")
         self.inspector_collapse_button.setObjectName("inspectorToggleButton")
         self.inspector_collapse_button.setFixedSize(24, 24)
         self.inspector_collapse_button.setToolTip("Collapse Inspector")
@@ -1124,6 +1199,8 @@ class InverseWindow(QMainWindow):
             key_label.setObjectName("inspectorDetailKey")
             value_label = QLabel("\u2014")
             value_label.setObjectName("inspectorDetailValue")
+            value_label.setWordWrap(True)
+            value_label.setMinimumWidth(0)
             value_label.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
             )
@@ -1131,6 +1208,9 @@ class InverseWindow(QMainWindow):
             detail_grid.addWidget(value_label, row, 1)
             self.inspector_detail_labels[key] = value_label
         card_layout.addLayout(detail_grid)
+        self.inspector_detail_card.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        )
         results_layout.addWidget(self.inspector_detail_card, 0)
 
         self.results_tree = QTreeWidget()
@@ -1154,19 +1234,19 @@ class InverseWindow(QMainWindow):
             "linked plots."
         )
         self.results_tree.setMinimumWidth(0)
+        self.results_tree.setMinimumHeight(90)
+        self.results_tree.setTextElideMode(Qt.TextElideMode.ElideNone)
         tree_header = self.results_tree.header()
         tree_header.setStretchLastSection(False)
         tree_header.setSectionResizeMode(
             0, QHeaderView.ResizeMode.Stretch
         )
         tree_header.setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Fixed
+            1, QHeaderView.ResizeMode.ResizeToContents
         )
         tree_header.setSectionResizeMode(
-            2, QHeaderView.ResizeMode.Fixed
+            2, QHeaderView.ResizeMode.ResizeToContents
         )
-        self.results_tree.setColumnWidth(1, 58)
-        self.results_tree.setColumnWidth(2, 24)
         self._results_parameter_delegate = _InspectorResultsDelegate(
             self.results_tree,
             symbols=self._parameter_symbols,
@@ -1193,20 +1273,23 @@ class InverseWindow(QMainWindow):
 
         self.inspector_rail = QWidget()
         self.inspector_rail.setObjectName("inspectorRail")
-        self.inspector_rail.setFixedWidth(self._INSPECTOR_RAIL_WIDTH)
-        rail_layout = QVBoxLayout(self.inspector_rail)
-        rail_layout.setContentsMargins(2, 5, 2, 5)
-        rail_layout.setSpacing(4)
+        self.inspector_rail.setFixedHeight(self._INSPECTOR_RAIL_HEIGHT)
+        rail_layout = QHBoxLayout(self.inspector_rail)
+        rail_layout.setContentsMargins(4, 2, 4, 2)
+        rail_layout.setSpacing(6)
         self.inspector_rail_badge = QLabel("")
         self.inspector_rail_badge.setObjectName("inspectorRailBadge")
         self.inspector_rail_badge.setAlignment(
             Qt.AlignmentFlag.AlignCenter
         )
-        self.inspector_rail_badge.setFixedHeight(18)
+        self.inspector_rail_badge.setFixedSize(18, 18)
         self.inspector_rail_badge.setVisible(False)
-        rail_layout.addWidget(self.inspector_rail_badge, 0)
+        rail_layout.addWidget(
+            self.inspector_rail_badge, 0,
+            Qt.AlignmentFlag.AlignVCenter,
+        )
         self.inspector_rail_button = QPushButton(
-            "\n".join("Inspector")
+            "\u25b4  Inspector"
         )
         self.inspector_rail_button.setObjectName("inspectorRailButton")
         self.inspector_rail_button.setFlat(True)
@@ -1221,7 +1304,7 @@ class InverseWindow(QMainWindow):
 
         host = QWidget()
         host.setObjectName("inspectorHost")
-        host_layout = QHBoxLayout(host)
+        host_layout = QVBoxLayout(host)
         host_layout.setContentsMargins(0, 0, 0, 0)
         host_layout.setSpacing(0)
         host_layout.addWidget(self.inspector_panel, 1)
@@ -1245,6 +1328,12 @@ class InverseWindow(QMainWindow):
         )
         self.inspector_rail_button.clicked.connect(
             self._toggle_inspector
+        )
+        self.parameter_collapse_button.clicked.connect(
+            self._collapse_parameter_panel
+        )
+        self.parameter_rail_button.clicked.connect(
+            self._toggle_parameter_panel
         )
         self.inspector_tabs.currentChanged.connect(
             self._on_inspector_tab_changed
@@ -7029,6 +7118,130 @@ class InverseWindow(QMainWindow):
             self._render_plugin_view(key, result)
         self._open_inspector_for_results()
 
+    # --------------------------------------------------------- parameters
+    def _update_parameter_splitter_handle(self):
+        splitter = getattr(self, "main_splitter", None)
+        if splitter is None:
+            return
+        handle = splitter.handle(1)
+        if handle is None:
+            return
+        collapsed = bool(getattr(self, "_parameter_collapsed", False))
+        handle.setEnabled(not collapsed)
+        handle.setCursor(
+            Qt.CursorShape.ArrowCursor
+            if collapsed else Qt.CursorShape.SplitHCursor
+        )
+
+    def _save_parameter_width(self):
+        splitter = getattr(self, "main_splitter", None)
+        if splitter is None:
+            return
+        sizes = splitter.sizes()
+        if len(sizes) < 2:
+            return
+        width = int(sizes[0])
+        if width <= int(self._PARAMETER_RAIL_WIDTH):
+            return
+        min_width = int(getattr(self, "_parameter_min_width", 340))
+        max_width = int(getattr(
+            self, "_parameter_max_width", self._PARAMETER_MAX_WIDTH
+        ))
+        self._parameter_width = max(
+            min_width, min(max_width, width)
+        )
+
+    def _set_parameter_collapsed(self, collapsed):
+        collapsed = bool(collapsed)
+        if not collapsed:
+            self._save_parameter_width()
+        self._parameter_collapsed = collapsed
+        panel = getattr(self, "left_panel", None)
+        if panel is not None:
+            panel.setVisible(not collapsed)
+        rail = getattr(self, "parameter_rail", None)
+        if rail is not None:
+            rail.setVisible(collapsed)
+        self._update_parameter_splitter_handle()
+        self._apply_parameter_splitter_sizes()
+
+    def _collapse_parameter_panel(self):
+        if not getattr(self, "_parameter_collapsed", False):
+            self._save_parameter_width()
+        self._set_parameter_collapsed(True)
+
+    def _toggle_parameter_panel(self):
+        self._set_parameter_collapsed(
+            not bool(getattr(self, "_parameter_collapsed", False))
+        )
+
+    def _apply_parameter_splitter_sizes(self):
+        splitter = getattr(self, "main_splitter", None)
+        if splitter is None:
+            return
+        if getattr(self, "_parameter_layout_syncing", False):
+            return
+        sizes = splitter.sizes()
+        total = int(sum(sizes)) if sizes else 0
+        if total <= 0:
+            total = int(splitter.width()) - int(splitter.handleWidth())
+        if total <= 0:
+            return
+        if getattr(self, "_parameter_collapsed", False):
+            rail_width = int(self._PARAMETER_RAIL_WIDTH)
+            rail_width = max(1, min(rail_width, max(1, total - 1)))
+            target = [rail_width, max(1, total - rail_width)]
+        else:
+            min_width = int(getattr(self, "_parameter_min_width", 340))
+            max_width = int(getattr(
+                self, "_parameter_max_width", self._PARAMETER_MAX_WIDTH
+            ))
+            desired = getattr(self, "_parameter_width", None)
+            if desired is None:
+                desired = min_width
+            desired = int(desired)
+            desired = max(min_width, min(max_width, desired))
+            right_min = 480
+            max_left = max(min_width, total - right_min)
+            desired = max(1, min(desired, max_left))
+            target = [desired, max(1, total - desired)]
+        current = splitter.sizes()
+        if (
+            len(current) == 2
+            and abs(int(current[0]) - target[0]) <= 1
+            and abs(int(current[1]) - target[1]) <= 1
+        ):
+            return
+        self._parameter_layout_syncing = True
+        try:
+            splitter.setSizes(target)
+        finally:
+            self._parameter_layout_syncing = False
+
+    def _on_main_splitter_moved(self, pos, index):
+        if getattr(self, "_parameter_layout_syncing", False):
+            return
+        if getattr(self, "_parameter_collapsed", False):
+            QTimer.singleShot(0, self._apply_parameter_splitter_sizes)
+            return
+        splitter = getattr(self, "main_splitter", None)
+        if splitter is None:
+            return
+        sizes = splitter.sizes()
+        if len(sizes) < 2:
+            return
+        width = int(sizes[0])
+        if width <= 0:
+            return
+        min_width = int(getattr(self, "_parameter_min_width", 340))
+        max_width = int(getattr(
+            self, "_parameter_max_width", self._PARAMETER_MAX_WIDTH
+        ))
+        clamped = max(min_width, min(max_width, width))
+        self._parameter_width = clamped
+        if clamped != width:
+            QTimer.singleShot(0, self._apply_parameter_splitter_sizes)
+
     # ----------------------------------------------------------- inspector
     def _inspector_is_narrow(self):
         try:
@@ -7061,7 +7274,7 @@ class InverseWindow(QMainWindow):
         opened = bool(getattr(self, "_inspector_effective_open", False))
         handle.setEnabled(opened)
         handle.setCursor(
-            Qt.CursorShape.SplitHCursor
+            Qt.CursorShape.SplitVCursor
             if opened else Qt.CursorShape.ArrowCursor
         )
 
@@ -7113,27 +7326,36 @@ class InverseWindow(QMainWindow):
         sizes = splitter.sizes()
         total = int(sum(sizes)) if sizes else 0
         if total <= 0:
-            total = int(splitter.width()) - int(splitter.handleWidth())
+            total = int(splitter.height()) - int(splitter.handleWidth())
         if total <= 0:
             return
         if self._inspector_effective_open:
-            plot_min = 360
-            max_inspector = max(
-                self._INSPECTOR_MIN_WIDTH, total - plot_min
-            )
+            panel = getattr(self, "inspector_panel", None)
+            panel_min = int(self._INSPECTOR_MIN_HEIGHT)
+            if panel is not None:
+                try:
+                    panel_min = max(
+                        panel_min,
+                        int(panel.minimumSizeHint().height()),
+                    )
+                except Exception:
+                    pass
+            plot_min = 220
+            max_inspector = max(panel_min, total - plot_min)
             desired = int(getattr(
-                self, "_inspector_width", self._INSPECTOR_DEFAULT_WIDTH
+                self, "_inspector_height", self._INSPECTOR_DEFAULT_HEIGHT
             ))
             desired = max(
-                self._INSPECTOR_MIN_WIDTH,
-                min(self._INSPECTOR_MAX_WIDTH, desired),
+                panel_min,
+                min(self._INSPECTOR_MAX_HEIGHT, desired),
             )
             desired = max(1, min(desired, max_inspector))
+            desired = min(desired, max(1, total - 1))
             target = [max(1, total - desired), desired]
         else:
-            rail_width = int(self._INSPECTOR_RAIL_WIDTH)
-            rail_width = max(1, min(rail_width, max(1, total - 1)))
-            target = [max(1, total - rail_width), rail_width]
+            rail_height = int(self._INSPECTOR_RAIL_HEIGHT)
+            rail_height = max(1, min(rail_height, max(1, total - 1)))
+            target = [max(1, total - rail_height), rail_height]
         current = splitter.sizes()
         if (
             len(current) == 2
@@ -7159,27 +7381,39 @@ class InverseWindow(QMainWindow):
         sizes = splitter.sizes()
         if len(sizes) < 2:
             return
-        width = int(sizes[1])
-        if width <= 0:
+        height = int(sizes[1])
+        if height <= 0:
             return
+        min_height = int(self._INSPECTOR_MIN_HEIGHT)
+        panel = getattr(self, "inspector_panel", None)
+        if panel is not None:
+            try:
+                min_height = max(
+                    min_height,
+                    int(panel.minimumSizeHint().height()),
+                )
+            except Exception:
+                pass
         clamped = max(
-            self._INSPECTOR_MIN_WIDTH,
-            min(self._INSPECTOR_MAX_WIDTH, width),
+            min_height,
+            min(self._INSPECTOR_MAX_HEIGHT, height),
         )
-        self._inspector_width = clamped
-        if clamped != width:
+        self._inspector_height = clamped
+        if clamped != height:
             QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_inspector_responsive_state()
         QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
+        QTimer.singleShot(0, self._apply_parameter_splitter_sizes)
         self._schedule_plot_axis_alignment()
 
     def showEvent(self, event):
         super().showEvent(event)
         self._apply_inspector_responsive_state()
         QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
+        QTimer.singleShot(0, self._apply_parameter_splitter_sizes)
 
     def _update_inspector_tab_labels(self):
         tabs = getattr(self, "inspector_tabs", None)
@@ -7240,6 +7474,7 @@ class InverseWindow(QMainWindow):
             self.inspector_detail_pass.setText("")
             for label in labels.values():
                 label.setText("\u2014")
+            QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
             return
         param = str(row.get("param") or row.get("_param") or "")
         if param:
@@ -7273,6 +7508,7 @@ class InverseWindow(QMainWindow):
             else:
                 text = "True" if bool(converged) else "False"
             labels["converged"].setText(text)
+        QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
 
     def _current_inspector_selection(self):
         row = self._current_result_row()

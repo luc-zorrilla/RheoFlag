@@ -549,8 +549,9 @@ QLabel#plotSettingsHint {{
     font-size: 12px;
 }}
 
-/* Right-side Inspector, collapsible rail and detail card. */
-QWidget#inspectorHost {{
+/* Bottom Inspector, collapsible rails, parameter header and detail card. */
+QWidget#inspectorHost,
+QWidget#parameterHost {{
     background-color: transparent;
 }}
 
@@ -560,20 +561,23 @@ QWidget#inspectorPanel {{
     border-radius: 8px;
 }}
 
-QWidget#inspectorRail {{
+QWidget#inspectorRail,
+QWidget#parameterRail {{
     background-color: {PANEL};
     border: 1px solid {BORDER};
     border-radius: 8px;
 }}
 
-QLabel#inspectorTitle {{
+QLabel#inspectorTitle,
+QLabel#parameterTitle {{
     color: {TEXT};
     background: transparent;
     font-size: 13px;
     font-weight: 700;
 }}
 
-QPushButton#inspectorToggleButton {{
+QPushButton#inspectorToggleButton,
+QPushButton#parameterToggleButton {{
     background-color: {SURFACE};
     color: {MUTED};
     border: 1px solid {BORDER};
@@ -587,27 +591,31 @@ QPushButton#inspectorToggleButton {{
     font-weight: 700;
 }}
 
-QPushButton#inspectorToggleButton:hover {{
+QPushButton#inspectorToggleButton:hover,
+QPushButton#parameterToggleButton:hover {{
     background-color: {SURFACE_HOVER};
     color: {TEXT};
     border-color: {BORDER_HOVER};
 }}
 
-QPushButton#inspectorToggleButton:pressed {{
+QPushButton#inspectorToggleButton:pressed,
+QPushButton#parameterToggleButton:pressed {{
     background-color: {SURFACE_PRESSED};
 }}
 
-QPushButton#inspectorRailButton {{
+QPushButton#inspectorRailButton,
+QPushButton#parameterRailButton {{
     background-color: transparent;
     color: {MUTED};
     border: none;
     border-radius: 6px;
-    padding: 4px 0;
+    padding: 4px 6px;
     font-size: 11px;
     font-weight: 700;
 }}
 
-QPushButton#inspectorRailButton:hover {{
+QPushButton#inspectorRailButton:hover,
+QPushButton#parameterRailButton:hover {{
     background-color: {SURFACE_HOVER};
     color: {TEXT};
 }}

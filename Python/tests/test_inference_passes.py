@@ -693,6 +693,48 @@ def test_loss_scan_grid_helpers_validate_and_roundtrip():
         grid_from_points(-1.0, 1.0, 3, "log")
 
 
+def test_finite_difference_derivatives_respect_grid_and_bounds():
+    from inference.loss_scan import (
+        finite_difference_derivatives,
+        normalize_scan_quantity,
+    )
+
+    assert normalize_scan_quantity("gradient") == "gradient"
+    assert normalize_scan_quantity("d2l/dp2") == "hessian"
+    assert normalize_scan_quantity("unknown") == "loss"
+
+    # Non-uniform grid: three-point formulas are exact for a quadratic.
+    x = np.array([0.0, 0.5, 2.0, 3.5, 6.0])
+    y = 2.0 * x ** 2 - 3.0 * x + 1.0
+    grad, hess = finite_difference_derivatives(x, y)
+    np.testing.assert_allclose(grad, 4.0 * x - 3.0, atol=1e-12)
+    np.testing.assert_allclose(hess, np.full_like(x, 4.0), atol=1e-12)
+
+    # Bounds exclude the rightmost point and force a one-sided stencil at
+    # the last in-bounds point.
+    grad_b, hess_b = finite_difference_derivatives(
+        x, y, bounds=(0.0, 4.0)
+    )
+    np.testing.assert_allclose(
+        grad_b[:4], 4.0 * x[:4] - 3.0, atol=1e-12
+    )
+    np.testing.assert_allclose(hess_b[:4], 4.0, atol=1e-12)
+    assert np.isnan(grad_b[4])
+    assert np.isnan(hess_b[4])
+
+    # Log grid is non-uniform too.
+    x_log = np.array([1.0, 2.0, 4.0, 8.0])
+    y_log = x_log ** 2
+    grad_log, hess_log = finite_difference_derivatives(x_log, y_log)
+    np.testing.assert_allclose(grad_log, 2.0 * x_log, atol=1e-12)
+    np.testing.assert_allclose(hess_log, 2.0, atol=1e-12)
+
+    # Two points give a first derivative but no second derivative.
+    grad_2, hess_2 = finite_difference_derivatives([0.0, 2.0], [0.0, 4.0])
+    np.testing.assert_allclose(grad_2, [2.0, 2.0])
+    assert np.all(np.isnan(hess_2))
+
+
 def test_compute_loss_scan_simulates_once_on_truth_and_evaluates_grid(
     monkeypatch,
 ):
@@ -828,7 +870,24 @@ def test_compute_loss_scan_simulates_once_on_truth_and_evaluates_grid(
     assert result["spacing"] == "linear"
     assert result["n_conditions"] == 2
     assert result["losses"][2] == pytest.approx(0.0, abs=1e-15)
+    assert result["quantity"] == "loss"
 
+    # 1D gradient/Hessian are computed along the same scan grid.
+    curvature = sum(
+        (scale / (scale + 0.5)) ** 2 for scale in (2.0, 1.0)
+    )
+    np.testing.assert_allclose(
+        result["gradients"],
+        2.0 * curvature * (values - 1.0),
+        rtol=1e-10,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        result["hessians"],
+        np.full_like(values, 2.0 * curvature),
+        rtol=1e-10,
+        atol=1e-12,
+    )
     # One model instance per condition per grid point, preserving all other
     # ground-truth internal parameters.
     assert len(created) == len(values) * len(entries)
@@ -840,6 +899,18 @@ def test_compute_loss_scan_simulates_once_on_truth_and_evaluates_grid(
     assert "Simulating ground truth" in progress[0]
     assert "Loss scan 1/5: Sp4=0.5" in progress[1]
     assert "Loss scan 5/5: Sp4=1.5" in progress[-1]
+
+    quantity_config = {
+        **base_config,
+        "loss_scan_quantity": "hessian",
+    }
+    quantity_result = compute_loss_scan(
+        quantity_config, model_adapter=adapter
+    )
+    assert quantity_result["quantity"] == "hessian"
+    np.testing.assert_allclose(
+        quantity_result["hessians"], result["hessians"]
+    )
 
     # Step-derived point counts and explicit log grids are supported.
     step_config = dict(base_config)

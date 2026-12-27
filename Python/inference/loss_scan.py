@@ -23,6 +23,25 @@ EXCLUDED_SCAN_PARAMETERS = frozenset({
 DEFAULT_SCAN_POINTS = 21
 MIN_SCAN_POINTS = 2
 MAX_SCAN_POINTS = 100_000
+SCAN_QUANTITIES = ("loss", "gradient", "hessian")
+
+
+def normalize_scan_quantity(value: Any, default: str = "loss") -> str:
+    """Normalize the displayed loss-scan quantity name."""
+    text = str(value or "").strip().lower()
+    if text in ("loss", "losses", "objective", "value"):
+        return "loss"
+    if text in (
+        "gradient", "grad", "derivative", "first_derivative", "first",
+        "dl/dp", "dldp",
+    ):
+        return "gradient"
+    if text in (
+        "hessian", "hess", "second_derivative", "second",
+        "d2l/dp2", "d2ldp2",
+    ):
+        return "hessian"
+    return default
 
 
 def normalize_scan_spacing(value: Any, default: str = "linear") -> str:
@@ -166,6 +185,172 @@ def grid_from_points(
     return values
 
 
+def finite_difference_derivatives(
+    values: Any,
+    losses: Any,
+    *,
+    bounds: Optional[Tuple[float, float]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Compute first and second 1D derivatives along a scan grid.
+
+    Both derivatives are evaluated from losses already computed on the grid.
+    Interior points use three-point central differences (for non-uniform
+    linear or log grids); grid endpoints use one-sided differences.  Points
+    outside ``bounds`` and stencils that cross the bounds produce ``NaN``.
+    """
+    x = np.asarray(values if values is not None else [], dtype=float).ravel()
+    y = np.asarray(losses if losses is not None else [], dtype=float).ravel()
+    n = min(x.size, y.size)
+    x, y = x[:n], y[:n]
+    gradient = np.full(n, np.nan, dtype=float)
+    hessian = np.full(n, np.nan, dtype=float)
+    if n == 0:
+        return gradient, hessian
+
+    if bounds is not None:
+        try:
+            lb = float(bounds[0])
+            ub = float(bounds[1])
+        except (TypeError, ValueError, IndexError):
+            lb, ub = -math.inf, math.inf
+        if not math.isfinite(lb):
+            lb = -math.inf
+        if not math.isfinite(ub):
+            ub = math.inf
+        if ub < lb:
+            lb, ub = ub, lb
+    else:
+        lb, ub = -math.inf, math.inf
+
+    tol = 1e-12
+
+    def inside(index: int) -> bool:
+        return bool(
+            math.isfinite(float(x[index]))
+            and math.isfinite(float(y[index]))
+            and float(x[index]) >= lb - tol
+            and float(x[index]) <= ub + tol
+        )
+
+    def pair_available(i: int, j: int) -> bool:
+        return inside(i) and inside(j) and x[j] != x[i]
+
+    def triple_available(i: int, j: int, k: int) -> bool:
+        return (
+            pair_available(i, j)
+            and pair_available(j, k)
+            and x[i] < x[j] < x[k]
+        )
+
+    for i in range(n):
+        if not inside(i):
+            continue
+        left = i - 1 if i > 0 and inside(i - 1) else None
+        right = i + 1 if i + 1 < n and inside(i + 1) else None
+
+        # First derivative: central when both sides are available, otherwise
+        # a one-sided stencil.
+        if left is not None and right is not None:
+            x0, x1, x2 = x[left], x[i], x[right]
+            y0, y1, y2 = y[left], y[i], y[right]
+            h1 = x1 - x0
+            h2 = x2 - x1
+            if h1 > 0.0 and h2 > 0.0:
+                gradient[i] = (
+                    -h2 * y0 / (h1 * (h1 + h2))
+                    + (h2 - h1) * y1 / (h1 * h2)
+                    + h1 * y2 / (h2 * (h1 + h2))
+                )
+        elif right is not None:
+            if i + 2 < n and triple_available(i, i + 1, i + 2):
+                x0, x1, x2 = x[i], x[i + 1], x[i + 2]
+                y0, y1, y2 = y[i], y[i + 1], y[i + 2]
+                h1 = x1 - x0
+                h2 = x2 - x1
+                gradient[i] = (
+                    -(2.0 * h1 + h2) * y0 / (h1 * (h1 + h2))
+                    + (h1 + h2) * y1 / (h1 * h2)
+                    - h1 * y2 / (h2 * (h1 + h2))
+                )
+            else:
+                dx = x[i + 1] - x[i]
+                gradient[i] = (y[i + 1] - y[i]) / dx
+        elif left is not None:
+            if i - 2 >= 0 and triple_available(i - 2, i - 1, i):
+                x0, x1, x2 = x[i - 2], x[i - 1], x[i]
+                y0, y1, y2 = y[i - 2], y[i - 1], y[i]
+                h1 = x1 - x0
+                h2 = x2 - x1
+                # Backward three-point derivative at x2.
+                gradient[i] = (
+                    h2 * y0 / (h1 * (h1 + h2))
+                    - (h1 + h2) * y1 / (h1 * h2)
+                    + (h1 + 2.0 * h2) * y2 / (h2 * (h1 + h2))
+                )
+            else:
+                dx = x[i] - x[i - 1]
+                gradient[i] = (y[i] - y[i - 1]) / dx
+
+        # Second derivative: three points on one side at endpoints, central
+        # non-uniform three-point formula elsewhere.  A two-point grid cannot
+        # provide a second derivative.
+        if left is not None and right is not None:
+            x0, x1, x2 = x[left], x[i], x[right]
+            y0, y1, y2 = y[left], y[i], y[right]
+            h1 = x1 - x0
+            h2 = x2 - x1
+            if h1 > 0.0 and h2 > 0.0:
+                hessian[i] = (
+                    2.0 * y0 / (h1 * (h1 + h2))
+                    - 2.0 * y1 / (h1 * h2)
+                    + 2.0 * y2 / (h2 * (h1 + h2))
+                )
+        elif right is not None and i + 2 < n and triple_available(
+            i, i + 1, i + 2
+        ):
+            x0, x1, x2 = x[i], x[i + 1], x[i + 2]
+            y0, y1, y2 = y[i], y[i + 1], y[i + 2]
+            h1 = x1 - x0
+            h2 = x2 - x1
+            hessian[i] = (
+                2.0 * y0 / (h1 * (h1 + h2))
+                - 2.0 * y1 / (h1 * h2)
+                + 2.0 * y2 / (h2 * (h1 + h2))
+            )
+        elif (
+            left is not None
+            and i - 2 >= 0
+            and triple_available(i - 2, i - 1, i)
+        ):
+            x0, x1, x2 = x[i - 2], x[i - 1], x[i]
+            y0, y1, y2 = y[i - 2], y[i - 1], y[i]
+            h1 = x1 - x0
+            h2 = x2 - x1
+            hessian[i] = (
+                2.0 * y0 / (h1 * (h1 + h2))
+                - 2.0 * y1 / (h1 * h2)
+                + 2.0 * y2 / (h2 * (h1 + h2))
+            )
+    return gradient, hessian
+
+
+def _scan_bounds_from_adapter(
+    model_adapter: Any, param: str
+) -> Optional[Tuple[float, float]]:
+    bounds_fn = getattr(model_adapter, "bounds", None)
+    if not callable(bounds_fn):
+        return None
+    try:
+        bounds = bounds_fn([param])
+        lower = np.asarray(getattr(bounds, "lb", None), dtype=float).ravel()
+        upper = np.asarray(getattr(bounds, "ub", None), dtype=float).ravel()
+        if lower.size == 0 or upper.size == 0:
+            return None
+        return float(lower[0]), float(upper[0])
+    except Exception:
+        return None
+
+
 def _resolve_true_value(
     base_int_params: Dict[str, Any],
     true_params: Dict[str, Any],
@@ -208,6 +393,7 @@ def compute_loss_scan(
         raise ValueError("A loss-scan parameter is required.")
     if param in EXCLUDED_SCAN_PARAMETERS:
         raise ValueError(f"Parameter {param!r} cannot be loss-scanned.")
+    quantity = normalize_scan_quantity(config.get("loss_scan_quantity"))
 
     lo, hi = validate_scan_bounds(
         config.get("loss_scan_min"), config.get("loss_scan_max")
@@ -327,10 +513,17 @@ def compute_loss_scan(
             )
         )
 
+    param_bounds = _scan_bounds_from_adapter(model_adapter, param)
+    gradients, hessians = finite_difference_derivatives(
+        values, losses, bounds=param_bounds
+    )
     return {
         "param": param,
         "values": [float(v) for v in values],
         "losses": [float(v) for v in losses],
+        "gradients": [float(v) for v in gradients],
+        "hessians": [float(v) for v in hessians],
+        "quantity": quantity,
         "center": float(center),
         "true_value": float(true_value),
         "min": float(lo),
@@ -338,6 +531,7 @@ def compute_loss_scan(
         "points": int(points),
         "step": float(step_for_points(lo, hi, points, spacing)),
         "spacing": spacing,
+        "bounds": list(param_bounds) if param_bounds is not None else None,
         "n_conditions": len(entries),
     }
 
@@ -347,8 +541,11 @@ __all__ = [
     "EXCLUDED_SCAN_PARAMETERS",
     "MAX_SCAN_POINTS",
     "MIN_SCAN_POINTS",
+    "SCAN_QUANTITIES",
     "compute_loss_scan",
+    "finite_difference_derivatives",
     "grid_from_points",
+    "normalize_scan_quantity",
     "normalize_scan_spacing",
     "points_for_step",
     "step_for_points",

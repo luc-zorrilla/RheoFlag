@@ -74,6 +74,7 @@ class InferenceConfig:
     loss_scan_points: int = 21
     loss_scan_step: Optional[float] = None
     loss_scan_spacing: str = "linear"  # "linear" | "log"
+    loss_scan_quantity: str = "loss"  # "loss" | "gradient" | "hessian"
 
     # Single internal-truth batch and legacy workflow metadata.
     int_param_ranges: Dict[str, List] = field(default_factory=dict)
@@ -122,6 +123,14 @@ class InferenceConfig:
             "log"
             if spacing in ("log", "log10", "logarithmic", "logspace")
             else "linear"
+        )
+        quantity = str(
+            data.get("loss_scan_quantity", "loss") or "loss"
+        ).strip().lower()
+        data["loss_scan_quantity"] = (
+            quantity
+            if quantity in ("loss", "gradient", "hessian")
+            else "loss"
         )
 
         valid = {f.name for f in fields(cls)}

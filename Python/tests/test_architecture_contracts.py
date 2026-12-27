@@ -266,6 +266,7 @@ def test_inference_config_loss_scan_roundtrip_and_migration(tmp_path):
     assert defaults.loss_scan_points == 21
     assert defaults.loss_scan_step is None
     assert defaults.loss_scan_spacing == "linear"
+    assert defaults.loss_scan_quantity == "loss"
 
     config = InferenceConfig(
         loss_scan_param="tau_b",
@@ -275,6 +276,7 @@ def test_inference_config_loss_scan_roundtrip_and_migration(tmp_path):
         loss_scan_points=31,
         loss_scan_step=0.125,
         loss_scan_spacing="log",
+        loss_scan_quantity="hessian",
     )
     path = tmp_path / "loss_scan_config.json"
     config.save(str(path))
@@ -286,6 +288,7 @@ def test_inference_config_loss_scan_roundtrip_and_migration(tmp_path):
     assert saved["loss_scan_points"] == 31
     assert saved["loss_scan_step"] == 0.125
     assert saved["loss_scan_spacing"] == "log"
+    assert saved["loss_scan_quantity"] == "hessian"
     loaded = InferenceConfig.load(str(path))
     assert loaded == config
 
@@ -293,10 +296,12 @@ def test_inference_config_loss_scan_roundtrip_and_migration(tmp_path):
         "loss_scan_param": "Beta",
         "loss_scan_spacing": "logarithmic",
         "loss_scan_points": 15,
+        "loss_scan_quantity": "not-a-quantity",
     })
     assert migrated.loss_scan_param == "Beta"
     assert migrated.loss_scan_spacing == "log"
     assert migrated.loss_scan_points == 15
+    assert migrated.loss_scan_quantity == "loss"
     fallback = InferenceConfig.from_dict({
         "loss_scan_spacing": "not-a-spacing",
     })

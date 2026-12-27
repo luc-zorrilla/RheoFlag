@@ -3082,7 +3082,7 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
             "param": "Sp4",
             "values": [0.5, 1.0, 2.0],
             "losses": [1.0, 0.0, 2.0],
-            "center": 1.0,
+            "center": 2.0,
             "spacing": "log",
         }
         window._render_loss_scan_result(log_result)
@@ -3092,6 +3092,14 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         assert len(log_curves) == 1
         np.testing.assert_allclose(
             log_curves[0].getData()[0], np.log10([0.5, 1.0, 2.0])
+        )
+        log_reference_lines = [
+            item for item in plot.items
+            if getattr(item, "_trace_role", "") == "reference"
+        ]
+        assert len(log_reference_lines) == 1
+        assert log_reference_lines[0].value() == pytest.approx(
+            np.log10(2.0)
         )
 
         # Returning to Value keeps the two-subplot trajectory view intact.

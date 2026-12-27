@@ -1540,8 +1540,9 @@ class InverseWindow(QMainWindow):
             center = None
         if center is not None and np.isfinite(center):
             if not use_log or center > 0.0:
+                line_pos = math.log10(center) if use_log else center
                 line = pg.InfiniteLine(
-                    pos=center,
+                    pos=line_pos,
                     angle=90,
                     pen=pg.mkPen(
                         MUTED,

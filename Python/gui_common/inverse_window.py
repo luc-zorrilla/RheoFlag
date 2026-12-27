@@ -66,7 +66,7 @@ from .plot_settings import (
 )
 from .theme import (
     AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE,
-    LOSS_PALETTE, PARAMETER_PALETTE,
+    YELLOW, LOSS_PALETTE, PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
 from .ui import (
@@ -2278,6 +2278,30 @@ class InverseWindow(QMainWindow):
                 return segment
         return segments[0]
 
+    @staticmethod
+    def _entry_final_hessian_diagonal(entry, p_idx):
+        if not isinstance(entry, dict) or p_idx is None:
+            return None
+        if "converged" in entry and not bool(entry.get("converged")):
+            return None
+        raw = entry.get("hessian")
+        if raw is None:
+            return None
+        try:
+            matrix = np.asarray(raw, dtype=float)
+        except (TypeError, ValueError):
+            return None
+        if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+            return None
+        try:
+            idx = int(p_idx)
+        except (TypeError, ValueError):
+            return None
+        if idx < 0 or idx >= matrix.shape[0]:
+            return None
+        value = float(matrix[idx, idx])
+        return value if np.isfinite(value) else None
+
     def _landscape_trajectory(self, entry, segment, param, p_idx):
         guess_value = self._entry_initial_value(entry, param)
         inferred_value = self._entry_inferred_value(entry, param)
@@ -2427,6 +2451,10 @@ class InverseWindow(QMainWindow):
             geometry = self._landscape_trajectory(
                 entry, segment, param, p_idx
             )
+            geometry["hessian_diagonal"] = (
+                self._entry_final_hessian_diagonal(entry, p_idx)
+                if quantity == "hessian" else None
+            )
             plot_entries.append((run_label, run_color, geometry))
 
         # Vertical parameter reference lines are visible for every quantity.
@@ -2509,6 +2537,37 @@ class InverseWindow(QMainWindow):
                         run_color, 2.0, alpha=200
                     ),
                 )
+
+        # The final computed Hessian diagonal is marked at each inferred
+        # parameter value in Hessian mode when a finite Hessian is available.
+        if quantity == "hessian":
+            for run_label, _run_color, geometry in plot_entries:
+                hessian_diagonal = geometry.get("hessian_diagonal")
+                inferred_value = geometry.get("inferred_value")
+                if hessian_diagonal is None or inferred_value is None:
+                    continue
+                try:
+                    ix = float(inferred_value)
+                    iy = float(hessian_diagonal)
+                except (TypeError, ValueError):
+                    continue
+                if not (np.isfinite(ix) and np.isfinite(iy)):
+                    continue
+                if use_log and ix <= 0.0:
+                    continue
+                marker = self._plot_marker(
+                    plot,
+                    ix,
+                    iy,
+                    YELLOW,
+                    "d",
+                    14.0,
+                    f"{run_label} · final Hessian",
+                    edge_color="#000000",
+                    edge_width=1.5,
+                )
+                if marker is not None:
+                    marker._hessian_marker = True
 
         # Trajectory curves and guess/inferred point markers are shown only
         # for the Loss quantity.

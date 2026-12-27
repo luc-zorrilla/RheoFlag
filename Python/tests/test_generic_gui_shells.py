@@ -4377,6 +4377,141 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         window.close()
 
 
+def test_inverse_hessian_landscape_marks_computed_final_hessian():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        summary = [
+            {
+                "int_idx": 0,
+                "pass_index": 1,
+                "pass_name": "Elastic",
+                "param_keys": ["tau_b", "Sp4"],
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 1.05,
+                "Sp4_rel_error": 0.05,
+                "Sp4_initial_guess": 0.2,
+                "tau_b_true": 0.5,
+                "tau_b_inferred": 0.52,
+                "tau_b_rel_error": 0.04,
+                "tau_b_initial_guess": 0.1,
+                "converged": True,
+                # Sp4 is index 1 in this entry's param_keys.
+                "hessian": [[10.0, 1.0], [1.0, 6.5]],
+                "trajectory": {
+                    "X_global": [[0.1, 0.2], [0.52, 1.05]],
+                    "F_global": [4.0, 0.05],
+                },
+                "ext_params_list": [{}],
+                "sim_params_list": [{}],
+            },
+            {
+                "int_idx": 0,
+                "pass_index": 2,
+                "pass_name": "Coupled",
+                "param_keys": ["Sp4"],
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 0.9,
+                "converged": True,
+                "hessian": None,
+                "trajectory": {
+                    "X_global": [[0.2], [0.9]],
+                    "F_global": [3.0, 0.1],
+                },
+                "ext_params_list": [{}],
+                "sim_params_list": [{}],
+            },
+            {
+                "int_idx": 0,
+                "pass_index": 3,
+                "pass_name": "Viscous",
+                "param_keys": ["Sp4"],
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 0.8,
+                "converged": False,
+                "hessian": [[3.0]],
+                "trajectory": {
+                    "X_global": [[0.2], [0.8]],
+                    "F_global": [2.0, 0.2],
+                },
+                "ext_params_list": [{}],
+                "sim_params_list": [{}],
+            },
+            {
+                "int_idx": 0,
+                "pass_index": 4,
+                "pass_name": "Broken",
+                "param_keys": ["Sp4"],
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 0.7,
+                "converged": True,
+                "hessian": [[float("nan")]],
+                "trajectory": {
+                    "X_global": [[0.2], [0.7]],
+                    "F_global": [2.0, 0.3],
+                },
+                "ext_params_list": [{}],
+                "sim_params_list": [{}],
+            },
+        ]
+        window._populate_results({"results_summary": summary})
+        APP.processEvents()
+        scan_result = {
+            "param": "Sp4",
+            "values": [0.5, 1.0, 1.5],
+            "losses": [1.0, 0.0, 1.0],
+            "gradients": [-2.0, 0.0, 2.0],
+            "hessians": [4.0, 4.0, 4.0],
+            "center": 1.0,
+            "true_value": 1.0,
+            "spacing": "linear",
+            "bounds": [0.0, 2.0],
+        }
+        window._loss_scan_result = scan_result
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("landscape")
+        )
+        quantity_combo = window.loss_scan_quantity_combo
+        quantity_combo.setCurrentIndex(quantity_combo.findData("hessian"))
+        APP.processEvents()
+        plot = window.loss_scan_plot
+        markers = [
+            item for item in plot.items
+            if getattr(item, "_hessian_marker", False)
+        ]
+        assert len(markers) == 1
+        marker = markers[0]
+        assert _named_curves(plot, "Elastic · final Hessian") == [marker]
+        assert not _named_curves(plot, "Coupled · final Hessian")
+        assert not _named_curves(plot, "Viscous · final Hessian")
+        assert not _named_curves(plot, "Broken · final Hessian")
+        x, y = marker.getData()
+        np.testing.assert_allclose(x, [1.05])
+        np.testing.assert_allclose(y, [6.5])
+        assert marker.opts["symbol"] == "d"
+        assert marker.opts["symbolSize"] >= 14.0
+        brush = marker.opts["symbolBrush"]
+        brush_color = (
+            brush.color() if hasattr(brush, "color") else QColor(str(brush))
+        )
+        assert brush_color.name().upper() == YELLOW.upper()
+        assert marker.opts["symbolPen"].color().name().upper() == "#000000"
+
+        for quantity in ("loss", "gradient"):
+            quantity_combo.setCurrentIndex(
+                quantity_combo.findData(quantity)
+            )
+            APP.processEvents()
+            assert not any(
+                getattr(item, "_hessian_marker", False)
+                for item in plot.items
+            )
+    finally:
+        window.close()
+        APP.processEvents()
+
+
 def test_inverse_plugin_view_hooks_are_generic_and_lazy():
     created = []
 

@@ -66,6 +66,7 @@ from .theme import (
 )
 from .ui import (
     NoWheelComboBox,
+    RichTextComboBox,
     RichTextHeaderView,
     parameter_html,
     parameter_symbols_for,
@@ -870,7 +871,9 @@ class InverseWindow(QMainWindow):
             specs_by_key[str(getattr(spec, "key", ""))] = spec
         self._loss_scan_spec_by_key = specs_by_key
 
-        self.loss_scan_param_combo = NoWheelComboBox()
+        self.loss_scan_param_combo = RichTextComboBox(
+            symbols=self._parameter_symbols
+        )
         self.loss_scan_param_combo.setToolTip(md_latex(
             "Internal numeric parameter to scan around its ground-truth "
             "value. Integer $N$ and initial position $X_0$ are excluded.",
@@ -887,7 +890,13 @@ class InverseWindow(QMainWindow):
             if label != key:
                 idx = self.loss_scan_param_combo.count() - 1
                 self.loss_scan_param_combo.setItemData(
-                    idx, f"{key} — {label}", Qt.ItemDataRole.ToolTipRole
+                    idx,
+                    parameter_html(
+                        f"**`{key}`** — {label}",
+                        self._parameter_symbols,
+                        font_px=12,
+                    ),
+                    Qt.ItemDataRole.ToolTipRole,
                 )
         if self.loss_scan_param_combo.count() == 0:
             self.loss_scan_param_combo.addItem("Sp4", "Sp4")
@@ -1645,7 +1654,13 @@ class InverseWindow(QMainWindow):
         )
         plot.setLogMode(x=use_log, y=False)
         plot.setTitle("")
-        plot.setLabel("bottom", param)
+        param_latex = parameter_latex(param, self._parameter_symbols)
+        plot.setLabel(
+            "bottom",
+            parameter_html(
+                param_latex, self._parameter_symbols, font_px=14
+            ),
+        )
         plot.setLabel("left", "loss")
 
         entries = []
@@ -1662,6 +1677,7 @@ class InverseWindow(QMainWindow):
         ) is not None:
             entries.append({
                 "label": f"{param} · loss",
+                "display_label": f"{param_latex} · loss",
                 "color": curve_color,
                 "marker": "▬",
             })
@@ -1687,6 +1703,10 @@ class InverseWindow(QMainWindow):
                 entries.append({
                     "label": (
                         f"central {param}="
+                        f"{self._format_scan_value(center)}"
+                    ),
+                    "display_label": (
+                        f"central {param_latex}="
                         f"{self._format_scan_value(center)}"
                     ),
                     "color": MUTED,
@@ -1716,6 +1736,10 @@ class InverseWindow(QMainWindow):
                 "label": (
                     f"min loss {self._format_scan_value(y[best_local])} at "
                     f"{param}={self._format_scan_value(x[best_local])}"
+                ),
+                "display_label": (
+                    f"min loss {self._format_scan_value(y[best_local])} at "
+                    f"{param_latex}={self._format_scan_value(x[best_local])}"
                 ),
                 "color": marker_color,
                 "marker": "◆",
@@ -4496,21 +4520,27 @@ class InverseWindow(QMainWindow):
             marker.setDynamicRangeLimit(None)
         return curve
 
-    @staticmethod
-    def _legend_rich_text(entries):
+    def _legend_rich_text(self, entries):
         chunks = []
         for entry in entries or []:
             color = str(entry.get("color") or TEXT)
-            text = str(entry.get("label") or "")
             marker = str(entry.get("marker") or "\u25ac")
-            escaped = (
-                text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-            )
+            if entry.get("display_label"):
+                rendered = parameter_html(
+                    str(entry["display_label"]),
+                    self._parameter_symbols,
+                    font_px=13,
+                )
+            else:
+                text = str(entry.get("label") or "")
+                rendered = (
+                    text.replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                )
             chunks.append(
                 f"<span style='color:{color}; font-weight:bold;'>"
-                f"{marker}</span>&nbsp;{escaped}"
+                f"{marker}</span>&nbsp;{rendered}"
             )
         return "&nbsp;&nbsp;&nbsp; ".join(chunks)
 

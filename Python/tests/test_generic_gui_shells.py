@@ -43,6 +43,7 @@ from gui_common.theme import (
 )
 from gui_common.ui import (
     NoWheelComboBox,
+    RichTextComboBox,
     RichTextHeaderView,
     parameter_html,
 )
@@ -3187,6 +3188,15 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         assert window.loss_scan_box.title() == "Loss scan"
         assert window.loss_scan_button.text() == "Compute loss function"
         param_combo = window.loss_scan_param_combo
+        assert isinstance(param_combo, RichTextComboBox)
+        plugin_symbols = FilamentInversePlugin().parameter_symbols()
+        assert param_combo._rich_delegate.rendered_html("Sp4") == (
+            parameter_html(
+                parameter_latex("Sp4", plugin_symbols),
+                plugin_symbols,
+                font_px=13,
+            )
+        )
         params = [
             param_combo.itemData(i) for i in range(param_combo.count())
         ]
@@ -3383,7 +3393,11 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         assert window.loss_scan_button.isEnabled()
 
         plot = window.loss_scan_plot
-        assert plot.getAxis("bottom").labelText == "Sp4"
+        plugin_symbols = FilamentInversePlugin().parameter_symbols()
+        sp4_latex = parameter_latex("Sp4", plugin_symbols)
+        assert plot.getAxis("bottom").labelText == parameter_html(
+            sp4_latex, plugin_symbols, font_px=14
+        )
         assert plot.getAxis("left").labelText == "loss"
         assert list(plot.getViewBox().state["logMode"]) == [False, False]
         curves = _named_curves(plot, "Sp4 · loss")
@@ -3406,10 +3420,22 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         ]
         assert len(reference_lines) == 1
         assert reference_lines[0].value() == pytest.approx(1.0)
+        scan_entries = window._loss_scan_legend_entries
+        assert [entry["label"] for entry in scan_entries] == [
+            "Sp4 · loss",
+            "central Sp4=1",
+            "min loss 0 at Sp4=1",
+        ]
+        assert [entry["display_label"] for entry in scan_entries] == [
+            f"{sp4_latex} · loss",
+            f"central {sp4_latex}=1",
+            f"min loss 0 at {sp4_latex}=1",
+        ]
         scan_legend = window.loss_scan_legend_label.text()
-        assert "Sp4 · loss" in scan_legend
-        assert "central Sp4=1" in scan_legend
-        assert "min loss 0 at Sp4=1" in scan_legend
+        for entry in scan_entries:
+            assert parameter_html(
+                entry["display_label"], plugin_symbols, font_px=13
+            ) in scan_legend
 
         # Log-spaced positive scans enable x-log plotting.
         log_result = {

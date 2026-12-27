@@ -68,6 +68,7 @@ from .ui import (
     NoWheelComboBox,
     RichTextComboBox,
     RichTextHeaderView,
+    RichTextItemDelegate,
     parameter_html,
     parameter_symbols_for,
     parameter_text,
@@ -667,6 +668,15 @@ class InverseWindow(QMainWindow):
         self.results_table.setToolTip(
             "Select a parameter row to inspect its pass trajectory in the "
             "linked plots."
+        )
+        self._results_parameter_delegate = RichTextItemDelegate(
+            self.results_table,
+            symbols=self._parameter_symbols,
+            include_single_letter=True,
+            parameter_cell=True,
+        )
+        self.results_table.setItemDelegateForColumn(
+            0, self._results_parameter_delegate
         )
 
         self.log_edit = QTextEdit()
@@ -5031,10 +5041,23 @@ class InverseWindow(QMainWindow):
                 else (headers[col] if col < len(headers) else "")
             )
             width = header_fm.horizontalAdvance(header_text)
+            delegate = table.itemDelegateForColumn(col)
+            rich_delegate = (
+                delegate if isinstance(delegate, RichTextItemDelegate)
+                else None
+            )
             for row in range(table.rowCount()):
                 item = table.item(row, col)
                 text = item.text() if item is not None else ""
-                width = max(width, cell_fm.horizontalAdvance(text))
+                if rich_delegate is not None:
+                    width = max(
+                        width,
+                        rich_delegate.rendered_width(
+                            text, font=table.font()
+                        ),
+                    )
+                else:
+                    width = max(width, cell_fm.horizontalAdvance(text))
             table.setColumnWidth(col, int(width + 24))
 
     def _on_result_selection_changed(self):

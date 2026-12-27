@@ -45,6 +45,7 @@ from gui_common.ui import (
     NoWheelComboBox,
     RichTextComboBox,
     RichTextHeaderView,
+    RichTextItemDelegate,
     parameter_html,
 )
 from gui_common.workers import FramedSubprocessController
@@ -485,11 +486,26 @@ def test_generic_inverse_shell_uses_fake_plugin():
             "Parameter", "True", "Inferred", "Err%", "σ", "Pass",
             "Converged",
         ]
+        assert window.results_table.item(0, 0).text() == "x"
         assert [
             window.results_table.item(0, c).text() for c in range(7)
         ] == [
             "x", "2", "1.5", "25%", "0.1", "Main", "True",
         ]
+        parameter_delegate = window.results_table.itemDelegateForColumn(0)
+        assert isinstance(parameter_delegate, RichTextItemDelegate)
+        assert (
+            window.results_table.itemDelegateForColumn(1)
+            is not parameter_delegate
+        )
+        fake_symbols = window._parameter_symbols
+        assert parameter_delegate.rendered_html("x") == parameter_html(
+            parameter_latex("x", fake_symbols),
+            fake_symbols,
+            font_px=13,
+            include_single_letter=True,
+        )
+        assert "<img" in parameter_delegate.rendered_html("x")
         assert window._live_mode is False
         assert window.value_plot.titleLabel.text == ""
         assert window.loss_plot.titleLabel.text == ""
@@ -1770,15 +1786,17 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         ]
         window._populate_results({"results_summary": summary})
         APP.processEvents()
+        plugin_symbols = FilamentInversePlugin().parameter_symbols()
 
         assert window.results_table.columnCount() == 7
-        assert [
-            window.results_table.horizontalHeaderItem(c).text()
-            for c in range(7)
-        ] == [
+        cols = [
             "Parameter", "True", "Inferred", "Err%", "σ", "Pass",
             "Converged",
         ]
+        assert [
+            window.results_table.horizontalHeaderItem(c).text()
+            for c in range(7)
+        ] == cols
         rows = [
             [
                 window.results_table.item(r, c).text()
@@ -1794,13 +1812,52 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
             ["tau_b", "0.5", "0.75", "50%", "0.1",
              "Coupled", "False"],
         ]
-        # Every column is sized to the widest header/cell content.
+        # Every column is sized to the widest header/cell content; the
+        # Parameter column is measured using its rendered math width.
+        parameter_delegate = window.results_table.itemDelegateForColumn(0)
+        assert isinstance(parameter_delegate, RichTextItemDelegate)
+        assert (
+            window.results_table.itemDelegateForColumn(1)
+            is not parameter_delegate
+        )
+        for row in range(window.results_table.rowCount()):
+            raw = window.results_table.item(row, 0).text()
+            assert parameter_delegate.rendered_html(raw) == parameter_html(
+                parameter_latex(raw, plugin_symbols),
+                plugin_symbols,
+                font_px=13,
+                include_single_letter=True,
+            )
+        single_letter_html = parameter_delegate.rendered_html("A")
+        assert single_letter_html == parameter_html(
+            parameter_latex("A", plugin_symbols),
+            plugin_symbols,
+            font_px=13,
+            include_single_letter=True,
+        )
+        assert "<img" in single_letter_html
         for col in range(window.results_table.columnCount()):
             texts = [rows[row][col] for row in range(len(rows))]
-            needed = max(
-                window.results_table.fontMetrics().horizontalAdvance(text)
-                for text in texts
-            )
+            if col == 0:
+                needed = max(
+                    parameter_delegate.rendered_width(
+                        text, font=window.results_table.font()
+                    )
+                    for text in texts
+                )
+                needed = max(
+                    needed,
+                    window.results_table.horizontalHeader()
+                    .fontMetrics()
+                    .horizontalAdvance(cols[col]),
+                )
+            else:
+                needed = max(
+                    window.results_table.fontMetrics().horizontalAdvance(
+                        text
+                    )
+                    for text in texts
+                )
             assert window.results_table.columnWidth(col) >= needed
 
         assert not hasattr(window, "plot_tabs")
@@ -1815,7 +1872,6 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         assert window.loss_plot.vb.linkedView(0) is window.value_plot.vb
         assert _parameter_legend_labels(window) == ["Sp4", "tau_b"]
         assert _loss_legend_labels(window) == ["Elastic", "Coupled"]
-        plugin_symbols = FilamentInversePlugin().parameter_symbols()
         assert [
             entry["display_label"]
             for entry in window._plot_parameter_legend_entries

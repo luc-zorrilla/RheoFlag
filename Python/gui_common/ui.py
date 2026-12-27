@@ -32,7 +32,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from model_api.parameter_latex import format_parameter_text
+from model_api.parameter_latex import (
+    format_parameter_text,
+    parameter_latex,
+)
 
 from .markdown_math import md_latex
 from .theme import DISABLED, TEXT
@@ -180,12 +183,22 @@ def rich_text_width(
     *,
     font: QFont | None = None,
     font_px: int | None = None,
+    include_single_letter: bool = False,
+    parameter_cell: bool = False,
 ) -> float:
     """Measure the rendered width of parameter-aware rich text."""
     if font is None:
         font = QFont()
     px = int(font_px) if font_px is not None else _font_px(font, fallback=13)
-    html = parameter_html(str(text), symbols=symbols, font_px=px)
+    source = str(text)
+    if parameter_cell and source.strip():
+        source = parameter_latex(source.strip(), symbols)
+    html = parameter_html(
+        source,
+        symbols=symbols,
+        font_px=px,
+        include_single_letter=include_single_letter,
+    )
     if not html:
         return 0.0
     doc = QTextDocument()
@@ -210,12 +223,14 @@ class RichTextItemDelegate(QStyledItemDelegate):
         color: str = TEXT,
         font_px: int | None = None,
         include_single_letter: bool = False,
+        parameter_cell: bool = False,
     ):
         super().__init__(parent)
         self._symbols = parameter_symbols_for(symbols)
         self._color = str(color)
         self._font_px = int(font_px) if font_px is not None else None
         self._include_single_letter = bool(include_single_letter)
+        self._parameter_cell = bool(parameter_cell)
 
     def set_parameter_symbols(self, symbols) -> None:
         self._symbols = parameter_symbols_for(symbols)
@@ -223,19 +238,53 @@ class RichTextItemDelegate(QStyledItemDelegate):
         if isinstance(parent, QWidget):
             parent.update()
 
-    def rendered_html(self, text, *, font: QFont | None = None,
-                      color: str = TEXT) -> str:
+    def _rich_html(
+        self,
+        text,
+        *,
+        font: QFont | None = None,
+        color: str = TEXT,
+    ) -> str:
         font_px = (
             self._font_px
             if self._font_px is not None
             else _font_px(font, fallback=13)
         )
+        source = str(text)
+        if self._parameter_cell and source.strip():
+            source = parameter_latex(source.strip(), self._symbols)
         return parameter_html(
-            text,
+            source,
             symbols=self._symbols,
             color=color,
             font_px=font_px,
             include_single_letter=self._include_single_letter,
+        )
+
+    def rendered_html(self, text, *, font: QFont | None = None,
+                      color: str = TEXT) -> str:
+        return self._rich_html(text, font=font, color=color)
+
+    def rendered_width(
+        self,
+        text,
+        *,
+        font: QFont | None = None,
+        font_px: int | None = None,
+    ) -> float:
+        if font_px is None:
+            font_px = self._font_px
+        if font is None:
+            font = QFont()
+        if font_px is None:
+            font_px = _font_px(font, fallback=13)
+        return rich_text_width(
+            text,
+            symbols=self._symbols,
+            font=font,
+            font_px=font_px,
+            include_single_letter=self._include_single_letter,
+            parameter_cell=self._parameter_cell,
         )
 
     def _text_for_index(self, index) -> str:
@@ -265,17 +314,8 @@ class RichTextItemDelegate(QStyledItemDelegate):
         if not raw_text:
             return
         color = self._resolve_color(opt)
-        font_px = (
-            self._font_px
-            if self._font_px is not None
-            else _font_px(opt.font, fallback=13)
-        )
-        html = parameter_html(
-            raw_text,
-            symbols=self._symbols,
-            color=color,
-            font_px=font_px,
-            include_single_letter=self._include_single_letter,
+        html = self._rich_html(
+            raw_text, font=opt.font, color=color
         )
         alignment = opt.displayAlignment
         if not (

@@ -59,7 +59,9 @@ from gui_common.theme import (
     PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE,
     PURPLE,
+    SKY,
     STOP_ACTION_STYLE,
+    YELLOW,
 )
 from gui_common.ui import (
     NoWheelComboBox,
@@ -4731,6 +4733,14 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
         base_traces = returned[0]
         for row in rows:
             assert sorted(row.traces) == ["guess", "inferred", "truth"]
+        assert (
+            rows[0].curves["truth"].opts["pen"].color().name().upper()
+            == YELLOW.upper()
+        )
+        assert (
+            rows[0].curves["guess"].opts["pen"].color().name().upper()
+            == SKY.upper()
+        )
         for role_index, role in enumerate(("truth", "guess", "inferred")):
             assert rows[0].traces[role] is base_traces[role_index]
             assert rows[1].traces[role] is base_traces[3 + role_index]

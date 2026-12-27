@@ -37,22 +37,23 @@ from gui_common.plot_alignment import align_plot_axes
 from gui_common.theme import (
     AXIS_COLOR,
     BLUE,
-    GREEN,
     MUTED,
-    ORANGE,
     PLOT_BG,
     PURPLE,
+    SKY,
     TEXT,
+    YELLOW,
 )
 from gui_common.ui import NoWheelComboBox, pause_icon, play_icon
 from gui_common.workers import BackendJobController
 from model_plugins.filament.adapter import FILAMENT_SNAPSHOT_BACKEND_ENTRY
 
-TRUTH_COLOR = GREEN
-GUESS_COLOR = ORANGE
+TRUTH_COLOR = YELLOW
+GUESS_COLOR = SKY
 INFERRED_COLOR = PURPLE
-# Iteration overlays progress from blue through violet to pink.  The palette
-# deliberately avoids the green used for ground truth.
+# Iteration overlays progress from blue through violet to pink.  Ground truth
+# uses high-contrast yellow, while the initial guess uses a pre-iteration sky
+# blue matching the iteration-colour family.
 SNAPSHOT_GRADIENT = (
     BLUE,
     "#4D7CFF",

@@ -460,17 +460,17 @@ def _default_optimizer_kwargs(optimizer, bounds_builder=None) -> Dict[str, Any]:
     local = {
         "method": "L-BFGS-B",
         "jac": "3-point",
-        "options": {"ftol": 1e-8, "gtol": 1e-4, "eps": 1e-8,
+        "options": {"ftol": 1e-10, "gtol": 1e-10, "eps": 1e-8,
                     "finite_diff_rel_step": None},
     }
     basinhopping_kwargs = {
         "niter": 49, "T": 1, "stepsize": 10,
-        "stepwise_factor": 1 - 1e-16, "tol": 1e-8,
+        "stepwise_factor": 1 - 1e-16, "tol": 1e-10,
     }
     dual_annealing_kwargs = {
         "maxiter": 1000, "initial_temp": 40, "restart_temp_ratio": 1e-3,
         "visit": 2.62, "accept": -5.0, "maxfun": 10000000, "seed": None,
-        "no_local_search": False, "tol": 1e-8,
+        "no_local_search": False, "tol": 1e-10,
     }
     def _placeholder():
         if bounds_builder is not None:
@@ -490,22 +490,22 @@ def _default_optimizer_kwargs(optimizer, bounds_builder=None) -> Dict[str, Any]:
     if name == "lbfgsb_optimizer":
         return {
             "bounds": _placeholder(),
-            "options": {"maxiter": 2000, "ftol": 1e-8, "gtol": 1e-4},
+            "options": {"maxiter": 2000, "ftol": 1e-10, "gtol": 1e-10},
         }
     if name == "nelder_mead_optimizer":
         return {
             "bounds": _placeholder(),
-            "options": {"maxiter": 4000, "xatol": 1e-6, "fatol": 1e-8},
+            "options": {"maxiter": 4000, "xatol": 1e-6, "fatol": 1e-10},
         }
     if name == "powell_optimizer":
         return {
             "bounds": _placeholder(),
-            "options": {"maxiter": 2000, "xtol": 1e-6, "ftol": 1e-8},
+            "options": {"maxiter": 2000, "xtol": 1e-6, "ftol": 1e-10},
         }
     if name == "slsqp_optimizer":
         return {
             "bounds": _placeholder(),
-            "options": {"maxiter": 500, "ftol": 1e-8},
+            "options": {"maxiter": 500, "ftol": 1e-10},
         }
     # Plain scipy minimize-style: pass bounds + a couple of options
     return {"bounds": _placeholder(), "options": {"maxiter": 200}}

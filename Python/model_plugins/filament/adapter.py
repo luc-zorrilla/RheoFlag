@@ -40,10 +40,16 @@ def filament_bounds(param_keys: Sequence[str]):
 
 def filament_default_initial_guess(param_keys: Sequence[str]) -> Dict[str, float]:
     """Default starting values for inferred filament parameters."""
-    return {
-        str(p): (1e-1 if str(p).startswith("Sp") else 1.0)
-        for p in param_keys
-    }
+    defaults: Dict[str, float] = {}
+    for key in param_keys:
+        key = str(key)
+        if key == "tau_b":
+            defaults[key] = 0.0
+        elif key.startswith("Sp"):
+            defaults[key] = 1e-1
+        else:
+            defaults[key] = 1.0
+    return defaults
 
 
 def filament_pass_specs():

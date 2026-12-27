@@ -847,6 +847,18 @@ def _scipy_local_optimizer(
     F_global = []
     context_global = []
 
+    x_start = np.asarray(x0, dtype=float)
+    try:
+        f_start = float(objective(x_start))
+    except Exception:
+        f_start = np.nan
+    X_local.append(copy.deepcopy(x_start))
+    F_local.append(f_start)
+    _emit_trajectory(
+        trajectory_callback,
+        X_local, F_local, X_global, F_global, context_global,
+    )
+
     def capture(intermediate_result):
         try:
             x_value = np.asarray(intermediate_result.x, dtype=float)
@@ -866,7 +878,7 @@ def _scipy_local_optimizer(
 
     result = minimize(
         fun=objective,
-        x0=np.asarray(x0, dtype=float),
+        x0=x_start,
         method=method,
         jac=jac,
         bounds=bounds,
@@ -903,7 +915,7 @@ def lbfgsb_optimizer(
     trajectory_callback=None,
 ):
     """Local L-BFGS-B minimization with bounded finite-difference gradients."""
-    defaults = {"maxiter": 2000, "ftol": 1e-8, "gtol": 1e-4}
+    defaults = {"maxiter": 2000, "ftol": 1e-10, "gtol": 1e-10}
     defaults.update(options or {})
     return _scipy_local_optimizer(
         objective,
@@ -924,7 +936,7 @@ def nelder_mead_optimizer(
     trajectory_callback=None,
 ):
     """Local derivative-free Nelder-Mead minimization."""
-    defaults = {"maxiter": 4000, "xatol": 1e-6, "fatol": 1e-8}
+    defaults = {"maxiter": 4000, "xatol": 1e-6, "fatol": 1e-10}
     defaults.update(options or {})
     return _scipy_local_optimizer(
         objective,
@@ -945,7 +957,7 @@ def powell_optimizer(
     trajectory_callback=None,
 ):
     """Local derivative-free Powell minimization."""
-    defaults = {"maxiter": 2000, "xtol": 1e-6, "ftol": 1e-8}
+    defaults = {"maxiter": 2000, "xtol": 1e-6, "ftol": 1e-10}
     defaults.update(options or {})
     return _scipy_local_optimizer(
         objective,
@@ -966,7 +978,7 @@ def slsqp_optimizer(
     trajectory_callback=None,
 ):
     """Local SLSQP minimization respecting parameter bounds."""
-    defaults = {"maxiter": 500, "ftol": 1e-8}
+    defaults = {"maxiter": 500, "ftol": 1e-10}
     defaults.update(options or {})
     return _scipy_local_optimizer(
         objective,
@@ -1044,8 +1056,8 @@ def basinhopping_optimizer(
                 'method': 'L-BFGS-B', # Local optimization method
                 'jac': '3-point',  # Jacobian specification
                 'options':{
-                    'ftol':1e-8, 
-                    'gtol':1e-4, 
+                    'ftol':1e-10, 
+                    'gtol':1e-10, 
                     'eps': 1e-8, 
                     'finite_diff_rel_step':None,
                     }
@@ -1058,7 +1070,7 @@ def basinhopping_optimizer(
                 'niter': 49,  # Basin-hopping iterations
                 'stepsize': 5,  # Maximum step size for perturbations
                 'T': 1,  # Temperature for Metropolis acceptance
-                'tol': 1e-8,  # Early stopping tolerance --> Not in basinhopping function
+                'tol': 1e-10,  # Early stopping tolerance --> Not in basinhopping function
                 'stepwise_factor':1-1e-16, # Stepsize multiplication/division factor
             }
     
@@ -1077,8 +1089,8 @@ def basinhopping_optimizer(
         'method': 'L-BFGS-B', # Local optimization method
         'jac': '3-point',  # Jacobian specification
         'options':{
-            'ftol':1e-8,  # Functional tolerance for local minimizer
-            'gtol':1e-4,  # Gradient tolerance for local minimizer
+            'ftol':1e-10,  # Functional tolerance for local minimizer
+            'gtol':1e-10,  # Gradient tolerance for local minimizer
             'eps': 1e-8,  # ?
             'finite_diff_rel_step':None, # ?
         }
@@ -1088,7 +1100,7 @@ def basinhopping_optimizer(
         'niter': 49,  # Basin-hopping iterations
         'stepsize': 10,  # Maximum step size for perturbations
         'T': 1,  # Temperature for Metropolis acceptance
-        'tol': 1e-8,  # Early stopping tolerance
+        'tol': 1e-10,  # Early stopping tolerance
         'stepwise_factor':1 - 1e-16, # Stepsize multiplication factor per update
     }
     
@@ -1097,15 +1109,15 @@ def basinhopping_optimizer(
     T = global_minimizer_kwargs.pop('T', 1)
     stepsize = global_minimizer_kwargs.pop('stepsize', 10)
     stepwise_factor = global_minimizer_kwargs.pop('stepwise_factor', 1-1e-16)
-    tol = global_minimizer_kwargs.pop('tol', 1e-8)
+    tol = global_minimizer_kwargs.pop('tol', 1e-10)
     
     # --- Extract local minimizer parameters ---
     method = local_minimizer_kwargs.pop('method', "L-BFGS-B")
     jac = local_minimizer_kwargs.pop('jac', '3-point')
     options = local_minimizer_kwargs.pop(
         'options', {
-            'ftol':1e-8, 
-            'gtol':1e-4, 
+            'ftol':1e-10, 
+            'gtol':1e-10, 
             'eps': 1e-8, 
             'finite_diff_rel_step':None,
         })
@@ -1318,8 +1330,8 @@ def dual_annealing_optimizer(
                 'method': 'L-BFGS-B',  # Local optimization method
                 'jac': '3-point',  # Jacobian specification
                 'options':{
-                    'ftol': 1e-8, 
-                    'gtol': 1e-4, 
+                    'ftol': 1e-10, 
+                    'gtol': 1e-10, 
                     'eps': 1e-8, 
                     'finite_diff_rel_step': None,
                 }
@@ -1337,7 +1349,7 @@ def dual_annealing_optimizer(
                 'maxfun':10000000, # Soft limit for the number of objective function calls
                 'seed': None,  # Random seed for reproducibility
                 'no_local_search':False, # Whether to apply local search or not
-                'tol': 1e-8,  # Early stopping tolerance
+                'tol': 1e-10,  # Early stopping tolerance
             }
 
     Args (Transformation):
@@ -1457,7 +1469,7 @@ def dual_annealing_optimizer(
         'maxfun':10000000,
         'seed': None,
         'no_local_search':False,
-        'tol': 1e-8,
+        'tol': 1e-10,
     }
     
     # --- Extract global minimizer parameters ---
@@ -1469,15 +1481,15 @@ def dual_annealing_optimizer(
     maxfun = global_minimizer_kwargs.pop('maxfun', 10000000)
     seed = global_minimizer_kwargs.pop('seed', None)
     no_local_search = global_minimizer_kwargs.pop('no_local_search', False)
-    tol = global_minimizer_kwargs.pop('tol', 1e-8)
+    tol = global_minimizer_kwargs.pop('tol', 1e-10)
 
     # --- Set defaults for local minimizer ---
     local_minimizer_kwargs = local_minimizer_kwargs or {
         'method': 'L-BFGS-B',
         'jac': '3-point',
         'options': {
-            'ftol': 1e-8,
-            'gtol': 1e-4,
+            'ftol': 1e-10,
+            'gtol': 1e-10,
             'eps': 1e-8,
             'finite_diff_rel_step': None,
         },
@@ -2048,8 +2060,8 @@ def _refine_with_lbfgsb_tight(
         jac='3-point',
         callback=callback_lbfgsb,
         options={
-            'ftol': 1e-12,      # Very tight function tolerance
-            'gtol': 1e-6,       # Gradient tolerance
+            'ftol': 1e-10,      # Tight function tolerance
+            'gtol': 1e-10,      # Tight gradient tolerance
             'maxiter': 10000,   # High iteration limit
             'eps': 1e-8,        # Finite difference step
         },

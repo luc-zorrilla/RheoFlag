@@ -391,9 +391,15 @@ def _dense_hess_inv(hess_inv):
 
 
 def _default_loss_fn(predicted, ground_truth) -> float:
+    """Energy-normalized MSE so conditions with tiny trace amplitudes keep
+    useful loss curvature for gradient-based optimizers."""
     predicted = np.asarray(predicted, dtype=float).ravel()
     ground_truth = np.asarray(ground_truth, dtype=float).ravel()
-    return float(np.mean((predicted - ground_truth) ** 2))
+    mse = float(np.mean((predicted - ground_truth) ** 2))
+    energy = float(np.mean(ground_truth ** 2))
+    if not np.isfinite(energy) or energy <= 0.0:
+        return mse
+    return float(mse / energy)
 
 
 # ---------------------------------------------------------------------------

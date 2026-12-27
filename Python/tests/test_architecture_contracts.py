@@ -219,7 +219,7 @@ def test_default_adapter_protocol_and_policy():
     assert adapter.default_pass_specs()
     assert adapter.default_initial_guess(["Sp4", "tau_b"]) == {
         "Sp4": 0.1,
-        "tau_b": 1.0,
+        "tau_b": 0.0,
     }
     assert adapter.validate_forward_params({"dynamic": False, "N_T": 10**9}) is None
     error = adapter.validate_forward_params({"dynamic": True, "N_T": 10**9})

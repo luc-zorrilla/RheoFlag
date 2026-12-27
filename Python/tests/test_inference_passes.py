@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from scipy.optimize import Bounds, OptimizeResult, minimize
 
-from models.core import SimpleModel
+from models.core import Model, SimpleModel
 from inference.engine import InferenceEngine, InferenceResult
 from inference.passes import (
     PassSpec,
@@ -13,6 +13,7 @@ from inference.passes import (
 )
 from inference.optimizers import (
     basinhopping_optimizer,
+    dual_annealing_optimizer,
     identity_optimizer,
     lbfgsb_optimizer,
     nelder_mead_optimizer,
@@ -262,6 +263,9 @@ def test_local_optimizers_emit_cumulative_trajectory_matching_final(optimizer):
     assert res.trajectory is not None
     assert res.trajectory["X_local"]
     assert res.trajectory["F_local"]
+    np.testing.assert_allclose(
+        res.trajectory["X_local"][0], [1.0]
+    )
     assert len(res.trajectory["X_local"]) == lengths[-1]
     # The final trajectory event is the authoritative engine result.
     assert _plain_trajectory(
@@ -388,6 +392,132 @@ def test_engine_ignores_empty_trajectory_snapshots():
     assert len(trajectory_events) == 1
     assert trajectory_events[0]["trajectory"] == res.trajectory
     assert res.trajectory["X_global"] == [[1.0]]
+
+
+def test_default_loss_fn_is_energy_normalized():
+    from inference.workflow import _default_loss_fn
+
+    gt = np.array([2.0, -1.0])
+    assert _default_loss_fn(gt, gt) == 0.0
+    assert _default_loss_fn(gt * 0.5, gt) == pytest.approx(0.25)
+    assert _default_loss_fn(gt * 3.0, gt) == pytest.approx(4.0)
+    # A tiny trace amplitude keeps the same normalized mismatch curvature.
+    tiny = gt * 1e-4
+    assert _default_loss_fn(tiny * 0.5, tiny) == pytest.approx(0.25)
+    assert _default_loss_fn(np.ones_like(gt), np.zeros_like(gt)) == (
+        pytest.approx(1.0)
+    )
+
+
+def test_default_optimizer_kwargs_tighten_tolerances():
+    from inference.engine import _default_optimizer_kwargs
+
+    for optimizer in (basinhopping_optimizer, dual_annealing_optimizer):
+        kwargs = _default_optimizer_kwargs(optimizer)
+        local_options = kwargs["local_minimizer_kwargs"]["options"]
+        assert local_options["ftol"] == 1e-10
+        assert local_options["gtol"] == 1e-10
+        assert kwargs["global_minimizer_kwargs"]["tol"] == 1e-10
+    local_keys = {
+        lbfgsb_optimizer: ("ftol", "gtol"),
+        nelder_mead_optimizer: ("fatol",),
+        powell_optimizer: ("ftol",),
+        slsqp_optimizer: ("ftol",),
+    }
+    for optimizer, keys in local_keys.items():
+        options = _default_optimizer_kwargs(optimizer)["options"]
+        for key in keys:
+            assert options[key] == 1e-10
+
+
+def test_optimizer_wrappers_tighten_tolerances_by_default(monkeypatch):
+    import inference.optimizers as optimizers
+
+    captured = {}
+
+    def fake_minimize(**kwargs):
+        captured.clear()
+        captured.update(kwargs)
+        return OptimizeResult(
+            x=np.asarray(kwargs["x0"], dtype=float),
+            fun=0.0,
+            success=True,
+            message="ok",
+            nit=0,
+        )
+
+    def fake_basinhopping(**kwargs):
+        captured.clear()
+        captured.update(kwargs)
+        return OptimizeResult(
+            x=np.asarray(kwargs["x0"], dtype=float),
+            fun=0.0,
+            success=True,
+            message="ok",
+            nit=0,
+        )
+
+    monkeypatch.setattr(optimizers, "minimize", fake_minimize)
+    monkeypatch.setattr(optimizers, "basinhopping", fake_basinhopping)
+    bounds = Bounds([0.0], [2.0])
+    objective = lambda x: 0.0
+    local_keys = {
+        optimizers.lbfgsb_optimizer: ("ftol", "gtol"),
+        optimizers.nelder_mead_optimizer: ("fatol",),
+        optimizers.powell_optimizer: ("ftol",),
+        optimizers.slsqp_optimizer: ("ftol",),
+    }
+    for wrapper, keys in local_keys.items():
+        wrapper(objective, [1.0], bounds=bounds)
+        for key in keys:
+            assert captured["options"][key] == 1e-10
+
+    optimizers.basinhopping_optimizer(
+        objective, [1.0], bounds=bounds
+    )
+    local_options = captured["minimizer_kwargs"]["options"]
+    assert local_options["ftol"] == 1e-10
+    assert local_options["gtol"] == 1e-10
+    global_callback = captured["callback"]
+    assert not global_callback([1.0], 5e-9, True)
+    assert global_callback([1.0], 1e-11, True) is True
+
+
+@pytest.mark.parametrize(
+    "optimizer", [lbfgsb_optimizer, basinhopping_optimizer]
+)
+def test_tau_b_inference_from_zero_converges_for_tiny_traces(optimizer):
+    from inference.workflow import _default_loss_fn
+
+    class _TinyTauModel(Model):
+        def simulate_single(self):
+            return {
+                "value": np.array([
+                    self.int_params["tau_b"] * self.ext_params
+                ])
+            }
+
+    amplitude = 1e-4
+    engine = InferenceEngine(
+        model_class=_TinyTauModel,
+        ground_truths=[np.array([amplitude])],
+        loss_fn=_default_loss_fn,
+        ext_params_list=[amplitude],
+        sim_params_list=[None],
+        optimizer=optimizer,
+        optimizer_kwargs=None,
+        compute_hessian=False,
+        bounds_fn=lambda keys: Bounds(
+            lb=[1e-6] * len(keys), ub=[1e6] * len(keys)
+        ),
+    )
+    res = engine.run(
+        initial_guess={"tau_b": 0.0},
+        ground_truth_int_params={"tau_b": 1.0},
+        param_keys_to_infer=["tau_b"],
+    )
+    assert res.converged
+    assert res.params["tau_b"] == pytest.approx(1.0, abs=1e-3)
 
 
 if __name__ == "__main__":

@@ -2608,6 +2608,37 @@ class InverseWindow(QMainWindow):
                 best_loss = score
         return best_idx
 
+    @classmethod
+    def _initial_guess_in_segment(
+        cls, entry, segments, param_index, initial_value
+    ):
+        """Return True when the initial guess belongs to the successful local
+        optimization (or there is no trajectory yet to compare against)."""
+        if not segments:
+            return True
+        if param_index is None:
+            return False
+        trajectory = entry.get("trajectory")
+        local_idx = None
+        if isinstance(trajectory, dict):
+            local_idx = cls._best_local_segment_index(segments)
+        if local_idx is not None:
+            segment = segments[local_idx]
+        else:
+            segment = segments[0]
+        vectors = segment.get("vectors") or []
+        if not vectors:
+            return False
+        start = np.asarray(vectors[0], dtype=float).ravel()
+        if not (0 <= int(param_index) < start.size):
+            return False
+        value = float(start[int(param_index)])
+        if not np.isfinite(value):
+            return False
+        return bool(
+            np.isclose(value, float(initial_value), rtol=1e-9, atol=1e-12)
+        )
+
     @staticmethod
     def _entry_param_names(entry, param_keys):
         entry_keys = entry.get("param_keys")
@@ -2880,7 +2911,7 @@ class InverseWindow(QMainWindow):
             )
             best_local_idx = (
                 self._best_local_segment_index(segments)
-                if shade_non_best and has_global and has_local
+                if shade_non_best and has_local
                 else None
             )
             run_label = self._run_label_for(entry, run_idx)
@@ -2949,7 +2980,12 @@ class InverseWindow(QMainWindow):
                         if np.any(np.isfinite(y)):
                             top_has_data = True
                 initial_value = self._entry_initial_value(entry, param)
-                if initial_value is not None:
+                if (
+                    initial_value is not None
+                    and self._initial_guess_in_segment(
+                        entry, segments, p_idx, initial_value
+                    )
+                ):
                     if self._plot_mode == "error":
                         init_y = self._relative_error_array(
                             np.asarray([initial_value], dtype=float),

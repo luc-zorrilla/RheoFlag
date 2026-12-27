@@ -572,7 +572,7 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         assert [
             window.passes_table.cellWidget(3, c).text()
             for c in range(window.passes_table.columnCount())
-        ] == ["Sp4=0.1", "tau_b=1"]
+        ] == ["Sp4=0.1", "tau_b=0"]
         # The default inference is a two-pass elastic + viscous fit.
         assert window._table_to_passes() == [{
             "name": "Elastic",
@@ -584,7 +584,7 @@ def test_filament_inverse_gui_layout_and_single_run_button():
             "name": "Viscous",
             "params": ["tau_b"],
             "data_filter": "w0_gt_0",
-            "initial_guess": {"tau_b": pytest.approx(1.0)},
+            "initial_guess": {"tau_b": pytest.approx(0.0)},
             "fixed_params": {},
         }]
         assert window.passes_table.height() == (
@@ -1003,7 +1003,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
-            "initial_guess": {"Sp4": 0.1, "tau_b": 1.0},
+            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
             "fixed_params": {},
         }]
 
@@ -1076,7 +1076,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
-            "initial_guess": {"Sp4": 0.1, "tau_b": 1.0},
+            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
             "fixed_params": {},
         }]
         assert saved["compute_hessian"] is False
@@ -1107,7 +1107,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Viscous",
             "params": ["tau_b"],
             "data_filter": "w0_gt_0",
-            "initial_guess": {"tau_b": 1.0},
+            "initial_guess": {"tau_b": 0.0},
             "fixed_params": {},
         }]
         assert window.pass_preset_combo.findData("single_sp4") > 0
@@ -1152,7 +1152,7 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
             "name": "Single",
             "params": ["Sp4", "tau_b"],
             "data_filter": "all",
-            "initial_guess": {"Sp4": 0.1, "tau_b": 1.0},
+            "initial_guess": {"Sp4": 0.1, "tau_b": 0.0},
             "fixed_params": {},
         }
         assert window._build_config()["ground_truth_mode"] == "synthetic"
@@ -1256,7 +1256,7 @@ def test_filament_inverse_pass_initial_guess_editing_and_validation():
             "Sp4": pytest.approx(0.1)
         }
         assert window._table_to_passes()[1]["initial_guess"] == {
-            "tau_b": pytest.approx(1.0)
+            "tau_b": pytest.approx(0.0)
         }
 
         window.passes_table.cellWidget(3, 0).setText("Sp4=2.5")
@@ -1294,7 +1294,7 @@ def test_filament_inverse_pass_initial_guess_editing_and_validation():
             "Sp4": pytest.approx(0.1)
         }
         assert window._live_buffers[(0, 2)]["initial_guess"] == {
-            "tau_b": pytest.approx(1.0)
+            "tau_b": pytest.approx(0.0)
         }
     finally:
         window.close()
@@ -1595,6 +1595,81 @@ def test_filament_inverse_basinhopping_nested_segments_reset_steps():
         window.close()
 
 
+@pytest.mark.parametrize(
+    ("guess", "expect_marker"),
+    [(0.1, True), (0.2, False)],
+)
+def test_inverse_initial_marker_requires_successful_local_start(
+    guess, expect_marker
+):
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        trajectory = {
+            "X_local": [
+                np.array([[0.2], [0.4]]),
+                np.array([[0.1], [0.3]]),
+            ],
+            "F_local": [
+                np.array([8.0, 5.0]),
+                np.array([4.0, 1.0]),
+            ],
+            "X_global": [np.array([0.4]), np.array([0.3])],
+            "F_global": [5.0, 1.0],
+        }
+        window._populate_results({"results_summary": [{
+            "int_idx": 0,
+            "pass_index": 1,
+            "pass_name": "Elastic",
+            "param_keys": ["Sp4"],
+            "converged": True,
+            "Sp4_true": 1.0,
+            "Sp4_inferred": 0.3,
+            "Sp4_rel_error": 0.7,
+            "Sp4_sigma": 0.05,
+            "initial_guess": {"Sp4": guess},
+            "trajectory": trajectory,
+        }]})
+        APP.processEvents()
+        markers = _named_curves(
+            window.value_plot, "Sp4 · Elastic · initial guess"
+        )
+        assert bool(markers) is expect_marker
+        if expect_marker:
+            np.testing.assert_allclose(markers[0].getData()[0], [0.0])
+            np.testing.assert_allclose(markers[0].getData()[1], [guess])
+    finally:
+        window.close()
+
+
+def test_inverse_initial_marker_stays_for_flat_trajectory_start():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        entry = {
+            "pass_name": "Elastic",
+            "param_keys": ["Sp4"],
+            "Sp4_true": 1.0,
+            "initial_guess": {"Sp4": 0.1},
+            "trajectory": {
+                "X_global": [[0.1], [0.35]],
+                "F_global": [4.0, 1.0],
+            },
+        }
+        window._render_trajectory_entries([entry], ["Sp4"])
+        APP.processEvents()
+        markers = _named_curves(
+            window.value_plot, "Sp4 · Elastic · initial guess"
+        )
+        assert len(markers) == 1
+        np.testing.assert_allclose(markers[0].getData()[0], [0.0])
+        np.testing.assert_allclose(markers[0].getData()[1], [0.1])
+    finally:
+        window.close()
+
+
 def test_inverse_parameter_palette_is_long_and_loss_only_purple():
     assert LOSS_COLOR == PURPLE
     assert PARAMETER_PALETTE[0] == ORANGE
@@ -1782,7 +1857,8 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
         assert len(curves) == 1
         np.testing.assert_allclose(curves[0].getData()[0], [0.0, 1.0])
         np.testing.assert_allclose(curves[0].getData()[1], [0.2, 0.35])
-        assert _named_curves(
+        # The initial guess did not start the recorded local trajectory.
+        assert not _named_curves(
             window.value_plot, "Sp4 · Sp4 · initial guess"
         )
         assert not _named_curves(
@@ -1814,10 +1890,9 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
         np.testing.assert_allclose(
             err_curve.getData()[1], [0.8, 0.65]
         )
-        err_init = _named_curves(
+        assert not _named_curves(
             window.value_plot, "Sp4 · Sp4 · initial guess"
-        )[0]
-        np.testing.assert_allclose(err_init.getData()[1], [0.9])
+        )
         window.plot_mode_toggle.left_button.click()
         APP.processEvents()
 
@@ -1865,7 +1940,7 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
         np.testing.assert_allclose(
             final_curve[0].getData()[1], [0.2, 0.35]
         )
-        assert _named_curves(
+        assert not _named_curves(
             window.value_plot, "Sp4 · Sp4 · initial guess"
         )
         assert not _named_curves(

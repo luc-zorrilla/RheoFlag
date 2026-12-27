@@ -788,7 +788,14 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         assert window.experimental_box.isAncestorOf(window.combine_box)
         assert window.inference_box.isAncestorOf(window.pass_box)
         assert window.inference_box.isAncestorOf(window.opt_box)
+        assert isinstance(window.pass_box, CollapsibleGroupBox)
         assert window.pass_box.title() == "Passes"
+        assert window.pass_box.header_widget() is window.pass_preset_combo
+        assert not window.pass_box.content_widget().isAncestorOf(
+            window.pass_preset_combo
+        )
+        assert window.pass_preset_combo.parentWidget() is window.pass_box
+        assert window.pass_preset_combo.isVisible()
         assert window.combine_box.title() == "External-Simulation combination"
         assert window.ext_batch_toggle.left_button.text() == "Product"
         assert window.ext_batch_toggle.right_button.text() == "Rows"
@@ -3523,6 +3530,14 @@ def test_inverse_top_level_panels_are_collapsible():
             window.true_panel.group_box("Internal parameters"),
             CollapsibleGroupBox,
         )
+        window.pass_box.set_collapsed(True)
+        APP.processEvents()
+        assert window.pass_box.is_collapsed()
+        assert not window.pass_preset_combo.isVisible()
+        window.pass_box.set_collapsed(False)
+        APP.processEvents()
+        assert not window.pass_box.is_collapsed()
+        assert window.pass_preset_combo.isVisible()
 
         changed = []
         window.true_panel.valueChanged.connect(changed.append)

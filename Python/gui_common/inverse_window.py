@@ -372,14 +372,12 @@ class InverseWindow(QMainWindow):
         inference_layout.setSpacing(4)
 
         # Passes
-        self.pass_box = QGroupBox("Passes")
+        self.pass_box = CollapsibleGroupBox("Passes")
         pass_box = self.pass_box
-        pass_layout = QVBoxLayout(pass_box)
-        pass_layout.setContentsMargins(6, 4, 6, 4)
+        pass_layout = pass_box.content_layout()
+        pass_layout.setContentsMargins(0, 0, 0, 0)
         pass_layout.setSpacing(4)
 
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(6)
         self.pass_preset_combo = NoWheelComboBox()
         self.pass_preset_combo.setMinimumHeight(28)
         self.pass_preset_combo.addItem("Load preset...", None)
@@ -408,9 +406,11 @@ class InverseWindow(QMainWindow):
             "Load a named inference-pass preset into the editable table.",
             font_px=12,
         ))
-        preset_row.addWidget(self.pass_preset_combo, 1)
+        self.pass_preset_combo.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
+        pass_box.set_header_widget(self.pass_preset_combo)
         self.pass_load_preset_combo = self.pass_preset_combo
-        pass_layout.addLayout(preset_row)
 
         self.passes_table = QTableWidget(5, 0)
         self.passes_table.setVerticalHeaderLabels([
@@ -2645,6 +2645,9 @@ class InverseWindow(QMainWindow):
         table.setFixedHeight(height)
         pass_box = getattr(self, "pass_box", None)
         if pass_box is not None and pass_box.layout() is not None:
+            content_layout = getattr(pass_box, "content_layout", None)
+            if callable(content_layout):
+                content_layout().activate()
             pass_box.layout().activate()
             pass_box.setFixedHeight(pass_box.sizeHint().height())
 

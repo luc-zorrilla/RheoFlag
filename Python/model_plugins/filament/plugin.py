@@ -133,6 +133,24 @@ class FilamentForwardPlugin:
             / "tip_compression.py"
         )
 
+    def forward_presets(self):
+        params = FORWARD_SCHEMA.default_values()
+        methods = self.initial_solver_methods()
+        return {
+            "default_static": {
+                "label": "Default (static)",
+                "params": dict(params),
+                "dynamic": False,
+                "solver_methods": dict(methods),
+            },
+            "default_dynamic": {
+                "label": "Default (dynamic)",
+                "params": dict(params),
+                "dynamic": True,
+                "solver_methods": dict(methods),
+            },
+        }
+
     # ------------------------------------------------------------- controls
     def configure_panel(self, host, panel):
         host.mode_control = SimulationModeControl()
@@ -1541,10 +1559,25 @@ class FilamentInversePlugin:
 
     # ------------------------------------------------------------------ presets
     def ground_truth_presets(self):
+        defaults = dict(self.true_panel_schema.default_values())
+        batch_truth = dict(defaults)
+        batch_truth["tau_b"] = 1.0
+        return {
+            "default": {
+                "label": "Default true parameters",
+                "true_params": defaults,
+            },
+            "batch": {
+                "label": "tau_b = 1",
+                "true_params": batch_truth,
+            },
+        }
+
+    def experimental_presets(self):
         psi = 0.5 * math.pi
         return {
             "simple": {
-                "label": "Simple (single static condition)",
+                "label": "Simple static condition",
                 "ext_batch_mode": "product",
                 "ext_param_ranges": {
                     "A": [1e-3],
@@ -1563,8 +1596,7 @@ class FilamentInversePlugin:
                 "combine_mode": "one_to_one",
             },
             "batch": {
-                "label": "Batch (tau_b = 1; w0 = 0, 1)",
-                "true_params": {"tau_b": 1.0},
+                "label": "Batch (two conditions)",
                 "ext_batch_mode": "rows",
                 "ext_param_ranges": {},
                 "ext_param_rows": [
@@ -1591,12 +1623,73 @@ class FilamentInversePlugin:
             },
         }
 
+    def _inference_parameter_preset(self, passes):
+        return {
+            "passes": [dict(p) for p in passes],
+            "optimizer": "basinhopping_optimizer",
+            "optimizer_kwargs": None,
+            "compute_hessian": True,
+        }
+
+    def inference_parameter_presets(self):
+        pass_presets = self.pass_presets()
+        presets = {
+            "two_pass": ("Default (two-pass)", "two_pass"),
+            "single_sp4": ("Single pass (Sp4)", "single_sp4"),
+            "single_pass": (
+                "Single pass (all parameters)", "single_pass"
+            ),
+        }
+        out = {}
+        for key, (label, pass_key) in presets.items():
+            payload = self._inference_parameter_preset(
+                pass_presets[pass_key]
+            )
+            payload["label"] = label
+            out[key] = payload
+        return out
+
+    def inverse_presets(self):
+        default_cfg = self.default_config().to_dict()
+        default_cfg["label"] = "Default (batch, two-pass)"
+
+        simple_cfg = self.default_config().to_dict()
+        simple_cfg["label"] = "Simple static (one-pass, Sp4)"
+        truth = self.ground_truth_presets()["default"]["true_params"]
+        simple_cfg["true_params"] = dict(truth)
+        simple_cfg["initial_kind"] = str(
+            truth.get("initial_kind", "Straight")
+        )
+        experimental = self.experimental_presets()["simple"]
+        for kind in ("ext", "sim"):
+            simple_cfg[f"{kind}_batch_mode"] = experimental[
+                f"{kind}_batch_mode"
+            ]
+            simple_cfg[f"{kind}_param_ranges"] = {
+                key: list(values)
+                for key, values in experimental[
+                    f"{kind}_param_ranges"
+                ].items()
+            }
+            simple_cfg[f"{kind}_param_rows"] = [
+                dict(row) for row in experimental[f"{kind}_param_rows"]
+            ]
+        simple_cfg["combine_mode"] = experimental["combine_mode"]
+        simple_cfg["passes"] = [
+            dict(p) for p in self.pass_presets()["single_sp4"]
+        ]
+        return {
+            "default": default_cfg,
+            "simple_static": simple_cfg,
+        }
+
     def default_config(self):
         from inference.inverse_gui.schema import InferenceConfig
 
-        preset = self.ground_truth_presets()["batch"]
+        preset = self.experimental_presets()["batch"]
+        truth = self.ground_truth_presets()["batch"]["true_params"]
         true_vals = self.true_panel_schema.default_values()
-        true_vals.update(preset.get("true_params") or {})
+        true_vals.update(truth)
         return InferenceConfig(
             true_params=true_vals,
             initial_kind=str(true_vals.get("initial_kind", "Straight")),

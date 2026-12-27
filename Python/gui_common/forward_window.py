@@ -11,7 +11,6 @@ import pyqtgraph as pg
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -35,6 +34,7 @@ from .custom_script import (
     run_compression_isolated,
     run_compression_isolated_with_metadata,
 )
+from .load_menu import LoadMenuButton
 from .markdown_math import math_html, md_latex
 from .parameter_panel import ParameterPanel
 from .plot_settings import (
@@ -71,7 +71,6 @@ from .theme import (
     TEXT,
 )
 from .ui import (
-    NoWheelComboBox,
     PlotTextCache,
     TraceLegendSample as _TraceLegendSample,
     clear_curve as _shared_clear_curve,
@@ -108,6 +107,11 @@ class ForwardWindow(QMainWindow):
         self._transform_entries = {}
         self._transform_results = {}
         self._transform_session_counter = 0
+        self._current_view = str(
+            getattr(self.plugin, "default_view", "") or ""
+        )
+        self._output_menu_items = []
+        self._output_menu_actions = {}
         initial_methods = getattr(self.plugin, "initial_solver_methods", None)
         self._solver_methods = (
             dict(initial_methods()) if callable(initial_methods) else {}
@@ -154,6 +158,7 @@ class ForwardWindow(QMainWindow):
             self._update_export_actions()
             self._sync_play_button()
             self._set_simulate_idle()
+        self._sync_view_modes()
         default_view = str(getattr(self.plugin, "default_view", "") or "")
         self._apply_view_layout(default_view, force=True)
         self._prepare_plot_settings_for_view(default_view)
@@ -209,10 +214,24 @@ class ForwardWindow(QMainWindow):
         bottom_actions.setSpacing(4)
         self.reset_button = QPushButton("Reset")
         self.save_preset_button = QPushButton("Save")
-        self.load_preset_button = QPushButton("Load")
+        self.load_preset_button = LoadMenuButton(
+            self,
+            tooltip=md_latex(
+                "Load a built-in forward preset or a saved forward JSON "
+                "preset (parameter values, simulation mode, solver "
+                "selections, the initial position vector and persistent "
+                "script references).",
+                font_px=13,
+            ),
+        )
         self.reset_button.setMinimumHeight(24)
         self.save_preset_button.setMinimumHeight(24)
+        self.load_preset_button.setMinimumWidth(0)
+        self.load_preset_button.setMaximumWidth(16777215)
         self.load_preset_button.setMinimumHeight(24)
+        self.load_preset_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         self.reset_button.setToolTip(md_latex(
             "Reset parameter values, **Static | Dynamic** mode, both solver "
             "method defaults and initial-position controls without changing "
@@ -224,12 +243,22 @@ class ForwardWindow(QMainWindow):
             "the full initial position vector to JSON",
             font_px=13,
         ))
-        self.load_preset_button.setToolTip(md_latex(
-            "Load parameter values, simulation mode, solver selections, the "
-            "initial position vector and persistent script references from "
-            "JSON",
-            font_px=13,
-        ))
+        presets_hook = getattr(self.plugin, "forward_presets", None)
+        presets = {}
+        if callable(presets_hook):
+            try:
+                presets = dict(presets_hook() or {})
+            except Exception:
+                presets = {}
+        for preset_key, preset in presets.items():
+            preset = dict(preset or {})
+            label = str(preset.get("label", preset_key))
+            self.load_preset_button.add_item(
+                label,
+                lambda k=str(preset_key): self._apply_forward_preset(k),
+            )
+        self.load_preset_button.add_browse(self._load_preset)
+        self.load_preset_menu = self.load_preset_button.menu()
         bottom_actions.addWidget(self.reset_button, 1)
         bottom_actions.addWidget(self.save_preset_button, 1)
         bottom_actions.addWidget(self.load_preset_button, 1)
@@ -247,25 +276,24 @@ class ForwardWindow(QMainWindow):
         control_bar.addWidget(_rich_label(
             "**Output Transformation:**", font_px=13
         ))
-        self.view_mode = NoWheelComboBox()
-        self.view_mode.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToContents
-        )
-        self.view_mode.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-        )
-        self.view_mode.setCurrentText(
-            str(getattr(self.plugin, "default_view", "") or "")
-        )
         tooltip = getattr(
             self.plugin,
             "view_selector_tooltip",
             "Choose what is drawn in the plot area. Loaded transformation "
             "scripts also appear here.",
         )
-        self.view_mode.setToolTip(md_latex(tooltip, font_px=13))
+        self.output_load_button = LoadMenuButton(
+            self,
+            tooltip=md_latex(
+                f"{tooltip} Use **Browse files…** to load and immediately "
+                "apply a transformation/compression script. Scripts with "
+                "`SCRIPT_NAME` and `SCRIPT_SAVE = True` are copied into "
+                "the project for future sessions.",
+                font_px=13,
+            ),
+        )
         self._update_view_mode_width()
-        control_bar.addWidget(self.view_mode)
+        control_bar.addWidget(self.output_load_button)
         create_controls = getattr(self.plugin, "create_view_controls", None)
         if callable(create_controls):
             create_controls(self, control_bar)
@@ -278,15 +306,6 @@ class ForwardWindow(QMainWindow):
             self._open_plot_settings
         )
         control_bar.addWidget(self.plot_settings_button)
-        self.output_load_button = QPushButton("Load")
-        self.output_load_button.setToolTip(md_latex(
-            "Load and immediately apply a transformation/compression script "
-            "for the current trace. Scripts with `SCRIPT_NAME` and "
-            "`SCRIPT_SAVE = True` are copied into the project for future "
-            "sessions.",
-            font_px=13,
-        ))
-        control_bar.addWidget(self.output_load_button)
         right_layout.addLayout(control_bar)
 
         # Playback row: icon-only play/pause on the left, time slider, time
@@ -525,14 +544,9 @@ class ForwardWindow(QMainWindow):
         self.reset_button.clicked.connect(self._reset_all)
         self.play_button.clicked.connect(self._toggle_play)
         self.frame_slider.valueChanged.connect(self._on_scrub)
-        self.view_mode.currentIndexChanged.connect(self._on_view_changed)
-        self.output_load_button.clicked.connect(
-            self._load_transformation_script
-        )
         self.speed_edit.editingFinished.connect(self._apply_speed_input)
         self.speed_edit.returnPressed.connect(self._apply_speed_input)
         self.save_preset_button.clicked.connect(self._save_preset)
-        self.load_preset_button.clicked.connect(self._load_preset)
         self.import_trace_button.clicked.connect(self._import_trace)
         self.export_trace_button.clicked.connect(self._export_trace)
         self.export_plot_button.clicked.connect(self._export_plot)
@@ -579,69 +593,81 @@ class ForwardWindow(QMainWindow):
         return default
 
     def _current_view_key(self) -> str:
-        data = self.view_mode.currentData()
-        if isinstance(data, str) and data:
-            return data
-        text = self.view_mode.currentText()
-        for key, entry in self._transform_entries.items():
-            if entry["label"] == text:
-                return key
-        return text
+        if self._current_view:
+            return self._current_view
+        return self._default_view_key()
 
     def _set_view_key(self, key: str) -> bool:
-        idx = self.view_mode.findData(key)
-        if idx < 0:
-            idx = self.view_mode.findText(key)
-        if idx < 0:
+        key = str(key)
+        if key not in self._available_view_modes():
             return False
-        self.view_mode.blockSignals(True)
-        try:
-            self.view_mode.setCurrentIndex(idx)
-        finally:
-            self.view_mode.blockSignals(False)
+        self._current_view = key
+        self._update_output_menu_checks()
         return True
 
     def _update_view_mode_width(self):
-        """Size the output-transformation dropdown to its widest entry."""
-        width = max(70, self.view_mode.sizeHint().width())
-        self.view_mode.setFixedWidth(width)
+        """Size the output Load menu button to fit its label."""
+        self.output_load_button._fit_text()
+
+    def _rebuild_output_menu(self, items):
+        self._output_menu_items = list(items)
+        self._output_menu_actions = {}
+        self.output_load_button.clear_items()
+        current = self._current_view_key()
+        for key, label in self._output_menu_items:
+            action = self.output_load_button.add_item(
+                label,
+                lambda k=str(key): self._select_output_view(k),
+                checkable=True,
+                checked=(key == current),
+            )
+            self._output_menu_actions[key] = action
+        self.output_load_button.add_browse(
+            self._load_transformation_script
+        )
+
+    def _update_output_menu_checks(self):
+        current = self._current_view_key()
+        for key, action in self._output_menu_actions.items():
+            try:
+                action.setChecked(key == current)
+            except RuntimeError:
+                pass
+
+    def _select_output_view(self, key: str) -> bool:
+        if not self._set_view_key(key):
+            return False
+        self._on_view_changed()
+        return True
 
     def _sync_view_modes(self):
-        """Keep the output-view selector in sync with trace and scripts.
+        """Keep the output-view menu in sync with trace and scripts.
 
         Returns the fallback mode if the current selection had to be removed.
         """
         specs = self._available_view_specs()
         desired_keys = [key for key, _label in specs]
-        desired_items = [(label, key) for key, label in specs]
-        existing_items = [
-            (self.view_mode.itemText(idx), self.view_mode.itemData(idx))
-            for idx in range(self.view_mode.count())
-        ]
-        if existing_items == desired_items:
+        desired_items = [(key, label) for key, label in specs]
+        if desired_items == self._output_menu_items:
+            self._update_output_menu_checks()
             self._update_view_mode_width()
             return None
         current = self._current_view_key()
         fallback = None
         default_view = self._default_view_key()
-        self.view_mode.blockSignals(True)
-        try:
-            self.view_mode.clear()
-            for label, key in desired_items:
-                self.view_mode.addItem(label, key)
-            if current in desired_keys:
-                self.view_mode.setCurrentIndex(desired_keys.index(current))
+        if current in desired_keys:
+            new_key = current
+        else:
+            if default_view in desired_keys:
+                new_key = default_view
+            elif desired_keys:
+                new_key = desired_keys[0]
             else:
-                if default_view in desired_keys:
-                    self.view_mode.setCurrentIndex(
-                        desired_keys.index(default_view)
-                    )
-                elif desired_keys:
-                    self.view_mode.setCurrentIndex(0)
-                if current:
-                    fallback = default_view
-        finally:
-            self.view_mode.blockSignals(False)
+                new_key = ""
+            if current:
+                fallback = default_view or new_key
+        self._current_view = new_key
+        self._rebuild_output_menu(desired_items)
         self._update_view_mode_width()
         return fallback
 
@@ -1071,35 +1097,79 @@ class ForwardWindow(QMainWindow):
                 payload = json.load(f)
             if not isinstance(payload, dict):
                 raise ValueError("Preset JSON must contain an object.")
-            params = payload.get("params")
-            if not isinstance(params, dict):
+            fmt = payload.get("format")
+            if isinstance(fmt, str) and fmt.startswith("rheoflag.inverse."):
+                raise ValueError(
+                    "This is a panel-specific inverse JSON file, not a "
+                    "forward preset."
+                )
+            if not isinstance(payload.get("params"), dict):
                 raise ValueError("Preset JSON must contain a 'params' object.")
         except Exception as exc:
             QMessageBox.critical(self, "Load preset error", str(exc))
             return
+        self._apply_preset_payload(
+            payload,
+            f"Preset loaded from `{Path(filename).name}`.",
+        )
 
+    def _apply_forward_preset(self, key):
+        presets_hook = getattr(self.plugin, "forward_presets", None)
+        presets = {}
+        if callable(presets_hook):
+            try:
+                presets = dict(presets_hook() or {})
+            except Exception:
+                presets = {}
+        preset = presets.get(str(key))
+        if not isinstance(preset, dict):
+            self._show_status(
+                f"Unknown forward preset `{key}`.", 5000
+            )
+            return False
+        payload = dict(preset)
+        label = str(payload.pop("label", key))
+        return self._apply_preset_payload(
+            payload,
+            f"Loaded forward preset: **{label}**",
+        )
+
+    def _apply_preset_payload(self, payload, success_message):
+        params = payload.get("params") if isinstance(payload, dict) else None
+        if not isinstance(params, dict):
+            self._show_status(
+                "Preset JSON must contain a 'params' object.", 6000
+            )
+            return False
         params = dict(params)
         restore_hook = getattr(self.plugin, "restore_preset_state", None)
-        if callable(restore_hook):
-            restore_hook(self, payload, params)
-        else:
-            self.panel.set_values(params, emit=False)
-            self._apply_solver_choices()
-            self._update_static_controls()
-        transform_key = None
-        transform_ref = payload.get("transformation_script")
-        if transform_ref:
-            transform_key = self._ensure_transform_entry_for_reference(
-                transform_ref
+        try:
+            if callable(restore_hook):
+                restore_hook(self, payload, params)
+            else:
+                self.panel.set_values(params, emit=False)
+                self._apply_solver_choices()
+                self._update_static_controls()
+            transform_key = None
+            transform_ref = payload.get("transformation_script")
+            if transform_ref:
+                transform_key = self._ensure_transform_entry_for_reference(
+                    transform_ref
+                )
+            if not callable(restore_hook):
+                self._update_static_controls()
+            self._on_params_changed()
+            if transform_key is not None:
+                self._sync_view_modes()
+                self._set_view_key(transform_key)
+                self._on_view_changed()
+        except Exception as exc:
+            error_text = str(exc).replace("`", "'")
+            self._show_status(
+                f"Could not apply preset: {error_text[:300]}", 8000
             )
-        if not callable(restore_hook):
-            self._update_static_controls()
-        self._on_params_changed()
-        if transform_key is not None:
-            self._sync_view_modes()
-            self._set_view_key(transform_key)
-            self._on_view_changed()
-        msg = f"Preset loaded from `{Path(filename).name}`."
+            return False
+        msg = str(success_message)
         error, notice = self._initial_feedback()
         if error:
             error_text = str(error).replace("`", "'")
@@ -1111,6 +1181,7 @@ class ForwardWindow(QMainWindow):
         else:
             timeout = 5000
         self._show_status(msg, timeout)
+        return True
 
     def _import_trace(self):
         filename, _ = QFileDialog.getOpenFileName(

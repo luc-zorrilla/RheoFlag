@@ -37,22 +37,24 @@ from gui_common.plot_alignment import align_plot_axes
 from gui_common.theme import (
     AXIS_COLOR,
     BLUE,
+    BORDER,
     MUTED,
+    ORANGE,
     PLOT_BG,
     PURPLE,
     SKY,
+    SURFACE,
     TEXT,
-    YELLOW,
 )
 from gui_common.ui import NoWheelComboBox, pause_icon, play_icon
 from gui_common.workers import BackendJobController
 from model_plugins.filament.adapter import FILAMENT_SNAPSHOT_BACKEND_ENTRY
 
-TRUTH_COLOR = YELLOW
+TRUTH_COLOR = ORANGE
 GUESS_COLOR = SKY
 INFERRED_COLOR = PURPLE
 # Iteration overlays progress from blue through violet to pink.  Ground truth
-# uses high-contrast yellow, while the initial guess uses a pre-iteration sky
+# uses thick orange, while the initial guess uses a pre-iteration sky
 # blue matching the iteration-colour family.
 SNAPSHOT_GRADIENT = (
     BLUE,
@@ -1166,7 +1168,7 @@ class FilamentInverseRow(QWidget):
 
         self.curves = {}
         curve_specs = (
-            ("truth", TRUTH_COLOR, 3.0),
+            ("truth", TRUTH_COLOR, 4.5),
             ("guess", GUESS_COLOR, 2.0),
             ("inferred", INFERRED_COLOR, 2.5),
         )
@@ -1175,13 +1177,21 @@ class FilamentInverseRow(QWidget):
                 [],
                 [],
                 pen=pg.mkPen(color, width=width),
-                name=role,
             )
             curve._trace_role = "standard"
             self.curves[role] = curve
         self.truth_curve = self.curves["truth"]
         self.guess_curve = self.curves["guess"]
         self.inferred_curve = self.curves["inferred"]
+        self.legend = self.plot.addLegend(
+            offset=(8, 8),
+            brush=pg.mkBrush(SURFACE),
+            pen=pg.mkPen(BORDER),
+            labelTextColor=TEXT,
+        )
+        self.legend.addItem(self.truth_curve, "Truth")
+        self.legend.addItem(self.guess_curve, "Guess")
+        self.legend.addItem(self.inferred_curve, "Inferred")
 
     # -- trace installation / geometry -----------------------------------
     def set_alignment_callback(self, callback) -> None:
@@ -1424,7 +1434,6 @@ class FilamentInverseRow(QWidget):
             [],
             [],
             pen=pg.mkPen(color, width=2.0),
-            name=str(name),
         )
         curve._trace_role = "standard"
         curve._snapshot_key = key

@@ -72,6 +72,12 @@ LOSS_PALETTE = [
     LOSS_AZURE, LOSS_SEAFOAM, LOSS_TANGERINE, LOSS_PERIWINKLE,
 ]
 
+# Loss-vs-parameter pass traces start with orange so they stand apart from the
+# purple scan curve.
+SCAN_PASS_PALETTE = [
+    ORANGE, BLUE, GREEN, PINK, YELLOW, LILAC, CYAN, RED,
+]
+
 # Plot series cycle: orange/purple/blue/gold/teal/pink/lilac/cyan.
 PALETTE = [
     ORANGE, PURPLE, BLUE, YELLOW,

@@ -33,11 +33,9 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtWidgets import QMenu
 
 from model_api.parameter_latex import parameter_latex
 from model_api.schema import ParameterSchema
@@ -65,8 +63,13 @@ from .plot_settings import (
 )
 from .theme import (
     AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG,
-    LOSS_PALETTE, PARAMETER_PALETTE,
+    LOSS_PALETTE, PARAMETER_PALETTE, SCAN_PASS_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
+)
+from .load_menu import (
+    LoadMenuButton,
+    make_load_save_widget,
+    make_save_button,
 )
 from .ui import (
     NoWheelComboBox,
@@ -105,6 +108,25 @@ class InverseWindow(QMainWindow):
 
     _PLOT_PARAM_KEY = "trajectory::parameters"
     _PLOT_LOSS_KEY = "trajectory::loss"
+    _SECTION_FORMATS = {
+        "ground_truth": "rheoflag.inverse.ground_truth.v1",
+        "experimental": "rheoflag.inverse.experimental_parameters.v1",
+        "inference": "rheoflag.inverse.inference_parameters.v1",
+        "passes": "rheoflag.inverse.passes.v1",
+    }
+    _SECTION_TITLES = {
+        "ground_truth": "Ground truth",
+        "experimental": "Experimental parameters",
+        "inference": "Inference parameters",
+        "passes": "Passes",
+    }
+    _SECTION_HOOKS = {
+        "ground_truth": "ground_truth_presets",
+        "experimental": "experimental_presets",
+        "inference": "inference_parameter_presets",
+        "passes": "pass_presets",
+        "inverse": "inverse_presets",
+    }
 
     def __init__(self, plugin=None):
         super().__init__()
@@ -203,6 +225,84 @@ class InverseWindow(QMainWindow):
         self._set_run_idle()
 
     # ------------------------------------------------------------------ UI
+    def _preset_catalog(self, section):
+        hook = getattr(self.plugin, self._SECTION_HOOKS[section], None)
+        raw = {}
+        if callable(hook):
+            try:
+                raw = hook() or {}
+            except Exception:
+                raw = {}
+        if not isinstance(raw, dict):
+            return {}
+        if section == "passes":
+            return {
+                str(key): [
+                    dict(spec) for spec in (value or [])
+                    if isinstance(spec, dict)
+                ]
+                for key, value in raw.items()
+            }
+        return {
+            str(key): dict(value or {})
+            for key, value in raw.items()
+            if isinstance(value, dict)
+        }
+
+    def _preset_menu_items(self, section):
+        catalog = self._preset_catalog(section)
+        if section == "passes":
+            hook = getattr(self.plugin, "pass_preset_options", None)
+            options = []
+            if callable(hook):
+                try:
+                    options = list(hook() or ())
+                except Exception:
+                    options = []
+            items = [
+                (str(label), str(key))
+                for label, key in options
+                if key is not None and str(key) in catalog
+            ]
+            if items:
+                return items
+            return [
+                (str(key).replace("_", " ").title(), str(key))
+                for key in catalog
+            ]
+        return [
+            (str(preset.get("label", key)), str(key))
+            for key, preset in catalog.items()
+        ]
+
+    def _make_section_header_controls(self, section, tooltip):
+        title = self._SECTION_TITLES[section]
+        load_button = LoadMenuButton(
+            self, tooltip=md_latex(tooltip, font_px=12)
+        )
+        actions = {}
+        for label, key in self._preset_menu_items(section):
+            actions[key] = load_button.add_item(
+                label,
+                lambda k=key, s=section: self._apply_section_preset(s, k),
+            )
+        load_button.add_browse(
+            lambda s=section: self._browse_section_preset(s)
+        )
+        save_button = make_save_button(
+            self,
+            tooltip=md_latex(
+                f"Save the current {title.lower()} to a JSON file.",
+                font_px=12,
+            ),
+        )
+        save_button.clicked.connect(
+            lambda _checked=False, s=section:
+            self._save_section_preset(s)
+        )
+        widget = make_load_save_widget(load_button, save_button)
+        return widget, load_button, save_button, actions
+
     def _build_ui(self):
         pg.setConfigOptions(antialias=True, background=PLOT_BG, foreground=TEXT)
         specs_hook = getattr(self.plugin, "result_view_specs", None)
@@ -266,48 +366,19 @@ class InverseWindow(QMainWindow):
         gt_layout.setContentsMargins(0, 0, 0, 0)
         gt_layout.setSpacing(4)
 
-        # Ground-truth batch presets (compact QToolButton + QMenu) in the
-        # panel header so they remain beside the Ground truth title.
-        self.gt_preset_button = QToolButton()
-        self.gt_preset_button.setText("Load preset")
-        self.gt_preset_button.setMinimumHeight(26)
-        self.gt_preset_button.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        # Ground-truth presets and file I/O in the panel header.
+        (
+            gt_header,
+            self.gt_preset_button,
+            self.gt_save_button,
+            self.gt_preset_actions,
+        ) = self._make_section_header_controls(
+            "ground_truth",
+            "Load a built-in ground-truth preset or a ground-truth JSON "
+            "file, or save the current ground-truth values.",
         )
-        self.gt_preset_button.setPopupMode(
-            QToolButton.ToolButtonPopupMode.InstantPopup
-        )
-        self.gt_preset_menu = QMenu(self.gt_preset_button)
-        self.gt_preset_actions = {}
-        presets_hook = getattr(self.plugin, "ground_truth_presets", None)
-        gt_presets = {}
-        if callable(presets_hook):
-            try:
-                gt_presets = dict(presets_hook() or {})
-            except Exception:
-                gt_presets = {}
-        for preset_key, preset in gt_presets.items():
-            preset = dict(preset or {})
-            action = self.gt_preset_menu.addAction(
-                str(preset.get("label", preset_key))
-            )
-            action.triggered.connect(
-                lambda _checked=False, k=str(preset_key):
-                self._apply_ground_truth_preset(k)
-            )
-            self.gt_preset_actions[str(preset_key)] = action
-        self.gt_preset_button.setMenu(self.gt_preset_menu)
-        self.gt_preset_button.setEnabled(bool(self.gt_preset_actions))
-        self.gt_preset_button.setToolTip(md_latex(
-            "Load a built-in ground-truth batch preset (external and "
-            "simulation batches plus combination mode).",
-            font_px=12,
-        ))
-        button_fm = self.gt_preset_button.fontMetrics()
-        self.gt_preset_button.setFixedWidth(
-            int(button_fm.horizontalAdvance("Load preset") + 22)
-        )
-        gt_box.set_header_widget(self.gt_preset_button)
+        self.gt_preset_menu = self.gt_preset_button.menu()
+        gt_box.set_header_widget(gt_header)
 
         factories_hook = getattr(self.plugin, "widget_factories", None)
         widget_factories = (
@@ -338,6 +409,18 @@ class InverseWindow(QMainWindow):
 
         # ---------- Experimental parameters ----------
         self.experimental_box = CollapsibleGroupBox("Experimental Parameters")
+        (
+            experimental_header,
+            self.experimental_load_button,
+            self.experimental_save_button,
+            self.experimental_preset_actions,
+        ) = self._make_section_header_controls(
+            "experimental",
+            "Load an experimental preset or JSON file for the external and "
+            "simulation batches and their combination mode, or save the "
+            "current batch settings.",
+        )
+        self.experimental_box.set_header_widget(experimental_header)
         experimental_layout = self.experimental_box.content_layout()
         experimental_layout.setContentsMargins(0, 0, 0, 0)
         experimental_layout.setSpacing(4)
@@ -396,6 +479,17 @@ class InverseWindow(QMainWindow):
 
         # ---------- Inference parameters ----------
         self.inference_box = CollapsibleGroupBox("Inference Parameters")
+        (
+            inference_header,
+            self.inference_load_button,
+            self.inference_save_button,
+            self.inference_preset_actions,
+        ) = self._make_section_header_controls(
+            "inference",
+            "Load an inference-parameter preset (passes, optimizer and "
+            "Hessian settings) or save the current settings to JSON.",
+        )
+        self.inference_box.set_header_widget(inference_header)
         inference_layout = self.inference_box.content_layout()
         inference_layout.setContentsMargins(0, 0, 0, 0)
         inference_layout.setSpacing(4)
@@ -403,43 +497,20 @@ class InverseWindow(QMainWindow):
         # Passes
         self.pass_box = CollapsibleGroupBox("Passes")
         pass_box = self.pass_box
+        (
+            pass_header,
+            self.pass_load_button,
+            self.pass_save_button,
+            self.pass_preset_actions,
+        ) = self._make_section_header_controls(
+            "passes",
+            "Load a named inference-pass preset into the editable table "
+            "or save the current passes to JSON.",
+        )
+        pass_box.set_header_widget(pass_header)
         pass_layout = pass_box.content_layout()
         pass_layout.setContentsMargins(0, 0, 0, 0)
         pass_layout.setSpacing(4)
-
-        self.pass_preset_combo = NoWheelComboBox()
-        self.pass_preset_combo.setMinimumHeight(28)
-        self.pass_preset_combo.addItem("Load preset...", None)
-        options_hook = getattr(self.plugin, "pass_preset_options", None)
-        preset_options = []
-        if callable(options_hook):
-            try:
-                preset_options = [
-                    (str(label), str(key) if key is not None else None)
-                    for label, key in (options_hook() or ())
-                ]
-            except Exception:
-                preset_options = []
-        if not preset_options:
-            presets_hook = getattr(self.plugin, "pass_presets", None)
-            presets = presets_hook() if callable(presets_hook) else {}
-            preset_options = [
-                (str(key).replace("_", " ").title(), str(key))
-                for key in (presets or {})
-            ]
-        for label, preset_key in preset_options:
-            if not preset_key:
-                continue
-            self.pass_preset_combo.addItem(label, preset_key)
-        self.pass_preset_combo.setToolTip(md_latex(
-            "Load a named inference-pass preset into the editable table.",
-            font_px=12,
-        ))
-        self.pass_preset_combo.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
-        )
-        pass_box.set_header_widget(self.pass_preset_combo)
-        self.pass_load_preset_combo = self.pass_preset_combo
 
         self.passes_table = QTableWidget(5, 0)
         self.passes_table.setVerticalHeader(RichTextHeaderView(
@@ -549,16 +620,38 @@ class InverseWindow(QMainWindow):
         actions_row = QHBoxLayout()
         actions_row.setSpacing(4)
         self.reset_button = QPushButton("Reset")
-        self.btn_save_preset = QPushButton("Save preset")
-        self.btn_load_preset = QPushButton("Load preset")
-        # Legacy names retained for callers/tests that used the old labels.
+        self.btn_save_preset = QPushButton("Save")
+        self.btn_load_preset = LoadMenuButton(
+            self,
+            tooltip=md_latex(
+                "Load a built-in full inverse preset or a saved inverse "
+                "JSON preset.",
+                font_px=13,
+            ),
+        )
+        self.btn_load_preset.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.btn_load_preset.setMinimumWidth(0)
+        self.btn_load_preset.setMaximumWidth(16777215)
+        self.btn_load_preset.setMinimumHeight(28)
+        self.btn_load_preset.clear_items()
+        for preset_key, preset in self._preset_catalog("inverse").items():
+            label = str(preset.get("label", preset_key))
+            self.btn_load_preset.add_item(
+                label,
+                lambda k=str(preset_key): self._apply_inverse_preset(k),
+            )
+        self.btn_load_preset.add_browse(self._load_preset)
+        self.btn_load_preset_menu = self.btn_load_preset.menu()
+        # Legacy names retained for callers that used the old labels.
         self.btn_save_cfg = self.btn_save_preset
         self.btn_load_cfg = self.btn_load_preset
-        for button in (
-            self.reset_button, self.btn_save_preset, self.btn_load_preset
-        ):
-            button.setMinimumHeight(28)
-            actions_row.addWidget(button, 1)
+        self.reset_button.setMinimumHeight(28)
+        self.btn_save_preset.setMinimumHeight(28)
+        actions_row.addWidget(self.reset_button, 1)
+        actions_row.addWidget(self.btn_save_preset, 1)
+        actions_row.addWidget(self.btn_load_preset, 1)
         self.reset_button.setToolTip(md_latex(
             "Reset parameter values, initial condition, "
             "passes, batch settings and optimizer settings to model "
@@ -567,10 +660,6 @@ class InverseWindow(QMainWindow):
         ))
         self.btn_save_preset.setToolTip(md_latex(
             "Save the full inverse setup to a JSON preset",
-            font_px=13,
-        ))
-        self.btn_load_preset.setToolTip(md_latex(
-            "Load a saved inverse JSON preset",
             font_px=13,
         ))
         left_layout.addLayout(actions_row)
@@ -881,15 +970,10 @@ class InverseWindow(QMainWindow):
         )
         self.reset_button.clicked.connect(self._reset_all)
         self.btn_save_preset.clicked.connect(self._save_preset)
-        self.btn_load_preset.clicked.connect(self._load_preset)
         self.true_panel.valueChanged.connect(self._on_panel_values_changed)
         if getattr(self, "opt_combo", None) is not None:
             self.opt_combo.currentIndexChanged.connect(
                 self._on_optimizer_combo_changed
-            )
-        if getattr(self, "pass_preset_combo", None) is not None:
-            self.pass_preset_combo.currentIndexChanged.connect(
-                self._on_pass_preset_selected
             )
         if getattr(self, "combine_toggle", None) is not None:
             self.combine_toggle.changed.connect(
@@ -2343,19 +2427,14 @@ class InverseWindow(QMainWindow):
             f"{param} · {quantity_word}",
         ) is not None:
             add_legend(
-                "Iterations",
-                "Iterations",
+                "Scan",
+                "Scan",
                 curve_color,
                 "▬",
             )
 
         active_entries, param_keys = self._landscape_entries_and_keys()
-        forbidden_colors = {
-            self._color_key(self._param_color(key))
-            for key in list(param_keys) + [param]
-            if str(key)
-        }
-        forbidden_colors.add(self._color_key(curve_color))
+        forbidden_colors = {self._color_key(curve_color)}
         loss_colors = {}
         plot_entries = []
         for run_idx, entry in enumerate(active_entries):
@@ -2373,7 +2452,11 @@ class InverseWindow(QMainWindow):
             )
             run_label = self._run_label_for(entry, run_idx)
             run_color = self._loss_color_for(
-                entry, run_idx, loss_colors, forbidden_colors
+                entry,
+                run_idx,
+                loss_colors,
+                forbidden_colors,
+                palette=SCAN_PASS_PALETTE,
             )
             geometry = self._landscape_trajectory(
                 entry, segment, param, p_idx
@@ -2462,6 +2545,9 @@ class InverseWindow(QMainWindow):
                     marker_size=16.0,
                     pen=self._trajectory_reference_pen(
                         run_color, 2.0, alpha=200
+                    ),
+                    show_legend=(
+                        normalize_scan_quantity(quantity) != "gradient"
                     ),
                 )
 
@@ -3472,45 +3558,264 @@ class InverseWindow(QMainWindow):
     def _on_passes_ui_changed(self, *_args):
         self._update_combine_summary()
 
-    def _apply_ground_truth_preset(self, key):
-        hook = getattr(self.plugin, "ground_truth_presets", None)
-        presets = {}
-        if callable(hook):
-            try:
-                presets = dict(hook() or {})
-            except Exception:
-                presets = {}
-        preset = presets.get(key)
-        if not isinstance(preset, dict):
-            self._show_status(
-                f"Unknown ground-truth preset `{key}`.", 5000
-            )
-            return
-        from inference.inverse_gui.schema import (
-            normalize_batch_mode,
-            normalize_combine_mode,
-        )
+    # -------------------------------------------------------- section presets
+    def _section_payload(self, section):
+        fmt = self._SECTION_FORMATS.get(section)
+        if fmt is None:
+            raise ValueError(f"Unknown inverse section `{section}`.")
+        if section == "ground_truth":
+            return {
+                "format": fmt,
+                "true_params": dict(self.true_panel.values()),
+            }
+        if section == "experimental":
+            payload = {"format": fmt}
+            for kind in ("ext", "sim"):
+                mode = self._batch_mode(kind)
+                payload[f"{kind}_batch_mode"] = mode
+                if mode == "rows":
+                    payload[f"{kind}_param_ranges"] = {}
+                    payload[f"{kind}_param_rows"] = self._parse_batch_rows(
+                        kind
+                    )
+                else:
+                    payload[f"{kind}_param_ranges"] = (
+                        self._parse_batch_product(kind)
+                    )
+                    payload[f"{kind}_param_rows"] = []
+            payload["combine_mode"] = self._combine_mode()
+            return payload
+        if section == "passes":
+            return {
+                "format": fmt,
+                "passes": self._table_to_passes(),
+            }
+        if section == "inference":
+            return {
+                "format": fmt,
+                "passes": self._table_to_passes(),
+                "optimizer": self._current_optimizer(),
+                "optimizer_kwargs": self._current_optimizer_kwargs(),
+                "compute_hessian": bool(self.compute_hess_cb.isChecked()),
+            }
+        raise ValueError(f"Unknown inverse section `{section}`.")
 
-        true_overrides = preset.get("true_params")
-        if isinstance(true_overrides, dict) and true_overrides:
-            self.true_panel.set_values(true_overrides, emit=False)
-        for kind in ("ext", "sim"):
-            mode = normalize_batch_mode(
-                preset.get(f"{kind}_batch_mode"), default="product"
+    def _set_passes_specs(self, specs):
+        if not isinstance(specs, (list, tuple)):
+            raise ValueError("Inference passes must be a JSON list.")
+        clean = []
+        for spec in specs:
+            if not isinstance(spec, dict):
+                raise ValueError(
+                    "Each inference pass must be a JSON object."
+                )
+            clean.append(dict(spec))
+        self._clear_table()
+        for spec in clean:
+            self._add_pass_spec(spec)
+        self._on_passes_ui_changed()
+        self._sync_parameter_tabs(self._pass_table_param_keys())
+
+    def _apply_section_payload(self, section, payload):
+        expected = self._SECTION_FORMATS.get(section)
+        if expected is None:
+            raise ValueError(f"Unknown inverse section `{section}`.")
+        if not isinstance(payload, dict):
+            raise ValueError("Section JSON must contain an object.")
+        actual = payload.get("format")
+        if actual != expected:
+            raise ValueError(
+                f"Expected a `{expected}` JSON file, got `{actual}`."
             )
-            ranges = preset.get(f"{kind}_param_ranges") or {}
-            rows = preset.get(f"{kind}_param_rows") or []
-            self._apply_batch_state(kind, mode, ranges, rows)
-        combine = normalize_combine_mode(
-            preset.get("combine_mode"), default="one_to_one"
+        if section == "ground_truth":
+            values = payload.get("true_params")
+            if not isinstance(values, dict):
+                raise ValueError(
+                    "Ground-truth JSON must contain a 'true_params' "
+                    "object."
+                )
+            self.true_panel.set_values(values, emit=False)
+            self._sync_loss_scan_truth()
+            return
+        if section == "experimental":
+            from inference.inverse_gui.schema import (
+                normalize_batch_mode,
+                normalize_combine_mode,
+            )
+
+            for kind in ("ext", "sim"):
+                mode = normalize_batch_mode(
+                    payload.get(f"{kind}_batch_mode"),
+                    default="product",
+                )
+                ranges = payload.get(f"{kind}_param_ranges") or {}
+                rows = payload.get(f"{kind}_param_rows") or []
+                if not isinstance(ranges, dict):
+                    raise ValueError(
+                        f"Experimental JSON field '{kind}_param_ranges' "
+                        "must be an object."
+                    )
+                if not isinstance(rows, list):
+                    raise ValueError(
+                        f"Experimental JSON field '{kind}_param_rows' "
+                        "must be a list."
+                    )
+                self._apply_batch_state(kind, mode, ranges, rows)
+            combine = normalize_combine_mode(
+                payload.get("combine_mode"), default="one_to_one"
+            )
+            if getattr(self, "combine_toggle", None) is not None:
+                self.combine_toggle.set_value(combine, emit=False)
+            self._refresh_batch_summaries()
+            return
+        if section == "passes":
+            if "passes" not in payload:
+                raise ValueError(
+                    "Passes JSON must contain a 'passes' list."
+                )
+            self._set_passes_specs(payload.get("passes"))
+            return
+        if section == "inference":
+            if "passes" in payload:
+                self._set_passes_specs(payload.get("passes"))
+            optimizer = payload.get("optimizer")
+            if optimizer is not None:
+                optimizer = str(optimizer or "")
+                if optimizer:
+                    self._optimizer_values_cache.clear()
+                    self._optimizer_local_cache.clear()
+                    self._optimizer_panel_syncing = True
+                    try:
+                        self._select_optimizer(optimizer)
+                        self._fit_optimizer_combo()
+                    finally:
+                        self._optimizer_panel_syncing = False
+                    self._apply_optimizer_panel_config(
+                        optimizer, payload.get("optimizer_kwargs")
+                    )
+                else:
+                    self._apply_optimizer_panel_config(
+                        self._current_optimizer(),
+                        payload.get("optimizer_kwargs"),
+                    )
+            elif "optimizer_kwargs" in payload:
+                self._apply_optimizer_panel_config(
+                    self._current_optimizer(),
+                    payload.get("optimizer_kwargs"),
+                )
+            if "compute_hessian" in payload:
+                self.compute_hess_cb.setChecked(
+                    bool(payload.get("compute_hessian"))
+                )
+            return
+        raise ValueError(f"Unknown inverse section `{section}`.")
+
+    def _save_section_preset(self, section):
+        title = self._SECTION_TITLES.get(section, str(section))
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            f"Save {title.lower()}",
+            f"rheoflag_inverse_{section}.json",
+            "JSON file (*.json);;All files (*)",
         )
-        if getattr(self, "combine_toggle", None) is not None:
-            self.combine_toggle.set_value(combine, emit=False)
-        self._refresh_batch_summaries()
-        label = str(preset.get("label", key))
+        if not filename:
+            return
+        path = Path(filename)
+        if path.suffix.lower() != ".json":
+            path = path.with_suffix(".json")
+        try:
+            payload = self._section_payload(section)
+            with open(path, "w") as handle:
+                json.dump(payload, handle, indent=2)
+            self._show_status(
+                f"{title} saved to `{path.name}`.", 5000
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self, f"Save {title.lower()} error", str(exc)
+            )
+
+    def _browse_section_preset(self, section):
+        title = self._SECTION_TITLES.get(section, str(section))
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Load {title.lower()}",
+            "",
+            "JSON file (*.json);;All files (*)",
+        )
+        if not filename:
+            return
+        try:
+            with open(filename) as handle:
+                payload = json.load(handle)
+            self._apply_section_payload(section, payload)
+            self._show_status(
+                f"{title} loaded from `{Path(filename).name}`.", 5000
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self, f"Load {title.lower()} error", str(exc)
+            )
+
+    def _apply_section_preset(self, section, key):
+        catalog = self._preset_catalog(section)
+        key = str(key)
+        if key not in catalog:
+            title = self._SECTION_TITLES.get(section, str(section))
+            self._show_status(
+                f"Unknown {title.lower()} preset `{key}`.", 5000
+            )
+            return False
+        if section == "passes":
+            payload = {
+                "format": self._SECTION_FORMATS["passes"],
+                "passes": [dict(spec) for spec in catalog[key]],
+            }
+        else:
+            payload = dict(catalog[key])
+            payload["format"] = self._SECTION_FORMATS[section]
+        try:
+            self._apply_section_payload(section, payload)
+        except Exception as exc:
+            title = self._SECTION_TITLES.get(section, str(section))
+            QMessageBox.critical(
+                self, f"Load {title.lower()} preset error", str(exc)
+            )
+            return False
+        labels = {
+            str(preset_key): str(label)
+            for label, preset_key in self._preset_menu_items(section)
+        }
+        label = labels.get(key, key)
+        title = self._SECTION_TITLES.get(section, str(section))
         self._show_status(
-            f"Loaded ground-truth preset: **{label}**", 5000
+            f"Loaded {title.lower()} preset: **{label}**", 5000
         )
+        return True
+
+    def _apply_ground_truth_preset(self, key):
+        return self._apply_section_preset("ground_truth", key)
+
+    def _apply_inverse_preset(self, key):
+        catalog = self._preset_catalog("inverse")
+        preset = catalog.get(str(key))
+        if not isinstance(preset, dict):
+            self._show_status(f"Unknown inverse preset `{key}`.", 5000)
+            return False
+        payload = dict(preset)
+        label = str(payload.pop("label", key))
+        try:
+            config_cls = type(self.config)
+            cfg = config_cls.from_dict(payload)
+            self.config = cfg
+            self._apply_config_to_ui(cfg)
+        except Exception as exc:
+            QMessageBox.critical(self, "Load preset error", str(exc))
+            return False
+        self._show_status(
+            f"Loaded inverse preset: **{label}**", 5000
+        )
+        return True
 
     # ------------------------------------------------------------------ passes table
     def _fit_passes_table_height(self):
@@ -4200,30 +4505,11 @@ class InverseWindow(QMainWindow):
             initial_guess=spec.get("initial_guess"),
         )
 
-    def _on_pass_preset_selected(self, index):
-        combo = getattr(self, "pass_preset_combo", None)
-        if combo is None or index <= 0:
-            return
-        key = combo.itemData(index)
-        if key is None:
-            return
-        self._apply_pass_preset(str(key))
-        combo.blockSignals(True)
-        try:
-            combo.setCurrentIndex(0)
-        finally:
-            combo.blockSignals(False)
-
     def _apply_pass_preset(self, key):
         if key is None:
             self._clear_passes()
-            return
-        presets_hook = getattr(self.plugin, "pass_presets", None)
-        presets = presets_hook() if callable(presets_hook) else {}
-        self._clear_table()
-        for spec in presets.get(key, []) or []:
-            self._add_pass_spec(spec)
-        self._on_passes_ui_changed()
+            return None
+        return self._apply_section_preset("passes", str(key))
 
     def _set_passes_from_config(self, config):
         hook = getattr(self.plugin, "passes_from_config", None)
@@ -4231,10 +4517,7 @@ class InverseWindow(QMainWindow):
             passes = list(hook(config) or [])
         else:
             passes = list(getattr(config, "passes", []) or [])
-        self._clear_table()
-        for spec in passes:
-            self._add_pass_spec(spec)
-        self._on_passes_ui_changed()
+        self._set_passes_specs(passes)
 
     def _clear_passes(self):
         self._clear_table()
@@ -4374,6 +4657,17 @@ class InverseWindow(QMainWindow):
                 payload = json.load(f)
             if not isinstance(payload, dict):
                 raise ValueError("Preset JSON must contain an object.")
+            fmt = payload.get("format")
+            if fmt in self._SECTION_FORMATS.values():
+                raise ValueError(
+                    "This is a panel-specific section JSON file. Load it "
+                    "from the matching section's Load menu."
+                )
+            if fmt == "rheoflag.preset.v2":
+                raise ValueError(
+                    "This is a forward preset file, not a full inverse "
+                    "preset."
+                )
             config_cls = type(self.config)
             cfg = config_cls.from_dict(payload)
             self.config = cfg
@@ -5211,17 +5505,19 @@ class InverseWindow(QMainWindow):
         return str(color).strip().upper()
 
     def _loss_color_for(
-        self, entry, run_idx, assigned, forbidden_colors=None
+        self, entry, run_idx, assigned, forbidden_colors=None,
+        palette=None,
     ):
         key = self._pass_identity(entry, run_idx)
         if key in assigned:
             return assigned[key]
+        source_palette = list(palette or LOSS_PALETTE)
         forbidden = {
             self._color_key(color)
             for color in (forbidden_colors or ())
         }
         candidates = [
-            color for color in LOSS_PALETTE
+            color for color in source_palette
             if self._color_key(color) not in forbidden
         ]
         if candidates:
@@ -5246,7 +5542,7 @@ class InverseWindow(QMainWindow):
             if candidate not in forbidden:
                 assigned[key] = candidate
                 return candidate
-        assigned[key] = LOSS_PALETTE[0]
+        assigned[key] = source_palette[0] if source_palette else TEXT
         return assigned[key]
 
     def _param_color(self, param):

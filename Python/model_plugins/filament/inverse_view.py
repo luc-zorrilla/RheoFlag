@@ -16,16 +16,16 @@ from typing import Any, Iterable
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QFrame,
+    QComboBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QScrollArea,
     QSizePolicy,
     QSlider,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from gui_common.plot_alignment import align_plot_axes
 from gui_common.theme import (
+    AMBER,
     BORDER,
     MUTED,
     PLOT_BG,
@@ -41,7 +42,7 @@ from gui_common.theme import (
     SURFACE,
     TEXT,
 )
-from gui_common.ui import pause_icon, play_icon
+from gui_common.ui import NoWheelComboBox, pause_icon, play_icon
 from gui_common.workers import BackendJobController
 from model_plugins.filament.adapter import FILAMENT_SNAPSHOT_BACKEND_ENTRY
 
@@ -1032,6 +1033,8 @@ def _invoke_job_runner(runner, payload):
 class FilamentInverseRow(QWidget):
     """One pass row with independent time and iteration playback controls."""
 
+    mode_changed = Signal(bool)
+
     def __init__(self, descriptor: dict, parent=None):
         super().__init__(parent)
         self.descriptor = dict(descriptor or {})
@@ -1052,6 +1055,7 @@ class FilamentInverseRow(QWidget):
         self.iteration = self.iteration_max
         self.playing = False
         self.static = True
+        self._reported_static = None
         self._iteration_traces: dict[int, Any] = {}
         self._iteration_pending: set[int] = set()
         self._iteration_errors: dict[int, str] = {}
@@ -1285,6 +1289,9 @@ class FilamentInverseRow(QWidget):
             if trace is not None
         )
         self.static = not any_dynamic
+        if self._reported_static != self.static:
+            self._reported_static = self.static
+            self.mode_changed.emit(bool(self.static))
         self.frame_max = max(0, max_count - 1)
         self.frame = min(max(0, self.frame), self.frame_max)
         self.iteration = min(max(0, self.iteration), self.iteration_max)
@@ -1608,22 +1615,47 @@ class FilamentInverseViewController:
         self._base_job_map: dict = {}
         self._rendered_result = None
         self._descriptors: list[dict] = []
+        self._row_modes: dict[int, str] = {}
+        self._selected_row_index = -1
         self._aligning_rows = False
+
+        self.context_controls = QWidget()
+        context_layout = QHBoxLayout(self.context_controls)
+        context_layout.setContentsMargins(0, 0, 0, 0)
+        context_layout.setSpacing(6)
+        pass_caption = QLabel("Pass")
+        pass_caption.setStyleSheet(f"color: {MUTED};")
+        context_layout.addWidget(pass_caption)
+        self.pass_combo = NoWheelComboBox()
+        self.pass_combo.setObjectName("filamentPassCombo")
+        self.pass_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.pass_combo.setMinimumContentsLength(12)
+        self.pass_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.pass_combo.setToolTip(
+            "Choose which pass to inspect. Each entry shows whether the "
+            "pass is static or dynamic once its traces are loaded."
+        )
+        self.pass_combo.currentIndexChanged.connect(self._on_pass_selected)
+        context_layout.addWidget(self.pass_combo)
+        self.mode_badge = QLabel("")
+        self.mode_badge.setObjectName("filamentModeBadge")
+        self.mode_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mode_badge.setMinimumWidth(72)
+        context_layout.addWidget(self.mode_badge)
+        self.context_controls.setVisible(False)
 
         self.widget = QWidget()
         layout = QVBoxLayout(self.widget)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
-        self.rows_scroll = QScrollArea()
-        self.rows_scroll.setWidgetResizable(True)
-        self.rows_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.rows_container = QWidget()
-        self.rows_layout = QVBoxLayout(self.rows_container)
-        self.rows_layout.setContentsMargins(0, 0, 0, 0)
-        self.rows_layout.setSpacing(6)
-        self.rows_scroll.setWidget(self.rows_container)
-        layout.addWidget(self.rows_scroll, 1)
+        self.rows_stack = QStackedWidget()
+        self.rows_stack.setObjectName("filamentPassStack")
+        layout.addWidget(self.rows_stack, 1)
 
         self.status_label = QLabel("")
         self.status_label.setTextFormat(Qt.TextFormat.RichText)
@@ -1661,6 +1693,73 @@ class FilamentInverseViewController:
         self.status_label.setText(self._image_status)
         self.status_label.setVisible(bool(self._image_status))
 
+    def _set_mode_badge(self, mode) -> None:
+        if mode == "Static":
+            color = SKY
+            text = "Static"
+        elif mode == "Dynamic":
+            color = AMBER
+            text = "Dynamic"
+        else:
+            color = MUTED
+            text = "Loading\u2026"
+        self.mode_badge.setText(text)
+        self.mode_badge.setStyleSheet(
+            f"color: {color}; border: 1px solid {color}; "
+            "border-radius: 8px; padding: 1px 8px; font-weight: 600;"
+        )
+        self.mode_badge.setVisible(bool(self.rows))
+
+    def _update_pass_item_text(self, row_index: int) -> None:
+        if not (0 <= row_index < self.pass_combo.count()):
+            return
+        if not (0 <= row_index < len(self._descriptors)):
+            return
+        base = str(
+            self._descriptors[row_index].get("label")
+            or f"Pass {row_index + 1}"
+        )
+        mode = self._row_modes.get(row_index)
+        if mode is None:
+            text = f"{base} \u00b7 Loading\u2026"
+        else:
+            text = f"{base} \u00b7 {mode}"
+        self.pass_combo.setItemText(row_index, text)
+
+    def _update_mode_badge_for_row(self, row_index: int) -> None:
+        mode = self._row_modes.get(int(row_index))
+        self._set_mode_badge(mode)
+
+    def _on_row_mode_changed(self, row_index: int, is_static: bool) -> None:
+        mode = "Static" if is_static else "Dynamic"
+        self._row_modes[int(row_index)] = mode
+        self._update_pass_item_text(int(row_index))
+        if int(row_index) == self._selected_row_index:
+            self._set_mode_badge(mode)
+
+    def current_row(self):
+        index = int(getattr(self, "_selected_row_index", -1))
+        if 0 <= index < len(self.rows):
+            return self.rows[index]
+        return None
+
+    def current_row_index(self) -> int:
+        index = int(getattr(self, "_selected_row_index", -1))
+        if 0 <= index < len(self.rows):
+            return index
+        return -1
+
+    def _on_pass_selected(self, index: int) -> None:
+        if not (0 <= index < len(self.rows)):
+            return
+        for row_index, row in enumerate(self.rows):
+            if row_index != index:
+                row.pause()
+        self._selected_row_index = int(index)
+        self.rows_stack.setCurrentIndex(int(index))
+        self._update_mode_badge_for_row(int(index))
+        self._schedule_row_alignment()
+
     def _schedule_row_alignment(self, *_args) -> None:
         timer = getattr(self, "_row_align_timer", None)
         if timer is None or getattr(self, "_aligning_rows", False):
@@ -1671,16 +1770,13 @@ class FilamentInverseViewController:
     def _align_row_plots(self, *_args) -> None:
         if getattr(self, "_aligning_rows", False):
             return
-        plots = [
-            getattr(row, "plot", None)
-            for row in getattr(self, "rows", ())
-            if getattr(row, "plot", None) is not None
-        ]
-        if not plots:
+        row = self.current_row()
+        plot = getattr(row, "plot", None) if row is not None else None
+        if plot is None:
             return
         self._aligning_rows = True
         try:
-            align_plot_axes(plots, sides=("left", "right"))
+            align_plot_axes([plot], sides=("left", "right"))
         finally:
             self._aligning_rows = False
 
@@ -1715,7 +1811,7 @@ class FilamentInverseViewController:
         self._descriptors = self._build_descriptors()
         for descriptor in self._descriptors:
             row = FilamentInverseRow(
-                descriptor, parent=self.rows_container
+                descriptor, parent=self.rows_stack
             )
             row_index = int(descriptor["row_index"])
             row.set_alignment_callback(self._schedule_row_alignment)
@@ -1724,12 +1820,44 @@ class FilamentInverseViewController:
                     self._request_iteration_trace(idx, iteration)
                 )
             )
+            row.mode_changed.connect(
+                lambda is_static, idx=row_index: (
+                    self._on_row_mode_changed(idx, is_static)
+                )
+            )
             self.rows.append(row)
-            self.rows_layout.addWidget(row, 1)
+            self.rows_stack.addWidget(row)
         if not self.rows:
             return
+        self._populate_pass_combo()
         self._schedule_row_alignment()
         self._dispatch_base_jobs()
+
+    def _populate_pass_combo(self) -> None:
+        combo = self.pass_combo
+        self._row_modes = {}
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for index, descriptor in enumerate(self._descriptors):
+                label = str(
+                    descriptor.get("label") or f"Pass {index + 1}"
+                )
+                combo.addItem(f"{label} \u00b7 Loading\u2026")
+            self._selected_row_index = 0 if self.rows else -1
+            if self.rows:
+                combo.setCurrentIndex(0)
+        finally:
+            combo.blockSignals(False)
+        if self.rows:
+            self.rows_stack.setCurrentIndex(0)
+            combo.setEnabled(True)
+            self.context_controls.setVisible(True)
+            self._update_mode_badge_for_row(0)
+        else:
+            combo.setEnabled(False)
+            self.mode_badge.setVisible(False)
+            self.context_controls.setVisible(False)
 
     def _build_descriptors(self) -> list[dict]:
         descriptors = []
@@ -1799,19 +1927,30 @@ class FilamentInverseViewController:
         self._trace_queue.clear()
         self._trace_pending.clear()
         self.iteration_cache.clear()
+        self._row_modes = {}
+        self._selected_row_index = -1
         for row in self.rows:
             try:
                 row.shutdown()
             except Exception:
                 pass
             try:
-                self.rows_layout.removeWidget(row)
+                self.rows_stack.removeWidget(row)
                 row.deleteLater()
             except Exception:
                 pass
         self.rows = []
         self.row_widgets = self.rows
         self._descriptors = []
+        try:
+            self.pass_combo.blockSignals(True)
+            self.pass_combo.clear()
+            self.pass_combo.blockSignals(False)
+            self.pass_combo.setEnabled(False)
+            self.mode_badge.setVisible(False)
+            self.context_controls.setVisible(False)
+        except Exception:
+            pass
 
     # -- base trace batch ------------------------------------------------
     def _base_jobs(self) -> list[dict]:

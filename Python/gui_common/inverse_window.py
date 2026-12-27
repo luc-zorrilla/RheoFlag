@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QTabBar,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -387,14 +388,34 @@ class InverseWindow(QMainWindow):
         left_layout.setContentsMargins(4, 4, 4, 4)
         left_layout.setSpacing(4)
 
-        # ---------- Top Run / Stop action ----------
+        # ---------- Setup mode selector ----------
+        self.setup_mode_toggle = SegmentedToggle(
+            "Experiment",
+            "Inference",
+            left_value="experiment",
+            right_value="inference",
+        )
+        self.setup_mode_toggle.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.setup_mode_toggle.set_left_tooltip(md_latex(
+            "Set up the synthetic ground truth and the experimental "
+            "conditions.",
+            font_px=12,
+        ))
+        self.setup_mode_toggle.set_right_tooltip(md_latex(
+            "Configure inference passes, optimizer and Hessian settings.",
+            font_px=12,
+        ))
+        left_layout.addWidget(self.setup_mode_toggle, 0)
+
+        # ---------- Pinned Run / Stop action ----------
         self.run_button = QPushButton("Run inference")
         self.run_button.setMinimumHeight(44)
         self.run_button.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
         self.run_button.setStyleSheet(_RUN_IDLE_STYLE)
-        left_layout.addWidget(self.run_button)
 
         # ---------- Scrollable setup body ----------
         self.left_scroll = QScrollArea()
@@ -406,6 +427,19 @@ class InverseWindow(QMainWindow):
         body = QVBoxLayout(self.left_content)
         body.setContentsMargins(1, 1, 1, 1)
         body.setSpacing(4)
+
+        # Two setup modes keep the scrolling form short: experiment inputs
+        # live on one page and inference settings on the other.
+        self.experiment_setup_page = QWidget()
+        experiment_page_layout = QVBoxLayout(self.experiment_setup_page)
+        experiment_page_layout.setContentsMargins(0, 0, 0, 0)
+        experiment_page_layout.setSpacing(4)
+        self.inference_setup_page = QWidget()
+        inference_page_layout = QVBoxLayout(self.inference_setup_page)
+        inference_page_layout.setContentsMargins(0, 0, 0, 0)
+        inference_page_layout.setSpacing(4)
+        body.addWidget(self.experiment_setup_page, 0)
+        body.addWidget(self.inference_setup_page, 0)
 
         # ---------- Ground truth ----------
         gt_box = CollapsibleGroupBox("Ground truth")
@@ -454,7 +488,7 @@ class InverseWindow(QMainWindow):
         )
         # No nested scroll area: the outer left scroll shows the full panel.
         gt_layout.addWidget(self.true_panel)
-        body.addWidget(gt_box, 0)
+        experiment_page_layout.addWidget(gt_box, 0)
 
         # ---------- Experimental parameters ----------
         self.experimental_box = CollapsibleGroupBox("Experimental Parameters")
@@ -524,7 +558,7 @@ class InverseWindow(QMainWindow):
         experimental_layout.addWidget(self.combine_box, 0)
         if not (self._ext_grid_specs or self._sim_grid_specs):
             self.experimental_box.setVisible(False)
-        body.addWidget(self.experimental_box, 0)
+        experiment_page_layout.addWidget(self.experimental_box, 0)
 
         # ---------- Inference parameters ----------
         self.inference_box = CollapsibleGroupBox("Inference Parameters")
@@ -657,13 +691,15 @@ class InverseWindow(QMainWindow):
         self.opt_layout = opt_layout
         inference_layout.addWidget(opt_box, 0)
 
-        body.addWidget(self.inference_box, 0)
+        inference_page_layout.addWidget(self.inference_box, 0)
         body.addStretch(1)
         self.left_scroll.setWidget(self.left_content)
         install_collapsible_scroll(
             self.left_scroll, self.left_content, self.left_content
         )
+        self.inference_setup_page.setVisible(False)
         left_layout.addWidget(self.left_scroll, 1)
+        left_layout.addWidget(self.run_button, 0)
 
         # ---------- Footer preset / reset actions ----------
         actions_row = QHBoxLayout()
@@ -727,33 +763,43 @@ class InverseWindow(QMainWindow):
         plot_controls = QHBoxLayout()
         plot_controls.setContentsMargins(0, 0, 0, 0)
         plot_controls.setSpacing(6)
-        plot_controls.addWidget(_rich_label("**View:**", font_px=13))
-        self.view_combo = NoWheelComboBox()
-        self.view_combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToContents
+        self.view_tabs = QTabBar()
+        self.view_tabs.setObjectName("analysisTabs")
+        self.view_tabs.setExpanding(False)
+        self.view_tabs.setDrawBase(False)
+        self.view_tabs.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
         )
-        self.view_combo.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
-        )
-        self.view_combo.setToolTip(md_latex(
+        self.view_tabs.setToolTip(md_latex(
             "Choose what is drawn in the inverse plotting area. Model "
             "plugins can add additional views.",
             font_px=13,
         ))
-        plot_controls.addWidget(self.view_combo)
+        plot_controls.addWidget(self.view_tabs)
         plot_controls.addStretch(1)
         plot_container_layout.addLayout(plot_controls)
 
+        # Persistent analysis context row: shared view summary plus the
+        # current view's focused controls (Value/Error toggle or pass picker).
+        self.view_context_bar = QWidget()
+        self.view_context_bar.setObjectName("viewContextBar")
+        self.view_context_layout = QHBoxLayout(self.view_context_bar)
+        self.view_context_layout.setContentsMargins(0, 0, 0, 0)
+        self.view_context_layout.setSpacing(8)
+        self.view_context_label = QLabel("")
+        self.view_context_label.setTextFormat(Qt.TextFormat.RichText)
+        self.view_context_layout.addWidget(self.view_context_label, 0)
+        self.view_context_layout.addStretch(1)
+        self._active_context_widget = None
+        plot_container_layout.addWidget(self.view_context_bar)
+
         # Inference-steps view: retain the shared-x parameter/error and loss
-        # subplots, with the Value/Error mode control beside the top subplot.
+        # subplots; the Value/Error toggle lives in the context row above.
         self.steps_page = QWidget()
         steps_layout = QVBoxLayout(self.steps_page)
         steps_layout.setContentsMargins(0, 0, 0, 0)
         steps_layout.setSpacing(4)
 
-        steps_controls = QHBoxLayout()
-        steps_controls.setContentsMargins(0, 0, 0, 0)
-        steps_controls.setSpacing(6)
         self.plot_mode_toggle = SegmentedToggle(
             "Value",
             "Error",
@@ -769,9 +815,6 @@ class InverseWindow(QMainWindow):
         self.plot_mode_toggle.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
-        steps_controls.addWidget(self.plot_mode_toggle)
-        steps_controls.addStretch(1)
-        steps_layout.addLayout(steps_controls)
 
         self.plot_widget = pg.GraphicsLayoutWidget()
         self.plot_widget.setBackground(PLOT_BG)
@@ -814,7 +857,7 @@ class InverseWindow(QMainWindow):
         self.plot_stack.addWidget(self.landscape_page)
         self.plot_stack.setCurrentWidget(self.steps_page)
         plot_container_layout.addWidget(self.plot_stack, 1)
-        self._populate_view_combo()
+        self._populate_view_tabs()
 
         self.parameter_legend_label = self._make_plot_legend_label(
             self.plot_widget.viewport()
@@ -1011,6 +1054,11 @@ class InverseWindow(QMainWindow):
         ])
 
     def _connect_controls(self):
+        if getattr(self, "setup_mode_toggle", None) is not None:
+            self.setup_mode_toggle.changed.connect(
+                self._on_setup_mode_changed
+            )
+            self._on_setup_mode_changed(self.setup_mode_toggle.value())
         self.run_button.clicked.connect(self._on_run_clicked)
         self.btn_add_pass.clicked.connect(self._add_pass_row)
         self.btn_rem_pass.clicked.connect(self._remove_pass_row)
@@ -1081,9 +1129,9 @@ class InverseWindow(QMainWindow):
             self.loss_scan_button.clicked.connect(
                 self._on_loss_scan_clicked
             )
-        if getattr(self, "view_combo", None) is not None:
-            self.view_combo.currentIndexChanged.connect(
-                self._on_view_combo_changed
+        if getattr(self, "view_tabs", None) is not None:
+            self.view_tabs.currentChanged.connect(
+                self._on_view_tab_changed
             )
         self.plot_mode_toggle.changed.connect(self._on_plot_mode_changed)
 
@@ -1093,6 +1141,10 @@ class InverseWindow(QMainWindow):
             {
                 "key": "steps",
                 "label": "Inference steps",
+                "context": (
+                    "Parameter values or stepwise error and loss along "
+                    "optimizer steps."
+                ),
                 "tooltip": (
                     "Inspect inferred parameter values or relative errors "
                     "and loss along optimizer steps."
@@ -1101,6 +1153,10 @@ class InverseWindow(QMainWindow):
             {
                 "key": "landscape",
                 "label": "Loss landscape",
+                "context": (
+                    "Scan ground-truth loss and inspect optimizer "
+                    "trajectories."
+                ),
                 "tooltip": (
                     "Scan the ground-truth loss and plot selected-parameter "
                     "optimizer trajectories with 1D gradient/Hessian "
@@ -1120,10 +1176,12 @@ class InverseWindow(QMainWindow):
             except Exception:
                 raw_specs = ()
         for raw in raw_specs or ():
+            context = None
             if isinstance(raw, dict):
                 key = str(raw.get("key") or "").strip()
                 label = str(raw.get("label") or key).strip()
                 tooltip = raw.get("tooltip")
+                context = raw.get("context")
             else:
                 try:
                     items = list(raw)
@@ -1132,44 +1190,60 @@ class InverseWindow(QMainWindow):
                 key = str(items[0] if len(items) > 0 else "").strip()
                 label = str(items[1] if len(items) > 1 else key).strip()
                 tooltip = items[2] if len(items) > 2 else None
+                context = items[3] if len(items) > 3 else None
             if not key or key in seen:
                 continue
             seen.add(key)
-            specs.append({
+            spec = {
                 "key": key,
                 "label": label or key,
                 "tooltip": tooltip,
-            })
+            }
+            if context:
+                spec["context"] = str(context)
+            specs.append(spec)
         return specs
 
-    def _populate_view_combo(self):
-        combo = getattr(self, "view_combo", None)
-        if combo is None:
+    def _view_tab_index(self, key):
+        tabs = getattr(self, "view_tabs", None)
+        if tabs is None:
+            return -1
+        key = str(key or "")
+        for index in range(tabs.count()):
+            if str(tabs.tabData(index) or "") == key:
+                return index
+        return -1
+
+    def _populate_view_tabs(self):
+        tabs = getattr(self, "view_tabs", None)
+        if tabs is None:
             return
-        combo.blockSignals(True)
+        tabs.blockSignals(True)
         try:
-            combo.clear()
+            while tabs.count():
+                tabs.removeTab(0)
             for spec in self._inverse_view_specs():
-                combo.addItem(spec["label"], spec["key"])
-                idx = combo.count() - 1
+                index = tabs.addTab(spec["label"])
+                tabs.setTabData(index, spec["key"])
                 tooltip = spec.get("tooltip")
                 if tooltip:
-                    combo.setItemData(
-                        idx,
-                        md_latex(str(tooltip), font_px=12),
-                        Qt.ItemDataRole.ToolTipRole,
+                    tabs.setTabToolTip(
+                        index, md_latex(str(tooltip), font_px=12)
                     )
-            idx = combo.findData(self._view_key)
-            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            index = self._view_tab_index(self._view_key)
+            if index >= 0:
+                tabs.setCurrentIndex(index)
         finally:
-            combo.blockSignals(False)
+            tabs.blockSignals(False)
 
     def _current_view_key(self):
-        combo = getattr(self, "view_combo", None)
-        if combo is not None:
-            data = combo.currentData()
-            if data:
-                return str(data)
+        tabs = getattr(self, "view_tabs", None)
+        if tabs is not None:
+            index = tabs.currentIndex()
+            if index >= 0:
+                data = tabs.tabData(index)
+                if data:
+                    return str(data)
         return str(getattr(self, "_view_key", "steps") or "steps")
 
     def _view_item_available(self, key):
@@ -1191,33 +1265,42 @@ class InverseWindow(QMainWindow):
             return False
 
     def _refresh_view_availability(self):
-        combo = getattr(self, "view_combo", None)
-        if combo is None:
+        tabs = getattr(self, "view_tabs", None)
+        if tabs is None:
             return
-        model = combo.model()
-        for idx in range(combo.count()):
-            key = combo.itemData(idx)
-            available = self._view_item_available(key)
-            item = model.item(idx) if model is not None else None
-            if item is not None:
-                item.setEnabled(bool(available))
-        current_idx = combo.currentIndex()
-        key = self._current_view_key()
-        if current_idx >= 0 and self._view_item_available(key):
-            return
-        fallback = combo.findData("steps")
-        if fallback < 0 and combo.count():
-            fallback = 0
-        if fallback >= 0 and fallback != current_idx:
-            combo.blockSignals(True)
-            try:
-                combo.setCurrentIndex(fallback)
-            finally:
-                combo.blockSignals(False)
-            self._on_view_changed("steps")
+        current_index = tabs.currentIndex()
+        current_key = (
+            str(tabs.tabData(current_index) or "")
+            if current_index >= 0 else self._current_view_key()
+        )
+        availability = {
+            index: self._view_item_available(tabs.tabData(index))
+            for index in range(tabs.count())
+        }
+        fallback_key = None
+        tabs.blockSignals(True)
+        try:
+            for index, available in availability.items():
+                tabs.setTabEnabled(index, bool(available))
+            if not self._view_item_available(current_key):
+                fallback = self._view_tab_index("steps")
+                if fallback < 0 and tabs.count():
+                    fallback = 0
+                if fallback >= 0:
+                    tabs.setCurrentIndex(fallback)
+                    fallback_key = str(tabs.tabData(fallback) or "steps")
+        finally:
+            tabs.blockSignals(False)
+        if fallback_key is not None:
+            self._on_view_changed(fallback_key)
 
-    def _on_view_combo_changed(self, index=None):
-        key = self._current_view_key()
+    def _on_view_tab_changed(self, index):
+        tabs = getattr(self, "view_tabs", None)
+        if tabs is None or index < 0:
+            return
+        key = str(tabs.tabData(index) or "")
+        if not key:
+            return
         if not self._view_item_available(key):
             self._refresh_view_availability()
             return
@@ -1230,15 +1313,15 @@ class InverseWindow(QMainWindow):
         if not self._view_item_available(key):
             key = "steps"
         self._view_key = key
-        combo = getattr(self, "view_combo", None)
-        if combo is not None:
-            idx = combo.findData(key)
-            if idx >= 0 and combo.currentIndex() != idx:
-                combo.blockSignals(True)
+        tabs = getattr(self, "view_tabs", None)
+        if tabs is not None:
+            index = self._view_tab_index(key)
+            if index >= 0 and tabs.currentIndex() != index:
+                tabs.blockSignals(True)
                 try:
-                    combo.setCurrentIndex(idx)
+                    tabs.setCurrentIndex(index)
                 finally:
-                    combo.blockSignals(False)
+                    tabs.blockSignals(False)
         if key not in ("steps", "landscape"):
             self._ensure_plugin_view(key)
         self._sync_plot_view()
@@ -1251,6 +1334,87 @@ class InverseWindow(QMainWindow):
                 self._render_result_plots()
         else:
             self._render_plugin_view(key)
+
+    def _update_view_context(self, key):
+        label = getattr(self, "view_context_label", None)
+        if label is None:
+            return
+        key = str(key or "")
+        spec = next(
+            (
+                item for item in self._inverse_view_specs()
+                if item.get("key") == key
+            ),
+            None,
+        )
+        if spec is None:
+            label.setText("")
+            return
+        title = str(spec.get("label") or key)
+        context = str(spec.get("context") or "").strip()
+        if context:
+            text = f"**{title}** \u00b7 {context}"
+        else:
+            text = f"**{title}**"
+        label.setText(md_latex(text, font_px=13))
+
+    def _view_context_extra(self, key):
+        if key == "steps":
+            return getattr(self, "plot_mode_toggle", None)
+        if key == "landscape":
+            return None
+        view_obj = getattr(self, "_plugin_views", {}).get(key)
+        if view_obj is None:
+            return None
+        widget = getattr(view_obj, "context_controls", None)
+        if callable(widget):
+            try:
+                widget = widget()
+            except Exception:
+                widget = None
+        return widget if isinstance(widget, QWidget) else None
+
+    def _set_context_extra_widget(self, widget):
+        current = getattr(self, "_active_context_widget", None)
+        if current is widget:
+            return
+        layout = getattr(self, "view_context_layout", None)
+        if current is not None:
+            try:
+                current.setVisible(False)
+            except Exception:
+                pass
+            if layout is not None:
+                layout.removeWidget(current)
+        self._active_context_widget = widget
+        if widget is not None and layout is not None:
+            layout.insertWidget(1, widget)
+            widget.setVisible(True)
+
+    def _sync_view_context(self, key):
+        self._update_view_context(key)
+        self._set_context_extra_widget(self._view_context_extra(key))
+
+    def _on_setup_mode_changed(self, mode=None):
+        toggle = getattr(self, "setup_mode_toggle", None)
+        if not mode and toggle is not None:
+            mode = toggle.value()
+        mode = str(mode or "experiment")
+        show_experiment = mode != "inference"
+        experiment_page = getattr(self, "experiment_setup_page", None)
+        inference_page = getattr(self, "inference_setup_page", None)
+        if experiment_page is not None:
+            experiment_page.setVisible(show_experiment)
+        if inference_page is not None:
+            inference_page.setVisible(not show_experiment)
+        if toggle is not None and toggle.value() != mode:
+            toggle.set_value(mode, emit=False)
+        scroll = getattr(self, "left_scroll", None)
+        if scroll is not None:
+            scroll.verticalScrollBar().setValue(0)
+        content = getattr(self, "left_content", None)
+        if content is not None:
+            content.updateGeometry()
 
     def _ensure_plugin_view(self, key):
         key = str(key)
@@ -2242,15 +2406,6 @@ class InverseWindow(QMainWindow):
             return
         self._loss_scan_result = dict(result)
         self._view_key = "landscape"
-        combo = getattr(self, "view_combo", None)
-        if combo is not None:
-            idx = combo.findData("landscape")
-            if idx >= 0:
-                combo.blockSignals(True)
-                try:
-                    combo.setCurrentIndex(idx)
-                finally:
-                    combo.blockSignals(False)
         self._on_view_changed("landscape")
         min_text = getattr(self, "_loss_scan_minimum_text", None)
         summary = (
@@ -2796,6 +2951,7 @@ class InverseWindow(QMainWindow):
         scan_label = getattr(self, "loss_scan_legend_label", None)
         if scan_label is not None:
             scan_label.setVisible(is_landscape)
+        self._sync_view_context(key)
         self._position_legends()
         self._schedule_plot_axis_alignment()
         QTimer.singleShot(0, self._position_legends)

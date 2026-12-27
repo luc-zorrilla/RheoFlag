@@ -151,6 +151,10 @@ class InverseWindow(QMainWindow):
         self._loss_scan_syncing = False
         self._loss_scan_last_truth = None
         self._loss_scan_center_follows_truth = True
+        self._loss_scan_minimum_text = None
+        self._loss_scan_minimum_result = None
+        self._loss_scan_minimum_generation = 0
+        self._loss_scan_logged_minima = set()
         self._live_mode = False
         self._result_param_keys = []
         self._optimizer_panel = None
@@ -2188,10 +2192,14 @@ class InverseWindow(QMainWindow):
                 finally:
                     combo.blockSignals(False)
         self._on_view_changed("landscape")
-        self._show_status(
+        min_text = getattr(self, "_loss_scan_minimum_text", None)
+        summary = (
             f"Loss scan #{seq} finished: {len(result.get('values', []))} "
             f"point(s) for {result.get('param', '')}."
         )
+        if min_text:
+            summary += f" {min_text}."
+        self._show_status(summary)
 
     @staticmethod
     def _scan_quantity_axis_label(quantity):
@@ -2323,8 +2331,12 @@ class InverseWindow(QMainWindow):
             if hasattr(self, "loss_scan_legend_label"):
                 self.loss_scan_legend_label.setText("")
             self._loss_scan_legend_entries = []
+            self._loss_scan_minimum_text = None
             self._schedule_plot_axis_alignment()
             return
+        if result is not self._loss_scan_minimum_result:
+            self._loss_scan_minimum_result = result
+            self._loss_scan_minimum_generation += 1
         param = str(result.get("param") or self._current_loss_scan_param())
         spacing = normalize_scan_spacing(result.get("spacing"))
         quantity = self._current_loss_scan_quantity()
@@ -2581,6 +2593,7 @@ class InverseWindow(QMainWindow):
                             f"{run_label} · inferred",
                         )
 
+        minimum_text = None
         finite_mask = np.isfinite(x) & np.isfinite(y)
         if np.any(finite_mask):
             valid_idx = np.where(finite_mask)[0]
@@ -2598,6 +2611,20 @@ class InverseWindow(QMainWindow):
             )
             marker._trace_role = "standard"
             marker.setDynamicRangeLimit(None)
+            min_value = self._format_scan_value(y[best_local])
+            min_param = self._format_scan_value(x[best_local])
+            minimum_text = (
+                f"min {quantity_word} {min_value} at {param}={min_param}"
+            )
+            self._show_status(
+                f"min {quantity_word} {min_value} at "
+                f"{parameter_text(param, self._parameter_symbols)}={min_param}"
+            )
+            log_key = (self._loss_scan_minimum_generation, quantity)
+            if log_key not in self._loss_scan_logged_minima:
+                self._append_log(minimum_text)
+                self._loss_scan_logged_minima.add(log_key)
+        self._loss_scan_minimum_text = minimum_text
         self._loss_scan_legend_entries = entries
         label = getattr(self, "loss_scan_legend_label", None)
         if label is not None:
@@ -6398,6 +6425,7 @@ class InverseWindow(QMainWindow):
 
     def _clear_log(self):
         self.log_edit.clear()
+        self._loss_scan_logged_minima.clear()
         if self.results_table.rowCount() <= 0:
             self._details_target_rows = 0
             self._details_visible = False

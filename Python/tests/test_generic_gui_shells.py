@@ -4089,6 +4089,75 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         window.close()
 
 
+def test_inverse_loss_scan_minimum_status_and_log_deduplicated():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        result = {
+            "param": "Sp4",
+            "values": [1.0, 2.0, 3.0],
+            "losses": [2.0, 0.5, 3.0],
+            "gradients": [-2.5, 4.0, -1.0],
+            "hessians": [1.0, 5.0, 2.0],
+            "center": 2.0,
+            "true_value": 2.0,
+            "spacing": "linear",
+        }
+        window._on_loss_scan_finished(1, result)
+        APP.processEvents()
+        log_text = window.log_edit.toPlainText()
+        assert log_text.count("min loss 0.5 at Sp4=2") == 1
+        status_text = window.status_label.text()
+        assert "Loss scan #1 finished" in status_text
+        assert "min loss 0.5 at" in status_text
+
+        for view_key in ("steps", "landscape"):
+            window.view_combo.setCurrentIndex(
+                window.view_combo.findData(view_key)
+            )
+            APP.processEvents()
+        assert window.log_edit.toPlainText().count(
+            "min loss 0.5 at Sp4=2"
+        ) == 1
+
+        quantity_combo = window.loss_scan_quantity_combo
+        quantity_combo.setCurrentIndex(quantity_combo.findData("gradient"))
+        APP.processEvents()
+        log_text = window.log_edit.toPlainText()
+        assert log_text.count("min gradient -2.5 at Sp4=1") == 1
+        assert "min gradient -2.5 at" in window.status_label.text()
+
+        for quantity in ("loss", "gradient", "loss"):
+            quantity_combo.setCurrentIndex(
+                quantity_combo.findData(quantity)
+            )
+            APP.processEvents()
+        assert window.log_edit.toPlainText().count(
+            "min loss 0.5 at Sp4=2"
+        ) == 1
+        assert window.log_edit.toPlainText().count(
+            "min gradient -2.5 at Sp4=1"
+        ) == 1
+
+        second_result = {
+            "param": "Sp4",
+            "values": [1.0, 2.0, 3.0],
+            "losses": [4.0, 1.0, 0.25],
+            "center": 2.0,
+            "true_value": 2.0,
+            "spacing": "linear",
+        }
+        window._on_loss_scan_finished(2, second_result)
+        APP.processEvents()
+        log_text = window.log_edit.toPlainText()
+        assert log_text.count("min loss 0.25 at Sp4=3") == 1
+        assert "min loss 0.25 at" in window.status_label.text()
+    finally:
+        window.close()
+        APP.processEvents()
+
+
 def test_inverse_plot_axes_restore_automatic_ticks():
     window = InverseWindow(FilamentInversePlugin())
     try:

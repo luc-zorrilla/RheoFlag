@@ -4205,6 +4205,15 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         np.testing.assert_allclose(
             elastic_curves[0].getData()[1], [4.0, 1.0, 0.05]
         )
+        scan_curve = _named_curves(plot, "Sp4 · loss")[0]
+        minimum_marker = _named_curves(plot, "Sp4 · minimum")[0]
+        iteration_color = elastic_curves[0].opts["pen"].color().name()
+        scan_color = scan_curve.opts["pen"].color().name()
+        minimum_color = QColor(
+            str(minimum_marker.opts["symbolBrush"])
+        ).name()
+        assert iteration_color != scan_color
+        assert iteration_color != minimum_color
         assert not _named_curves(plot, "Viscous · trajectory")
         guess = _named_curves(plot, "Elastic · guess")
         inferred = _named_curves(plot, "Elastic · inferred")

@@ -68,6 +68,28 @@ from model_api.schema import (
 )
 
 
+# Model-plugin parameter key -> compact LaTeX math expression (no ``$``).
+PARAMETER_SYMBOLS: dict[str, str] = {
+    "N": r"N",
+    "Sp4": r"\mathrm{Sp}^4",
+    "k0": r"k_0",
+    "Beta": r"\beta",
+    "tau_b": r"\tau_b",
+    "tau_s": r"\tau_s",
+    "gamma": r"\gamma",
+    "A": r"A",
+    "w0": r"\omega_0",
+    "psi": r"\psi",
+    "T_min": r"T_{\mathrm{min}}",
+    "T_max": r"T_{\mathrm{max}}",
+    "N_T": r"N_T",
+    "dT": r"\Delta T",
+    "T_sim_max": r"T_{\mathrm{sim,max}}",
+    "X0": r"X_0",
+    "X_0": r"X_0",
+}
+
+
 class FilamentForwardPlugin:
     """Forward-GUI plugin for the viscoelastic filament model."""
 
@@ -86,6 +108,9 @@ class FilamentForwardPlugin:
         "**PCA** is available only for a loaded non-static trace. Loaded "
         "transformation scripts also appear here."
     )
+
+    def parameter_symbols(self):
+        return dict(PARAMETER_SYMBOLS)
 
     def widget_factories(self):
         return {"dial": FlowDirectionDial}
@@ -1147,6 +1172,9 @@ class FilamentInversePlugin:
     backend_entry = FILAMENT_INFERENCE_BACKEND_ENTRY
     loss_scan_backend_entry = FILAMENT_LOSS_SCAN_BACKEND_ENTRY
     true_panel_schema = INVERSE_TRUE_SCHEMA
+
+    def parameter_symbols(self):
+        return dict(PARAMETER_SYMBOLS)
 
     # ------------------------------------------------------------------ specs
     def external_batch_specs(self):

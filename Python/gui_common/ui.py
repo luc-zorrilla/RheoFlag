@@ -2,12 +2,37 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.graphicsItems.LegendItem import ItemSample, drawSymbol
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
-from PySide6.QtWidgets import QComboBox, QLabel
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QPainter,
+    QPalette,
+    QPixmap,
+    QPolygonF,
+    QTextDocument,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QHeaderView,
+    QLabel,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionComboBox,
+    QStyleOptionHeader,
+    QStyleOptionViewItem,
+    QStylePainter,
+    QWidget,
+)
+
+from model_api.parameter_latex import format_parameter_text
 
 from .markdown_math import md_latex
 from .theme import DISABLED, TEXT
@@ -23,6 +48,435 @@ class NoWheelComboBox(QComboBox):
 
     def wheelEvent(self, event):
         event.ignore()
+
+
+# ---------------------------------------------------------------- rich text
+def parameter_symbols_for(source) -> dict[str, str]:
+    """Return a parameter-symbol mapping from a plugin, mapping or hook."""
+    if source is None:
+        return {}
+    if isinstance(source, Mapping):
+        return {str(key): str(value) for key, value in source.items()}
+    hook = getattr(source, "parameter_symbols", None)
+    if not callable(hook) and callable(source):
+        hook = source
+    if callable(hook):
+        try:
+            raw = hook()
+        except Exception:
+            return {}
+        if isinstance(raw, Mapping):
+            return {str(key): str(value) for key, value in raw.items()}
+    return {}
+
+
+def parameter_text(
+    text,
+    symbols: Mapping[str, str] | None = None,
+    *,
+    keys=None,
+    include_single_letter: bool = False,
+) -> str:
+    """Convert raw parameter identifiers in *text* to inline LaTeX math."""
+    return format_parameter_text(
+        text,
+        symbols=symbols,
+        keys=keys,
+        include_single_letter=include_single_letter,
+    )
+
+
+def parameter_html(
+    text,
+    symbols: Mapping[str, str] | None = None,
+    *,
+    color: str = TEXT,
+    font_px: int = 14,
+    keys=None,
+    include_single_letter: bool = False,
+) -> str:
+    """Render Markdown text with parameter names as Qt rich-text HTML."""
+    source = parameter_text(
+        text,
+        symbols=symbols,
+        keys=keys,
+        include_single_letter=include_single_letter,
+    )
+    return md_latex(source, color=color, font_px=font_px)
+
+
+def _font_px(font, fallback: int = 13) -> int:
+    try:
+        if font is not None:
+            px = int(font.pixelSize())
+            if px > 0:
+                return px
+            pt = float(font.pointSizeF())
+            if pt > 0:
+                return max(1, int(round(pt * 96.0 / 72.0)))
+    except Exception:
+        pass
+    return int(fallback)
+
+
+def _display_color(
+    *,
+    enabled: bool = True,
+    selected: bool = False,
+    palette: QPalette | None = None,
+    color: str = TEXT,
+) -> str:
+    if not enabled:
+        return DISABLED
+    if selected and palette is not None:
+        highlighted = palette.color(QPalette.ColorRole.HighlightedText)
+        if highlighted.isValid():
+            return highlighted.name()
+    return str(color)
+
+
+def _paint_rich_html(
+    painter: QPainter,
+    html: str,
+    rect: QRectF,
+    *,
+    font: QFont | None = None,
+    color: str = TEXT,
+    alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+) -> None:
+    if not html or rect.width() <= 0 or rect.height() <= 0:
+        return
+    doc = QTextDocument()
+    doc.setDocumentMargin(0)
+    if font is not None:
+        doc.setDefaultFont(font)
+    doc.setHtml(f'<span style="color:{color};">{html}</span>')
+    doc.setTextWidth(max(1.0, float(rect.width())))
+    size = doc.size()
+    text_width = max(0.0, float(doc.idealWidth()))
+    text_height = max(1.0, float(size.height()))
+    x = float(rect.left())
+    y = float(rect.top())
+    if alignment & Qt.AlignmentFlag.AlignHCenter:
+        x += max(0.0, (rect.width() - text_width) / 2.0)
+    elif alignment & Qt.AlignmentFlag.AlignRight:
+        x += max(0.0, rect.width() - text_width)
+    if alignment & Qt.AlignmentFlag.AlignVCenter:
+        y += max(0.0, (rect.height() - text_height) / 2.0)
+    elif alignment & Qt.AlignmentFlag.AlignBottom:
+        y += max(0.0, rect.height() - text_height)
+    painter.save()
+    painter.setClipRect(rect)
+    painter.translate(x, y)
+    doc.drawContents(
+        painter, QRectF(0.0, 0.0, float(rect.width()), text_height)
+    )
+    painter.restore()
+
+
+def rich_text_width(
+    text,
+    symbols: Mapping[str, str] | None = None,
+    *,
+    font: QFont | None = None,
+    font_px: int | None = None,
+) -> float:
+    """Measure the rendered width of parameter-aware rich text."""
+    if font is None:
+        font = QFont()
+    px = int(font_px) if font_px is not None else _font_px(font, fallback=13)
+    html = parameter_html(str(text), symbols=symbols, font_px=px)
+    if not html:
+        return 0.0
+    doc = QTextDocument()
+    doc.setDocumentMargin(0)
+    doc.setDefaultFont(font)
+    doc.setHtml(html)
+    return max(0.0, float(doc.idealWidth()))
+
+
+class RichTextItemDelegate(QStyledItemDelegate):
+    """Paint item cells as parameter-aware rich text while keeping raw data.
+
+    The model's ``DisplayRole`` text stays unchanged so editing, selection and
+    other code continue to use raw identifiers.
+    """
+
+    def __init__(
+        self,
+        parent=None,
+        *,
+        symbols: Mapping[str, str] | None = None,
+        color: str = TEXT,
+        font_px: int | None = None,
+    ):
+        super().__init__(parent)
+        self._symbols = parameter_symbols_for(symbols)
+        self._color = str(color)
+        self._font_px = int(font_px) if font_px is not None else None
+
+    def set_parameter_symbols(self, symbols) -> None:
+        self._symbols = parameter_symbols_for(symbols)
+        parent = self.parent()
+        if isinstance(parent, QWidget):
+            parent.update()
+
+    def rendered_html(self, text, *, font: QFont | None = None,
+                      color: str = TEXT) -> str:
+        font_px = (
+            self._font_px
+            if self._font_px is not None
+            else _font_px(font, fallback=13)
+        )
+        return parameter_html(
+            text,
+            symbols=self._symbols,
+            color=color,
+            font_px=font_px,
+        )
+
+    def _text_for_index(self, index) -> str:
+        if index is None or not index.isValid():
+            return ""
+        value = index.data(Qt.ItemDataRole.DisplayRole)
+        return "" if value is None else str(value)
+
+    def _resolve_color(self, option) -> str:
+        return _display_color(
+            enabled=bool(option.state & QStyle.StateFlag.State_Enabled),
+            selected=bool(option.state & QStyle.StateFlag.State_Selected),
+            palette=option.palette,
+            color=self._color,
+        )
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        raw_text = opt.text
+        opt.text = ""
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(
+            QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget
+        )
+        if not raw_text:
+            return
+        color = self._resolve_color(opt)
+        font_px = (
+            self._font_px
+            if self._font_px is not None
+            else _font_px(opt.font, fallback=13)
+        )
+        html = parameter_html(
+            raw_text,
+            symbols=self._symbols,
+            color=color,
+            font_px=font_px,
+        )
+        alignment = opt.displayAlignment
+        if not (
+            alignment
+            & (
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignRight
+                | Qt.AlignmentFlag.AlignHCenter
+            )
+        ):
+            alignment |= Qt.AlignmentFlag.AlignLeft
+        if not (
+            alignment
+            & (
+                Qt.AlignmentFlag.AlignTop
+                | Qt.AlignmentFlag.AlignBottom
+                | Qt.AlignmentFlag.AlignVCenter
+            )
+        ):
+            alignment |= Qt.AlignmentFlag.AlignVCenter
+        _paint_rich_html(
+            painter,
+            html,
+            QRectF(opt.rect.adjusted(4, 0, -4, 0)),
+            font=opt.font,
+            color=color,
+            alignment=alignment,
+        )
+
+
+class RichTextHeaderDelegate(RichTextItemDelegate):
+    """Paint header sections richly (used by :class:`RichTextHeaderView`)."""
+
+    def paint_section(
+        self,
+        painter: QPainter,
+        option: QStyleOptionHeader,
+        text: str,
+        widget: QWidget | None = None,
+    ) -> None:
+        opt = QStyleOptionHeader(option)
+        opt.text = ""
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(
+            QStyle.ControlElement.CE_HeaderSection, opt, painter, widget
+        )
+        if not text:
+            return
+        color = _display_color(
+            enabled=bool(opt.state & QStyle.StateFlag.State_Enabled),
+            selected=bool(opt.state & QStyle.StateFlag.State_Selected),
+            palette=opt.palette,
+            color=self._color,
+        )
+        font = widget.font() if widget is not None else QFont()
+        font_px = (
+            self._font_px
+            if self._font_px is not None
+            else _font_px(font, fallback=13)
+        )
+        html = parameter_html(
+            text,
+            symbols=self._symbols,
+            color=color,
+            font_px=font_px,
+        )
+        alignment = opt.textAlignment or Qt.AlignmentFlag.AlignCenter
+        _paint_rich_html(
+            painter,
+            html,
+            QRectF(opt.rect.adjusted(4, 0, -4, 0)),
+            font=font,
+            color=color,
+            alignment=alignment,
+        )
+
+
+class RichTextHeaderView(QHeaderView):
+    """Header view that renders section labels via rich text."""
+
+    def __init__(
+        self,
+        orientation=Qt.Orientation.Horizontal,
+        parent=None,
+        *,
+        symbols: Mapping[str, str] | None = None,
+        color: str = TEXT,
+        font_px: int | None = None,
+    ):
+        super().__init__(orientation, parent)
+        self._rich_delegate = RichTextHeaderDelegate(
+            self,
+            symbols=symbols,
+            color=color,
+            font_px=font_px,
+        )
+        self.setItemDelegate(self._rich_delegate)
+        self.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def set_parameter_symbols(self, symbols) -> None:
+        self._rich_delegate.set_parameter_symbols(symbols)
+        self.viewport().update()
+
+    def paintSection(self, painter, rect, logicalIndex):
+        if not rect.isValid():
+            return
+        opt = QStyleOptionHeader()
+        self.initStyleOptionForIndex(opt, logicalIndex)
+        opt.rect = rect
+        if self.isEnabled():
+            opt.state |= QStyle.StateFlag.State_Enabled
+        else:
+            opt.state &= ~QStyle.StateFlag.State_Enabled
+        text = ""
+        model = self.model()
+        if model is not None and logicalIndex >= 0:
+            value = model.headerData(
+                logicalIndex,
+                self.orientation(),
+                Qt.ItemDataRole.DisplayRole,
+            )
+            text = "" if value is None else str(value)
+        self._rich_delegate.paint_section(painter, opt, text, self)
+
+
+class RichTextComboBox(NoWheelComboBox):
+    """No-wheel combo box painting its closed value and items richly.
+
+    Item text/data stay raw for existing code and tests; only painting uses
+    parameter-aware HTML conversion.
+    """
+
+    def __init__(
+        self,
+        parent=None,
+        *,
+        symbols: Mapping[str, str] | None = None,
+        color: str = TEXT,
+        font_px: int | None = None,
+    ):
+        super().__init__(parent)
+        self._parameter_symbols = parameter_symbols_for(symbols)
+        self._rich_color = str(color)
+        self._rich_font_px = int(font_px) if font_px is not None else None
+        self._rich_delegate = RichTextItemDelegate(
+            self,
+            symbols=self._parameter_symbols,
+            color=self._rich_color,
+            font_px=self._rich_font_px,
+        )
+        self.setItemDelegate(self._rich_delegate)
+
+    def set_parameter_symbols(self, symbols) -> None:
+        self._parameter_symbols = parameter_symbols_for(symbols)
+        self._rich_delegate.set_parameter_symbols(self._parameter_symbols)
+        self.update()
+
+    def _effective_font_px(self) -> int:
+        if self._rich_font_px is not None:
+            return self._rich_font_px
+        return _font_px(self.font(), fallback=13)
+
+    def paintEvent(self, event):
+        if self.isEditable():
+            super().paintEvent(event)
+            return
+        painter = QStylePainter(self)
+        try:
+            opt = QStyleOptionComboBox()
+            self.initStyleOption(opt)
+            opt.currentText = ""
+            painter.drawComplexControl(
+                QStyle.ComplexControl.CC_ComboBox, opt
+            )
+            text = self.currentText()
+            if not text:
+                return
+            color = _display_color(
+                enabled=self.isEnabled(),
+                palette=self.palette(),
+                color=self._rich_color,
+            )
+            html = parameter_html(
+                text,
+                symbols=self._parameter_symbols,
+                color=color,
+                font_px=self._effective_font_px(),
+            )
+            field_rect = self.style().subControlRect(
+                QStyle.ComplexControl.CC_ComboBox,
+                opt,
+                QStyle.SubControl.SC_ComboBoxEditField,
+                self,
+            )
+            _paint_rich_html(
+                painter,
+                html,
+                QRectF(field_rect.adjusted(2, 1, -2, -1)),
+                font=self.font(),
+                color=color,
+                alignment=Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter,
+            )
+        finally:
+            painter.end()
 
 
 class TraceLegendSample(ItemSample):

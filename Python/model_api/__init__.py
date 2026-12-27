@@ -12,6 +12,14 @@ from .schema import (
 from .trace import PlotTargetSpec, SimulationRequest, SimulationTrace, TraceFrame
 from .plugin import ForwardModelPlugin, InverseModelPlugin, ModelAdapter
 from .data import ForwardJob, InferenceJob, JobResult
+from .parameter_latex import (
+    fallback_parameter_latex,
+    fallback_parameter_symbol,
+    format_parameter_text,
+    parameter_latex,
+    parameter_math,
+    parameter_symbol,
+)
 
 __all__ = [
     "ChoiceParamSpec",
@@ -30,4 +38,10 @@ __all__ = [
     "ForwardJob",
     "InferenceJob",
     "JobResult",
+    "fallback_parameter_latex",
+    "fallback_parameter_symbol",
+    "format_parameter_text",
+    "parameter_latex",
+    "parameter_math",
+    "parameter_symbol",
 ]

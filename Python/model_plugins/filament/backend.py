@@ -28,6 +28,7 @@ from inference.optimizers import (
     slsqp_optimizer,
 )
 from inference.passes import PassSpec
+from inference.loss_scan import compute_loss_scan
 from inference.workflow import workflow_elastic_viscous_general
 
 
@@ -353,9 +354,35 @@ def run_inference(
     return gui_result
 
 
+def run_loss_scan(
+    config: dict,
+    progress: Callable[[str], None] | None = None,
+) -> dict:
+    """Backend entry point for a ground-truth functional loss scan."""
+    config = dict(config or {})
+
+    def emit(text):
+        if progress is not None:
+            progress(str(text))
+
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+        result = compute_loss_scan(config, progress_callback=emit)
+    try:
+        result["log"] = captured.getvalue()
+    except Exception:
+        pass
+    emit(
+        f"Loss scan finished: {result.get('points', 0)} point(s) for "
+        f"{result.get('param', '')}."
+    )
+    return result
+
+
 __all__ = [
     "SimulationTimeout",
     "InferenceTimeout",
     "run_forward",
     "run_inference",
+    "run_loss_scan",
 ]

@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from model_api import (
     ChoiceParamSpec,
     ModelAdapter,
@@ -251,3 +253,122 @@ def test_remote_worker_forwards_live_keyword_to_inference_backend():
     assert _accepts_live(run_inference)
     assert _accepts_progress(run_inference)
     assert not _accepts_live(run_forward)
+
+
+def test_inference_config_loss_scan_roundtrip_and_migration(tmp_path):
+    from inference.inverse_gui.schema import InferenceConfig
+
+    defaults = InferenceConfig()
+    assert defaults.loss_scan_param == "Sp4"
+    assert defaults.loss_scan_center is None
+    assert defaults.loss_scan_min is None
+    assert defaults.loss_scan_max is None
+    assert defaults.loss_scan_points == 21
+    assert defaults.loss_scan_step is None
+    assert defaults.loss_scan_spacing == "linear"
+
+    config = InferenceConfig(
+        loss_scan_param="tau_b",
+        loss_scan_center=1.5,
+        loss_scan_min=0.25,
+        loss_scan_max=4.0,
+        loss_scan_points=31,
+        loss_scan_step=0.125,
+        loss_scan_spacing="log",
+    )
+    path = tmp_path / "loss_scan_config.json"
+    config.save(str(path))
+    saved = json.loads(path.read_text())
+    assert saved["loss_scan_param"] == "tau_b"
+    assert saved["loss_scan_center"] == 1.5
+    assert saved["loss_scan_min"] == 0.25
+    assert saved["loss_scan_max"] == 4.0
+    assert saved["loss_scan_points"] == 31
+    assert saved["loss_scan_step"] == 0.125
+    assert saved["loss_scan_spacing"] == "log"
+    loaded = InferenceConfig.load(str(path))
+    assert loaded == config
+
+    migrated = InferenceConfig.from_dict({
+        "loss_scan_param": "Beta",
+        "loss_scan_spacing": "logarithmic",
+        "loss_scan_points": 15,
+    })
+    assert migrated.loss_scan_param == "Beta"
+    assert migrated.loss_scan_spacing == "log"
+    assert migrated.loss_scan_points == 15
+    fallback = InferenceConfig.from_dict({
+        "loss_scan_spacing": "not-a-spacing",
+    })
+    assert fallback.loss_scan_spacing == "linear"
+    # A legacy config without loss-scan fields picks up safe defaults.
+    legacy = InferenceConfig.from_dict({
+        "true_params": {"Sp4": 1.0},
+        "ext_grid_mode": "rows",
+    })
+    assert legacy.loss_scan_param == "Sp4"
+    assert legacy.loss_scan_points == 21
+    assert legacy.loss_scan_spacing == "linear"
+
+
+def test_loss_scan_module_is_qt_free():
+    out = _run_qt_free(
+        "import sys; import inference.loss_scan; "
+        "assert not any(m.startswith('PySide6') for m in sys.modules); "
+        "assert not any(m.startswith('gui_common') for m in sys.modules); "
+        "print('ok')"
+    )
+    assert out == "ok"
+
+
+def test_filament_plugin_optimal_rows_and_loss_scan_parameters():
+    from model_plugins.filament.plugin import FilamentInversePlugin
+
+    plugin = FilamentInversePlugin()
+    params = plugin.loss_scan_parameters()
+    assert params == ["Sp4", "k0", "Beta", "tau_b", "tau_s", "gamma"]
+    assert "N" not in params
+    assert "X0" not in params
+    assert "X_0" not in params
+    assert "initial_kind" not in params
+
+    base_row = {
+        "T_min": 1.0,
+        "T_max": 5.0,
+        "N_T": 50,
+        "T_sim_max": 17.0,
+    }
+    rows = plugin.optimal_simulation_rows(
+        [0.0, 2.5, 10.0], base_row=base_row
+    )
+    assert len(rows) == 3
+    assert rows[0] == {
+        "T_min": 1.0,
+        "T_max": 5.0,
+        "N_T": 50,
+        "T_sim_max": 17.0,
+    }
+    expected_dynamic = [
+        (2.5, 4.0, 8.0),
+        (10.0, 1.0, 2.0),
+    ]
+    for row, (w0, t_min, t_max) in zip(rows[1:], expected_dynamic):
+        assert row["T_min"] == pytest.approx(t_min)
+        assert row["T_max"] == pytest.approx(t_max)
+        assert row["N_T"] == 101
+        assert row["T_sim_max"] == pytest.approx(17.0)
+        t0 = 1.0 / w0
+        d_t = (row["T_max"] - row["T_min"]) / (row["N_T"] - 1)
+        assert d_t == pytest.approx(t0 / 10.0)
+
+    # Defaults are static row values before any custom base row is applied.
+    assert plugin.optimal_simulation_rows([0]) == [{
+        "T_min": 0.0,
+        "T_max": 10.0,
+        "N_T": 200,
+        "T_sim_max": 20.0,
+    }]
+    with pytest.raises(ValueError):
+        plugin.optimal_simulation_rows([-1.0])
+    with pytest.raises(ValueError):
+        plugin.optimal_simulation_rows([float("nan")])

@@ -636,6 +636,318 @@ def test_engine_applies_partial_local_method_override():
     assert res.params["int_params"] == pytest.approx(5.0, abs=1e-3)
 
 
+def test_loss_scan_grid_helpers_validate_and_roundtrip():
+    from inference.loss_scan import (
+        DEFAULT_SCAN_POINTS,
+        grid_from_points,
+        normalize_scan_spacing,
+        points_for_step,
+        step_for_points,
+        validate_scan_bounds,
+        validate_scan_points,
+        validate_scan_step,
+    )
+
+    assert DEFAULT_SCAN_POINTS == 21
+    assert normalize_scan_spacing(" log10 ") == "log"
+    assert normalize_scan_spacing("logarithmic") == "log"
+    assert normalize_scan_spacing("LOGSPACE") == "log"
+    assert normalize_scan_spacing("linear") == "linear"
+    assert normalize_scan_spacing("unknown") == "linear"
+    assert normalize_scan_spacing("unknown", default="log") == "log"
+
+    assert validate_scan_bounds("-1", 3) == (-1.0, 3.0)
+    assert validate_scan_points("5") == 5
+    assert validate_scan_step("0.25", "linear") == 0.25
+    assert validate_scan_step(2.0, "log") == 2.0
+
+    np.testing.assert_allclose(
+        grid_from_points(-1.0, 3.0, 5, "linear"),
+        [-1.0, 0.0, 1.0, 2.0, 3.0],
+    )
+    np.testing.assert_allclose(
+        grid_from_points(1.0, 8.0, 4, "log"),
+        [1.0, 2.0, 4.0, 8.0],
+    )
+    assert step_for_points(1.0, 8.0, 4, "linear") == pytest.approx(7.0 / 3.0)
+    assert step_for_points(1.0, 8.0, 4, "log") == pytest.approx(2.0)
+    assert points_for_step(1.0, 8.0, 2.0, "log") == 4
+    assert points_for_step(0.0, 1.0, 0.25, "linear") == 5
+
+    for bad_bounds in ((1.0, 1.0), (2.0, 1.0), ("x", 1.0), (0.0, np.inf)):
+        with pytest.raises(ValueError):
+            validate_scan_bounds(*bad_bounds)
+    for bad_points in (1, 0, -2, 2.5, "x", np.nan):
+        with pytest.raises(ValueError):
+            validate_scan_points(bad_points)
+    for bad_step in (0.0, -1.0, np.inf, "x"):
+        with pytest.raises(ValueError):
+            validate_scan_step(bad_step, "linear")
+    with pytest.raises(ValueError):
+        validate_scan_step(1.0, "log")
+    with pytest.raises(ValueError):
+        step_for_points(0.0, 1.0, 3, "log")
+    with pytest.raises(ValueError):
+        points_for_step(0.0, 1.0, 2.0, "log")
+    with pytest.raises(ValueError):
+        grid_from_points(-1.0, 1.0, 3, "log")
+
+
+def test_compute_loss_scan_simulates_once_on_truth_and_evaluates_grid(
+    monkeypatch,
+):
+    import forward.simulation as simulation
+    from forward.simulation import GroundTruthDataset, GroundTruthEntry
+    from inference.loss_scan import compute_loss_scan
+    from inference.workflow import _default_loss_fn
+
+    created = []
+
+    class DeterministicModel(Model):
+        def __init__(self, int_params, ext_params, sim_params):
+            self.int_params = dict(int_params)
+            self.ext_params = dict(ext_params)
+            self.sim_params = dict(sim_params)
+            created.append(self)
+
+        def simulate_single(self):
+            scale = float(self.ext_params["scale"])
+            return {
+                "value": np.array([
+                    self.int_params["Sp4"] * scale
+                    + self.int_params["tau_b"]
+                ])
+            }
+
+    class DeterministicAdapter:
+        def model_class(self):
+            return DeterministicModel
+
+    entries = [
+        GroundTruthEntry(
+            int_idx=0,
+            ext_idx=0,
+            int_params={"Sp4": 1.0, "tau_b": 0.5},
+            ext_params={"scale": 2.0},
+            sim_params={"T_sim_max": 20.0},
+            ground_truth=np.array([2.5]),
+        ),
+        GroundTruthEntry(
+            int_idx=0,
+            ext_idx=1,
+            int_params={"Sp4": 1.0, "tau_b": 0.5},
+            ext_params={"scale": 1.0},
+            sim_params={"T_sim_max": 20.0},
+            ground_truth=np.array([1.5]),
+        ),
+    ]
+    dataset = GroundTruthDataset(
+        entries=entries, param_keys_to_infer=["Sp4"]
+    )
+    simulation_calls = []
+
+    def fake_simulate_grid(**kwargs):
+        simulation_calls.append(kwargs)
+        return dataset
+
+    monkeypatch.setattr(simulation, "simulate_grid", fake_simulate_grid)
+    adapter = DeterministicAdapter()
+    base_config = {
+        "true_params": {
+            "Sp4": 1.0,
+            "tau_b": 0.5,
+            "initial_kind": "Proximal bend",
+        },
+        "base_int_params": {"Sp4": 1.0, "tau_b": 0.5},
+        "base_ext_params": {"A": 1e-3},
+        "initial_kind": "Proximal bend",
+        "loss_scan_param": "Sp4",
+        "loss_scan_min": 0.5,
+        "loss_scan_max": 1.5,
+        "loss_scan_points": 5,
+        "loss_scan_spacing": "linear",
+        "ext_batch_mode": "rows",
+        "ext_param_rows": [
+            {"A": 1e-3, "w0": 0.0, "psi": 0.0},
+            {"A": 1e-3, "w0": 1.0, "psi": 0.5},
+        ],
+        "sim_batch_mode": "rows",
+        "sim_param_rows": [
+            {"T_min": 0.0, "T_max": 10.0, "N_T": 200,
+             "T_sim_max": 20.0},
+            {"T_min": 10.0, "T_max": 20.0, "N_T": 101,
+             "T_sim_max": 20.0},
+        ],
+        "combine_mode": "one_to_one",
+        "sim_time_params": {"T_sim_max": 20.0},
+        "t_sim_max": 20.0,
+    }
+    progress = []
+    result = compute_loss_scan(
+        base_config,
+        model_adapter=adapter,
+        progress_callback=progress.append,
+    )
+
+    assert len(simulation_calls) == 1
+    call = simulation_calls[0]
+    assert call["param_keys_to_infer"] == ["Sp4"]
+    assert call["base_int_params"] == {"Sp4": 1.0, "tau_b": 0.5}
+    assert call["ext_batch_mode"] == "rows"
+    assert call["ext_param_rows"] == base_config["ext_param_rows"]
+    assert call["sim_batch_mode"] == "rows"
+    assert call["sim_param_rows"] == base_config["sim_param_rows"]
+    assert call["combine_mode"] == "one_to_one"
+    assert call["initial_kind"] == "Proximal bend"
+    assert call["sim_time_params"] == {"T_sim_max": 20.0}
+    assert call["t_sim_max"] == 20.0
+    assert call["model_adapter"] is adapter
+
+    values = np.linspace(0.5, 1.5, 5)
+    expected_losses = []
+    for value in values:
+        cond0 = _default_loss_fn(
+            np.array([value * 2.0 + 0.5]), np.array([2.5])
+        )
+        cond1 = _default_loss_fn(
+            np.array([value * 1.0 + 0.5]), np.array([1.5])
+        )
+        expected_losses.append(cond0 + cond1)
+
+    assert result["param"] == "Sp4"
+    np.testing.assert_allclose(result["values"], values)
+    np.testing.assert_allclose(
+        result["losses"], expected_losses, rtol=1e-12, atol=1e-15
+    )
+    assert result["center"] == 1.0
+    assert result["true_value"] == 1.0
+    assert result["min"] == 0.5
+    assert result["max"] == 1.5
+    assert result["points"] == 5
+    assert result["step"] == pytest.approx(0.25)
+    assert result["spacing"] == "linear"
+    assert result["n_conditions"] == 2
+    assert result["losses"][2] == pytest.approx(0.0, abs=1e-15)
+
+    # One model instance per condition per grid point, preserving all other
+    # ground-truth internal parameters.
+    assert len(created) == len(values) * len(entries)
+    assert all(inst.int_params["tau_b"] == 0.5 for inst in created)
+    assert [
+        inst.int_params["Sp4"] for inst in created[::2]
+    ] == pytest.approx(list(values))
+    assert len(progress) == 1 + len(values)
+    assert "Simulating ground truth" in progress[0]
+    assert "Loss scan 1/5: Sp4=0.5" in progress[1]
+    assert "Loss scan 5/5: Sp4=1.5" in progress[-1]
+
+    # Step-derived point counts and explicit log grids are supported.
+    step_config = dict(base_config)
+    step_config.pop("loss_scan_points")
+    step_config["loss_scan_step"] = 0.25
+    step_result = compute_loss_scan(step_config, model_adapter=adapter)
+    assert step_result["points"] == 5
+    np.testing.assert_allclose(step_result["values"], values)
+
+    log_config = dict(base_config)
+    log_config.update({
+        "loss_scan_min": 1.0,
+        "loss_scan_max": 8.0,
+        "loss_scan_points": 4,
+        "loss_scan_spacing": "log",
+        "loss_scan_center": 2.0,
+    })
+    log_result = compute_loss_scan(log_config, model_adapter=adapter)
+    np.testing.assert_allclose(log_result["values"], [1.0, 2.0, 4.0, 8.0])
+    assert log_result["step"] == pytest.approx(2.0)
+    assert log_result["spacing"] == "log"
+    assert log_result["center"] == 2.0
+    assert log_result["true_value"] == 1.0
+
+
+def test_compute_loss_scan_rejects_invalid_and_excluded_parameters(
+    monkeypatch,
+):
+    import forward.simulation as simulation
+    from inference.loss_scan import compute_loss_scan
+
+    def fail_if_simulated(**kwargs):
+        raise AssertionError("validation should happen before simulation")
+
+    monkeypatch.setattr(simulation, "simulate_grid", fail_if_simulated)
+    base = {
+        "true_params": {"Sp4": 1.0},
+        "base_int_params": {"Sp4": 1.0},
+        "loss_scan_min": 0.5,
+        "loss_scan_max": 1.5,
+        "loss_scan_points": 3,
+    }
+    for excluded in ("N", "X0", "X_0"):
+        with pytest.raises(ValueError, match="cannot be loss-scanned"):
+            compute_loss_scan(
+                {**base, "loss_scan_param": excluded},
+                model_adapter=object(),
+            )
+    with pytest.raises(ValueError, match="not an internal parameter"):
+        compute_loss_scan(
+            {**base, "loss_scan_param": "tau_b"},
+            model_adapter=object(),
+        )
+    with pytest.raises(ValueError, match="greater than min"):
+        compute_loss_scan(
+            {
+                **base,
+                "loss_scan_param": "Sp4",
+                "loss_scan_min": 2.0,
+                "loss_scan_max": 1.0,
+            },
+            model_adapter=object(),
+        )
+    with pytest.raises(ValueError, match="positive range minimum"):
+        compute_loss_scan(
+            {
+                **base,
+                "loss_scan_param": "Sp4",
+                "loss_scan_spacing": "log",
+                "loss_scan_min": 0.0,
+            },
+            model_adapter=object(),
+        )
+
+
+def test_run_loss_scan_backend_wrapper_captures_log_and_progress(
+    monkeypatch,
+):
+    from model_plugins.filament import backend
+
+    calls = []
+
+    def fake_compute(config, *, model_adapter=None, progress_callback=None):
+        calls.append(dict(config))
+        print("ground truth simulation log")
+        progress_callback("scan progress line")
+        return {
+            "param": "Sp4",
+            "points": 3,
+            "values": [1.0, 2.0, 3.0],
+            "losses": [0.0, 1.0, 2.0],
+        }
+
+    monkeypatch.setattr(backend, "compute_loss_scan", fake_compute)
+    progress = []
+    result = backend.run_loss_scan(
+        {"loss_scan_param": "Sp4"},
+        progress=progress.append,
+    )
+    assert calls == [{"loss_scan_param": "Sp4"}]
+    assert result["log"].strip() == "ground truth simulation log"
+    assert result["points"] == 3
+    assert progress == [
+        "scan progress line",
+        "Loss scan finished: 3 point(s) for Sp4.",
+    ]
+
+
 if __name__ == "__main__":
     test_single_pass_basic()
     test_compute_hessian_false()

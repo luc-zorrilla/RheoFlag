@@ -25,6 +25,7 @@ from model_api.schema import (
 )
 from .markdown_math import md_latex
 from .theme import TEXT
+from .ui import NoWheelComboBox
 
 
 LABEL_WIDTH = 168
@@ -230,7 +231,7 @@ class ParameterPanel(QWidget):
         label.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))
         layout.addWidget(label)
 
-        combo = QComboBox()
+        combo = NoWheelComboBox()
         combo.addItems(list(spec.choices))
         combo.setCurrentText(spec.default)
         combo.setToolTip(md_latex(tooltip, color=TEXT, font_px=13))

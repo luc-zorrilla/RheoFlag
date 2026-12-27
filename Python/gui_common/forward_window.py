@@ -70,6 +70,7 @@ from .theme import (
     TEXT,
 )
 from .ui import (
+    NoWheelComboBox,
     PlotTextCache,
     TraceLegendSample as _TraceLegendSample,
     clear_curve as _shared_clear_curve,
@@ -246,7 +247,7 @@ class ForwardWindow(QMainWindow):
         control_bar.addWidget(_rich_label(
             "**Output Transformation:**", font_px=13
         ))
-        self.view_mode = QComboBox()
+        self.view_mode = NoWheelComboBox()
         self.view_mode.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToContents
         )

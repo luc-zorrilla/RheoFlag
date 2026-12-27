@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .ui import NoWheelComboBox
+
 # Defaults chosen to match the shared dark theme.
 DEFAULT_AXIS_COLOR = "#B4BCC8"
 DEFAULT_TICK_WIDTH = 1.5
@@ -748,7 +750,7 @@ class PlotSettingsDialog(QDialog):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        self.target_combo = QComboBox()
+        self.target_combo = NoWheelComboBox()
         self.target_label = QLabel("Plot:")
         for key in self._keys:
             target = self._controller.target(key)
@@ -777,8 +779,8 @@ class PlotSettingsDialog(QDialog):
         grid.setVerticalSpacing(5)
         grid.setColumnStretch(1, 1)
 
-        self.x_scale = QComboBox()
-        self.y_scale = QComboBox()
+        self.x_scale = NoWheelComboBox()
+        self.y_scale = NoWheelComboBox()
         for combo in (self.x_scale, self.y_scale):
             combo.addItem("Linear", False)
             combo.addItem("Log\u2081\u2080", True)

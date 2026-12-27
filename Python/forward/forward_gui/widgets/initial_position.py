@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_common.ui import NoWheelComboBox
+
 from ..initial_position import (
     NAMED_INITIAL_POSITIONS,
     default_initial_script_path,
@@ -91,7 +93,7 @@ class InitialPositionControl(QFrame):
         ))
         top.addWidget(label)
 
-        self.combo = QComboBox()
+        self.combo = NoWheelComboBox()
         self.combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToContents
         )

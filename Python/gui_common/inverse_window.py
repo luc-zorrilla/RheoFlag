@@ -1,5 +1,6 @@
 """Generic inverse-problem GUI shell driven by an inverse model plugin."""
 
+import itertools
 import json
 import math
 import re
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QStatusBar,
     QTabWidget,
     QTableWidget,
@@ -59,8 +61,18 @@ from .theme import (
     LOSS_PALETTE, PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
-from .ui import rich_label as _rich_label
+from .ui import NoWheelComboBox, rich_label as _rich_label
 from .workers import BackendJobController
+from inference.loss_scan import (
+    DEFAULT_SCAN_POINTS,
+    EXCLUDED_SCAN_PARAMETERS,
+    normalize_scan_spacing,
+    points_for_step,
+    step_for_points,
+    validate_scan_bounds,
+    validate_scan_points,
+    validate_scan_step,
+)
 
 
 _RUN_IDLE_STYLE = PRIMARY_ACTION_STYLE
@@ -107,6 +119,10 @@ class InverseWindow(QMainWindow):
         self._param_order = []
         self._live_buffers = {}
         self._plot_mode = "value"
+        self._loss_scan_result = None
+        self._loss_scan_syncing = False
+        self._loss_scan_last_truth = None
+        self._loss_scan_center_follows_truth = True
         self._live_mode = False
         self._result_param_keys = []
         self._optimizer_panel = None
@@ -127,6 +143,20 @@ class InverseWindow(QMainWindow):
         self.controller.cancelled.connect(self._on_cancelled)
         self.controller.progress.connect(self._on_progress)
         self.controller.live.connect(self._on_live)
+
+        scan_entry = getattr(
+            self.plugin,
+            "loss_scan_backend_entry",
+            None,
+        ) or "model_plugins.filament.backend:run_loss_scan"
+        self.scan_controller = BackendJobController(str(scan_entry), self)
+        self.scan_controller.started.connect(self._on_loss_scan_started)
+        self.scan_controller.finished.connect(self._on_loss_scan_finished)
+        self.scan_controller.failed.connect(self._on_loss_scan_failed)
+        self.scan_controller.cancelled.connect(
+            self._on_loss_scan_cancelled
+        )
+        self.scan_controller.progress.connect(self._on_loss_scan_progress)
 
         self._build_ui()
         self._connect_controls()
@@ -326,6 +356,10 @@ class InverseWindow(QMainWindow):
             self.experimental_box.setVisible(False)
         body.addWidget(self.experimental_box, 0)
 
+        # ---------- Loss-function scan ----------
+        self.loss_scan_box = self._build_loss_scan_box()
+        body.addWidget(self.loss_scan_box, 0)
+
         # ---------- Inference parameters ----------
         self.inference_box = QGroupBox("Inference Parameters")
         inference_layout = QVBoxLayout(self.inference_box)
@@ -341,7 +375,7 @@ class InverseWindow(QMainWindow):
 
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
-        self.pass_preset_combo = QComboBox()
+        self.pass_preset_combo = NoWheelComboBox()
         self.pass_preset_combo.setMinimumHeight(28)
         self.pass_preset_combo.addItem("Load preset...", None)
         options_hook = getattr(self.plugin, "pass_preset_options", None)
@@ -418,7 +452,7 @@ class InverseWindow(QMainWindow):
         opt_layout.setSpacing(2)
         opt_row = QHBoxLayout()
         opt_row.setSpacing(4)
-        self.opt_combo = QComboBox()
+        self.opt_combo = NoWheelComboBox()
         self.opt_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -518,6 +552,8 @@ class InverseWindow(QMainWindow):
             "Error",
             left_value="value",
             right_value="error",
+            third_label="Loss function",
+            third_value="loss_function",
         )
         self.plot_mode_toggle.set_left_tooltip(
             "Show inferred parameter values along optimizer steps."
@@ -525,9 +561,14 @@ class InverseWindow(QMainWindow):
         self.plot_mode_toggle.set_right_tooltip(
             "Show stepwise relative error against the true values."
         )
+        self.plot_mode_toggle.set_third_tooltip(
+            "Show the computed ground-truth loss function over the chosen "
+            "parameter grid in place of the trajectory subplots."
+        )
         self.plot_mode_toggle.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
+        self.loss_function_button = self.plot_mode_toggle.third_button
         plot_controls.addWidget(self.plot_mode_toggle)
         plot_controls.addStretch(1)
         plot_container_layout.addLayout(plot_controls)
@@ -546,12 +587,29 @@ class InverseWindow(QMainWindow):
         self._set_value_plot_label("value")
         self.ax = self.value_plot
         self.traj_ax = self.loss_plot
-        plot_container_layout.addWidget(self.plot_widget, 1)
+
+        # Third view: a single loss-function plot that replaces the two
+        # trajectory subplots without destroying their state.
+        self.loss_scan_widget = pg.GraphicsLayoutWidget()
+        self.loss_scan_widget.setBackground(PLOT_BG)
+        self.loss_scan_plot = self.loss_scan_widget.addPlot(row=0, col=0)
+        self.loss_scan_plot.setTitle("")
+        self.loss_scan_plot.setLabel("bottom", "parameter")
+        self.loss_scan_plot.setLabel("left", "loss")
+        self.plot_stack = QStackedWidget()
+        self.plot_stack.addWidget(self.plot_widget)
+        self.plot_stack.addWidget(self.loss_scan_widget)
+        self.plot_stack.setCurrentWidget(self.plot_widget)
+        plot_container_layout.addWidget(self.plot_stack, 1)
 
         self.parameter_legend_label = QLabel("")
         self.loss_legend_label = QLabel("")
+        self.loss_scan_legend_label = QLabel("")
+        self.loss_scan_legend_label.setVisible(False)
         for legend_label in (
-            self.parameter_legend_label, self.loss_legend_label
+            self.parameter_legend_label,
+            self.loss_legend_label,
+            self.loss_scan_legend_label,
         ):
             legend_label.setTextFormat(Qt.TextFormat.RichText)
             legend_label.setWordWrap(True)
@@ -667,6 +725,31 @@ class InverseWindow(QMainWindow):
             self.combine_toggle.changed.connect(
                 self._on_combine_mode_changed
             )
+        if getattr(self, "loss_scan_param_combo", None) is not None:
+            self.loss_scan_param_combo.currentIndexChanged.connect(
+                self._on_loss_scan_param_changed
+            )
+            self.loss_scan_center_edit.textChanged.connect(
+                self._on_loss_scan_center_edited
+            )
+            self.loss_scan_min_edit.textChanged.connect(
+                self._on_loss_scan_range_changed
+            )
+            self.loss_scan_max_edit.textChanged.connect(
+                self._on_loss_scan_range_changed
+            )
+            self.loss_scan_points_edit.textChanged.connect(
+                self._on_loss_scan_points_changed
+            )
+            self.loss_scan_step_edit.textChanged.connect(
+                self._on_loss_scan_step_changed
+            )
+            self.loss_scan_spacing_combo.currentIndexChanged.connect(
+                self._on_loss_scan_spacing_changed
+            )
+            self.loss_scan_button.clicked.connect(
+                self._on_loss_scan_clicked
+            )
         self.plot_mode_toggle.changed.connect(self._on_plot_mode_changed)
 
     # ------------------------------------------------------- batch editors
@@ -696,6 +779,831 @@ class InverseWindow(QMainWindow):
         return self._batch_specs_from_plugin(
             "simulation_batch_specs", "simulation"
         )
+
+    # ------------------------------------------------------ loss-scan panel
+    def _loss_scan_parameters(self):
+        hook = getattr(self.plugin, "loss_scan_parameters", None)
+        keys = []
+        if callable(hook):
+            try:
+                keys = [
+                    str(key).strip()
+                    for key in (hook() or [])
+                    if str(key).strip()
+                ]
+            except Exception:
+                keys = []
+        if keys:
+            return keys
+        schema = getattr(self.plugin, "true_panel_schema", None)
+        specs = list(getattr(schema, "specs", ()) or ())
+        internal = []
+        fallback = []
+        for spec in specs:
+            key = str(getattr(spec, "key", "") or "").strip()
+            if (
+                not key
+                or key in EXCLUDED_SCAN_PARAMETERS
+                or getattr(spec, "choices", None)
+            ):
+                continue
+            group = str(getattr(spec, "group", "") or "").strip().lower()
+            if group in ("internal", "internal parameters"):
+                internal.append(key)
+            else:
+                fallback.append(key)
+        return internal or fallback
+
+    def _build_loss_scan_box(self):
+        box = QGroupBox("Loss scan")
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(4)
+
+        specs_by_key = {}
+        schema = getattr(self.plugin, "true_panel_schema", None)
+        for spec in getattr(schema, "specs", ()) or ():
+            specs_by_key[str(getattr(spec, "key", ""))] = spec
+        self._loss_scan_spec_by_key = specs_by_key
+
+        self.loss_scan_param_combo = NoWheelComboBox()
+        self.loss_scan_param_combo.setToolTip(md_latex(
+            "Internal numeric parameter to scan around its ground-truth "
+            "value. Integer $N$ and initial position $X_0$ are excluded.",
+            font_px=12,
+        ))
+        params = self._loss_scan_parameters()
+        for key in params:
+            spec = specs_by_key.get(key)
+            label = (
+                str(getattr(spec, "label", "") or key)
+                if spec is not None else key
+            )
+            self.loss_scan_param_combo.addItem(key, key)
+            if label != key:
+                idx = self.loss_scan_param_combo.count() - 1
+                self.loss_scan_param_combo.setItemData(
+                    idx, f"{key} — {label}", Qt.ItemDataRole.ToolTipRole
+                )
+        if self.loss_scan_param_combo.count() == 0:
+            self.loss_scan_param_combo.addItem("Sp4", "Sp4")
+        self.loss_scan_param_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+
+        self.loss_scan_center_edit = QLineEdit()
+        self.loss_scan_center_edit.setToolTip(md_latex(
+            "Central (ground-truth) reference value for the scanned "
+            "parameter. Defaults to the current ground truth.",
+            font_px=12,
+        ))
+        self.loss_scan_min_edit = QLineEdit()
+        self.loss_scan_max_edit = QLineEdit()
+        self.loss_scan_min_edit.setToolTip(md_latex(
+            "Lower bound (min) of the scan range.", font_px=12
+        ))
+        self.loss_scan_max_edit.setToolTip(md_latex(
+            "Upper bound (max) of the scan range.", font_px=12
+        ))
+        self.loss_scan_points_edit = QLineEdit()
+        self.loss_scan_step_edit = QLineEdit()
+        self.loss_scan_points_edit.setToolTip(md_latex(
+            "Number of evenly spaced scan points; editing it updates the "
+            "step size.", font_px=12
+        ))
+        self.loss_scan_step_edit.setToolTip(md_latex(
+            "Spacing between scan points (linear difference, or "
+            "multiplicative ratio for log spacing); editing it updates the "
+            "number of points.", font_px=12
+        ))
+        self.loss_scan_spacing_combo = NoWheelComboBox()
+        self.loss_scan_spacing_combo.addItem("Linear", "linear")
+        self.loss_scan_spacing_combo.addItem("Log", "log")
+        self.loss_scan_spacing_combo.setToolTip(md_latex(
+            "Choose linearly or logarithmically spaced scan points. Log "
+            "spacing requires a positive range minimum.",
+            font_px=12,
+        ))
+
+        grid.addWidget(QLabel("Parameter"), 0, 0)
+        grid.addWidget(self.loss_scan_param_combo, 0, 1, 1, 3)
+        grid.addWidget(QLabel("Central value"), 1, 0)
+        grid.addWidget(self.loss_scan_center_edit, 1, 1, 1, 3)
+        grid.addWidget(QLabel("Min"), 2, 0)
+        grid.addWidget(self.loss_scan_min_edit, 2, 1)
+        grid.addWidget(QLabel("Max"), 2, 2)
+        grid.addWidget(self.loss_scan_max_edit, 2, 3)
+        grid.addWidget(QLabel("Points"), 3, 0)
+        grid.addWidget(self.loss_scan_points_edit, 3, 1)
+        grid.addWidget(QLabel("Step size"), 3, 2)
+        grid.addWidget(self.loss_scan_step_edit, 3, 3)
+        grid.addWidget(QLabel("Spacing"), 4, 0)
+        grid.addWidget(self.loss_scan_spacing_combo, 4, 1, 1, 3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        layout.addLayout(grid)
+
+        self.loss_scan_button = QPushButton("Compute loss function")
+        self.loss_scan_button.setMinimumHeight(28)
+        self.loss_scan_button.setToolTip(md_latex(
+            "Simulate the ground-truth dataset once and evaluate the total "
+            "loss at every point in the range, then plot it.",
+            font_px=12,
+        ))
+        layout.addWidget(self.loss_scan_button)
+        self.loss_scan_compute_button = self.loss_scan_button
+        self.loss_scan_group = box
+        return box
+
+    def _current_loss_scan_param(self):
+        combo = getattr(self, "loss_scan_param_combo", None)
+        if combo is None:
+            return ""
+        data = combo.currentData()
+        return str(data) if data else str(combo.currentText() or "")
+
+    def _current_loss_scan_spacing(self):
+        combo = getattr(self, "loss_scan_spacing_combo", None)
+        if combo is None:
+            return "linear"
+        data = combo.currentData()
+        return normalize_scan_spacing(
+            data if data else combo.currentText()
+        )
+
+    def _loss_scan_spec(self, param):
+        return (getattr(self, "_loss_scan_spec_by_key", {}) or {}).get(
+            str(param or "")
+        )
+
+    def _loss_scan_truth_value(self, param=None):
+        param = str(param or self._current_loss_scan_param() or "")
+        try:
+            values = dict(self.true_panel.values())
+        except Exception:
+            values = {}
+        if param in values:
+            try:
+                value = float(values[param])
+                if np.isfinite(value):
+                    return value
+            except (TypeError, ValueError):
+                pass
+        spec = self._loss_scan_spec(param)
+        try:
+            return float(getattr(spec, "default", 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _default_loss_scan_range(self, param, center):
+        spec = self._loss_scan_spec(param)
+        try:
+            bound_lo = float(getattr(spec, "lo", -math.inf))
+            bound_hi = float(getattr(spec, "hi", math.inf))
+        except (TypeError, ValueError):
+            bound_lo, bound_hi = -math.inf, math.inf
+        center = float(center)
+        if center > 0.0:
+            lo, hi = center / 2.0, center * 2.0
+        elif center < 0.0:
+            lo, hi = center * 2.0, center / 2.0
+        else:
+            lo = 0.0 if bound_lo >= 0.0 else -1.0
+            hi = 1.0
+        if bound_lo < bound_hi:
+            if lo < bound_lo and not (
+                center == 0.0 and bound_lo >= 0.0
+            ):
+                lo = bound_lo
+            if hi > bound_hi:
+                hi = bound_hi
+            if hi <= lo:
+                lo, hi = bound_lo, bound_hi
+        if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
+            lo, hi = -1.0, 1.0
+        return float(lo), float(hi)
+
+    @staticmethod
+    def _format_scan_value(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+        if number == 0.0:
+            return "0"
+        return f"{number:.10g}"
+
+    @staticmethod
+    def _set_scan_edit_text(edit, text):
+        if edit is None:
+            return
+        edit.blockSignals(True)
+        try:
+            edit.setText(str(text))
+        finally:
+            edit.blockSignals(False)
+
+    def _set_loss_scan_spacing(self, spacing):
+        combo = getattr(self, "loss_scan_spacing_combo", None)
+        if combo is None:
+            return
+        idx = combo.findData(normalize_scan_spacing(spacing))
+        if idx < 0:
+            idx = combo.findData("linear")
+        combo.blockSignals(True)
+        try:
+            combo.setCurrentIndex(max(0, idx))
+        finally:
+            combo.blockSignals(False)
+
+    def _loss_scan_bounds_from_ui(self):
+        lo_text = self.loss_scan_min_edit.text().strip()
+        hi_text = self.loss_scan_max_edit.text().strip()
+        try:
+            lo = float(lo_text)
+            hi = float(hi_text)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "Loss scan range min and max must be numbers."
+            ) from None
+        return validate_scan_bounds(lo, hi)
+
+    def _recompute_loss_scan_step_from_points(self):
+        if self._loss_scan_syncing:
+            return
+        try:
+            lo, hi = self._loss_scan_bounds_from_ui()
+            points = validate_scan_points(
+                self.loss_scan_points_edit.text().strip()
+            )
+            spacing = self._current_loss_scan_spacing()
+            step = step_for_points(lo, hi, points, spacing)
+        except ValueError:
+            return
+        self._set_scan_edit_text(
+            self.loss_scan_step_edit, self._format_scan_value(step)
+        )
+
+    def _on_loss_scan_param_changed(self, *_args):
+        if self._loss_scan_syncing:
+            return
+        param = self._current_loss_scan_param()
+        truth = self._loss_scan_truth_value(param)
+        lo, hi = self._default_loss_scan_range(param, truth)
+        self._loss_scan_syncing = True
+        try:
+            self._set_scan_edit_text(
+                self.loss_scan_center_edit,
+                self._format_scan_value(truth),
+            )
+            self._set_scan_edit_text(
+                self.loss_scan_min_edit, self._format_scan_value(lo)
+            )
+            self._set_scan_edit_text(
+                self.loss_scan_max_edit, self._format_scan_value(hi)
+            )
+            if self._current_loss_scan_spacing() == "log" and lo <= 0.0:
+                self._set_loss_scan_spacing("linear")
+        finally:
+            self._loss_scan_syncing = False
+        self._loss_scan_center_follows_truth = True
+        self._loss_scan_last_truth = truth
+        self._recompute_loss_scan_step_from_points()
+
+    def _on_loss_scan_center_edited(self, text):
+        try:
+            value = float(text)
+        except (TypeError, ValueError):
+            self._loss_scan_center_follows_truth = False
+            return
+        truth = self._loss_scan_truth_value()
+        self._loss_scan_center_follows_truth = bool(
+            np.isfinite(value)
+            and np.isclose(value, truth, rtol=1e-12, atol=1e-15)
+        )
+
+    def _on_loss_scan_range_changed(self, *_args):
+        if self._loss_scan_syncing:
+            return
+        self._recompute_loss_scan_step_from_points()
+
+    def _on_loss_scan_points_changed(self, *_args):
+        if self._loss_scan_syncing:
+            return
+        try:
+            validate_scan_points(
+                self.loss_scan_points_edit.text().strip()
+            )
+        except ValueError:
+            return
+        self._recompute_loss_scan_step_from_points()
+
+    def _on_loss_scan_step_changed(self, *_args):
+        if self._loss_scan_syncing:
+            return
+        try:
+            spacing = self._current_loss_scan_spacing()
+            step = validate_scan_step(
+                self.loss_scan_step_edit.text().strip(), spacing
+            )
+            lo, hi = self._loss_scan_bounds_from_ui()
+            points = points_for_step(lo, hi, step, spacing)
+        except ValueError:
+            return
+        self._set_scan_edit_text(self.loss_scan_points_edit, str(points))
+
+    def _on_loss_scan_spacing_changed(self, *_args):
+        if self._loss_scan_syncing:
+            return
+        self._recompute_loss_scan_step_from_points()
+
+    def _loss_scan_config_fields(self):
+        param = self._current_loss_scan_param() or "Sp4"
+        spacing = self._current_loss_scan_spacing()
+        truth = self._loss_scan_truth_value(param)
+        fields = {
+            "loss_scan_param": param,
+            "loss_scan_spacing": spacing,
+            "loss_scan_center": truth,
+        }
+        try:
+            center = float(self.loss_scan_center_edit.text().strip())
+            if np.isfinite(center):
+                fields["loss_scan_center"] = center
+        except (TypeError, ValueError):
+            pass
+        try:
+            lo, hi = self._loss_scan_bounds_from_ui()
+            fields["loss_scan_min"] = lo
+            fields["loss_scan_max"] = hi
+        except ValueError:
+            lo = hi = None
+        try:
+            points = validate_scan_points(
+                self.loss_scan_points_edit.text().strip()
+            )
+            fields["loss_scan_points"] = int(points)
+        except ValueError:
+            points = None
+        try:
+            step = float(self.loss_scan_step_edit.text().strip())
+            if np.isfinite(step) and step > 0.0:
+                fields["loss_scan_step"] = step
+        except (TypeError, ValueError):
+            pass
+        if (
+            "loss_scan_step" not in fields
+            and lo is not None and hi is not None
+            and points is not None
+        ):
+            try:
+                fields["loss_scan_step"] = step_for_points(
+                    lo, hi, points, spacing
+                )
+            except ValueError:
+                pass
+        return fields
+
+    def _validated_loss_scan_config(self):
+        param = self._current_loss_scan_param()
+        if not param:
+            raise ValueError("Choose a parameter to scan.")
+        available = self._loss_scan_parameters()
+        if available and param not in available:
+            raise ValueError(
+                f"Parameter {param!r} is not available for loss scanning."
+            )
+        lo, hi = self._loss_scan_bounds_from_ui()
+        spacing = self._current_loss_scan_spacing()
+        points_text = self.loss_scan_points_edit.text().strip()
+        if points_text:
+            points = validate_scan_points(points_text)
+        else:
+            step = validate_scan_step(
+                self.loss_scan_step_edit.text().strip(), spacing
+            )
+            points = points_for_step(lo, hi, step, spacing)
+        step = step_for_points(lo, hi, points, spacing)
+        center_text = self.loss_scan_center_edit.text().strip()
+        truth = self._loss_scan_truth_value(param)
+        if center_text:
+            try:
+                center = float(center_text)
+            except (TypeError, ValueError):
+                raise ValueError("Central value must be a number.") from None
+            if not np.isfinite(center):
+                raise ValueError("Central value must be finite.")
+        else:
+            center = truth
+        config = self._build_config()
+        if not isinstance(config, dict):
+            raise ValueError("Could not build a loss-scan configuration.")
+        config.update({
+            "loss_scan_param": param,
+            "loss_scan_center": float(center),
+            "loss_scan_min": float(lo),
+            "loss_scan_max": float(hi),
+            "loss_scan_points": int(points),
+            "loss_scan_step": float(step),
+            "loss_scan_spacing": spacing,
+        })
+        return config
+
+    def _apply_loss_scan_config(self, cfg):
+        if not hasattr(self, "loss_scan_param_combo"):
+            return
+        combo = self.loss_scan_param_combo
+        requested = str(getattr(cfg, "loss_scan_param", "") or "")
+        idx = combo.findData(requested) if requested else -1
+        if idx < 0 and combo.count():
+            idx = 0
+        combo.blockSignals(True)
+        try:
+            combo.setCurrentIndex(max(0, idx))
+        finally:
+            combo.blockSignals(False)
+        param = self._current_loss_scan_param()
+        truth = self._loss_scan_truth_value(param)
+
+        center_raw = getattr(cfg, "loss_scan_center", None)
+        try:
+            center = (
+                float(center_raw)
+                if center_raw is not None and str(center_raw).strip()
+                else truth
+            )
+        except (TypeError, ValueError):
+            center = truth
+        if not np.isfinite(center):
+            center = truth
+
+        default_lo, default_hi = self._default_loss_scan_range(param, center)
+        lo_raw = getattr(cfg, "loss_scan_min", None)
+        hi_raw = getattr(cfg, "loss_scan_max", None)
+        try:
+            lo = float(lo_raw) if lo_raw is not None else default_lo
+            hi = float(hi_raw) if hi_raw is not None else default_hi
+            lo, hi = validate_scan_bounds(lo, hi)
+        except (TypeError, ValueError):
+            lo, hi = default_lo, default_hi
+
+        spacing = normalize_scan_spacing(
+            getattr(cfg, "loss_scan_spacing", "linear")
+        )
+        points_raw = getattr(cfg, "loss_scan_points", None)
+        try:
+            points = (
+                validate_scan_points(points_raw)
+                if points_raw is not None else DEFAULT_SCAN_POINTS
+            )
+        except ValueError:
+            points = DEFAULT_SCAN_POINTS
+        try:
+            step = step_for_points(lo, hi, points, spacing)
+        except ValueError:
+            if spacing == "log":
+                spacing = "linear"
+            try:
+                step = step_for_points(lo, hi, points, spacing)
+            except ValueError:
+                step = (hi - lo) / max(1, points - 1)
+
+        self._loss_scan_syncing = True
+        try:
+            self._set_loss_scan_spacing(spacing)
+            self._set_scan_edit_text(
+                self.loss_scan_center_edit,
+                self._format_scan_value(center),
+            )
+            self._set_scan_edit_text(
+                self.loss_scan_min_edit, self._format_scan_value(lo)
+            )
+            self._set_scan_edit_text(
+                self.loss_scan_max_edit, self._format_scan_value(hi)
+            )
+            self._set_scan_edit_text(
+                self.loss_scan_points_edit, str(int(points))
+            )
+            self._set_scan_edit_text(
+                self.loss_scan_step_edit, self._format_scan_value(step)
+            )
+        finally:
+            self._loss_scan_syncing = False
+        self._loss_scan_center_follows_truth = bool(
+            np.isclose(center, truth, rtol=1e-12, atol=1e-15)
+        )
+        self._loss_scan_last_truth = truth
+
+    def _sync_loss_scan_truth(self):
+        if not hasattr(self, "loss_scan_center_edit"):
+            return
+        param = self._current_loss_scan_param()
+        truth = self._loss_scan_truth_value(param)
+        previous_truth = self._loss_scan_last_truth
+        self._loss_scan_last_truth = truth
+        if (
+            previous_truth is None
+            or not np.isfinite(previous_truth)
+            or np.isclose(truth, previous_truth, rtol=1e-12, atol=1e-15)
+        ):
+            return
+        if not self._loss_scan_center_follows_truth:
+            return
+        old_lo, old_hi = self._default_loss_scan_range(
+            param, previous_truth
+        )
+        new_lo, new_hi = self._default_loss_scan_range(param, truth)
+        try:
+            cur_lo, cur_hi = self._loss_scan_bounds_from_ui()
+        except ValueError:
+            cur_lo = cur_hi = None
+        self._loss_scan_syncing = True
+        try:
+            self._set_scan_edit_text(
+                self.loss_scan_center_edit,
+                self._format_scan_value(truth),
+            )
+            if (
+                cur_lo is not None
+                and np.isclose(cur_lo, old_lo, rtol=1e-12, atol=1e-15)
+                and np.isclose(cur_hi, old_hi, rtol=1e-12, atol=1e-15)
+            ):
+                if self._current_loss_scan_spacing() == "log" and new_lo <= 0:
+                    self._set_loss_scan_spacing("linear")
+                self._set_scan_edit_text(
+                    self.loss_scan_min_edit,
+                    self._format_scan_value(new_lo),
+                )
+                self._set_scan_edit_text(
+                    self.loss_scan_max_edit,
+                    self._format_scan_value(new_hi),
+                )
+        finally:
+            self._loss_scan_syncing = False
+        self._recompute_loss_scan_step_from_points()
+
+    def _on_optimal_simulation_clicked(self, *_args):
+        try:
+            w0_values = self._external_w0_values()
+        except ValueError as exc:
+            self._show_status(f"Cannot build optimal grid: {exc}", 6000)
+            return
+        if not w0_values:
+            self._show_status(
+                "Cannot build optimal grid: the external batch is empty.",
+                6000,
+            )
+            return
+        base_row = self._default_batch_row("sim")
+        hook = getattr(self.plugin, "optimal_simulation_rows", None)
+        try:
+            if callable(hook):
+                try:
+                    rows = hook(w0_values, base_row=base_row)
+                except TypeError:
+                    rows = hook(w0_values)
+            else:
+                rows = [dict(base_row) for _ in w0_values]
+            rows = [
+                dict(row) for row in (rows or [])
+                if isinstance(row, dict)
+            ]
+        except Exception as exc:
+            self._show_status(f"Cannot build optimal grid: {exc}", 6000)
+            return
+        if not rows:
+            self._show_status(
+                "Cannot build optimal grid: no simulation rows were produced.",
+                6000,
+            )
+            return
+        self._apply_batch_state("sim", "rows", rows=rows)
+        if getattr(self, "combine_toggle", None) is not None:
+            self.combine_toggle.set_value("one_to_one", emit=False)
+        self._refresh_batch_summaries()
+        self._show_status(
+            f"Built {len(rows)} optimal simulation row(s) for external "
+            f"w0 = {', '.join(self._format_scan_value(v) for v in w0_values)}; "
+            "combination set to 1-to-1.",
+            6000,
+        )
+
+    def _external_w0_values(self):
+        problem, ext = self._batch_state("ext")
+        if problem:
+            raise ValueError(problem)
+        if ext.get("mode") == "rows":
+            rows = ext.get("rows") or []
+            return [float(row.get("w0", 0.0)) for row in rows]
+        ranges = ext.get("ranges") or {}
+        specs = self._batch_specs("ext")
+        if not specs:
+            return []
+        value_lists = []
+        w0_index = None
+        for idx, spec in enumerate(specs):
+            values = ranges.get(spec.key)
+            if not isinstance(values, (list, tuple)) or not values:
+                values = [getattr(spec, "default", 0.0)]
+            value_lists.append(list(values))
+            if spec.key == "w0":
+                w0_index = idx
+        w0_values = []
+        for combo in itertools.product(*value_lists):
+            w0_values.append(
+                float(combo[w0_index]) if w0_index is not None else 0.0
+            )
+        return w0_values
+
+    def _on_loss_scan_clicked(self, *_args):
+        if self.scan_controller.is_busy:
+            self._show_status("A loss scan is already running.")
+            return
+        try:
+            config = self._validated_loss_scan_config()
+        except Exception as exc:
+            self._show_status(f"Cannot compute loss function: {exc}")
+            QMessageBox.warning(
+                self, "Invalid loss scan", str(exc)
+            )
+            return
+        self._show_status(
+            f"Computing loss function over "
+            f"{self._current_loss_scan_param()}..."
+        )
+        self.scan_controller.request_payload(config)
+
+    def _set_loss_scan_idle(self):
+        if hasattr(self, "loss_scan_button"):
+            self.loss_scan_button.setEnabled(True)
+            self.loss_scan_button.setText("Compute loss function")
+
+    def _on_loss_scan_started(self, seq):
+        if hasattr(self, "loss_scan_button"):
+            self.loss_scan_button.setEnabled(False)
+        self._show_status(f"Loss scan #{seq} running...")
+
+    def _on_loss_scan_cancelled(self, seq):
+        self._set_loss_scan_idle()
+        self._show_status(
+            f"Loss scan #{seq} cancelled — previous loss plot kept."
+        )
+
+    def _on_loss_scan_failed(self, seq, message):
+        self._set_loss_scan_idle()
+        last = (
+            message.strip().splitlines()[-1]
+            if message and message.strip() else "unknown error"
+        )
+        self._show_status(f"Loss scan #{seq} failed: {last}")
+        self.log_edit.append(f"ERROR: {message}")
+
+    def _on_loss_scan_progress(self, text):
+        text = str(text or "")
+        if text.strip():
+            self.log_edit.append(text)
+
+    def _on_loss_scan_finished(self, seq, result):
+        self._set_loss_scan_idle()
+        if not isinstance(result, dict) or not result.get("values"):
+            self._show_status(
+                f"Loss scan #{seq} finished without a usable grid."
+            )
+            return
+        self._loss_scan_result = dict(result)
+        self.plot_mode_toggle.set_value("loss_function", emit=False)
+        self._on_plot_mode_changed("loss_function")
+        self._show_status(
+            f"Loss scan #{seq} finished: {len(result.get('values', []))} "
+            f"point(s) for {result.get('param', '')}."
+        )
+
+    def _render_loss_scan_result(self, result=None):
+        if not hasattr(self, "loss_scan_plot"):
+            return
+        if result is None:
+            result = self._loss_scan_result
+        plot = self.loss_scan_plot
+        self._clear_plot(plot)
+        if not isinstance(result, dict):
+            if hasattr(self, "loss_scan_legend_label"):
+                self.loss_scan_legend_label.setText("")
+            return
+        param = str(result.get("param") or self._current_loss_scan_param())
+        spacing = normalize_scan_spacing(result.get("spacing"))
+        try:
+            x = np.asarray(result.get("values") or [], dtype=float)
+            y = np.asarray(result.get("losses") or [], dtype=float)
+        except (TypeError, ValueError):
+            x = y = np.array([], dtype=float)
+        n = min(x.size, y.size)
+        x, y = x[:n], y[:n]
+        use_log = bool(
+            spacing == "log"
+            and x.size
+            and np.all(np.isfinite(x))
+            and np.all(x > 0.0)
+        )
+        plot.setLogMode(x=use_log, y=False)
+        plot.setTitle("")
+        plot.setLabel("bottom", param)
+        plot.setLabel("left", "loss")
+
+        entries = []
+        curve_color = LOSS_PALETTE[0] if LOSS_PALETTE else TEXT
+        if self._plot_curve(
+            plot,
+            x,
+            y,
+            curve_color,
+            Qt.PenStyle.SolidLine,
+            3.0,
+            6.0,
+            f"{param} · loss",
+        ) is not None:
+            entries.append({
+                "label": f"{param} · loss",
+                "color": curve_color,
+                "marker": "▬",
+            })
+
+        try:
+            center = float(result.get("center"))
+        except (TypeError, ValueError):
+            center = None
+        if center is not None and np.isfinite(center):
+            if not use_log or center > 0.0:
+                line = pg.InfiniteLine(
+                    pos=center,
+                    angle=90,
+                    pen=pg.mkPen(
+                        MUTED,
+                        width=2.0,
+                        style=Qt.PenStyle.DashLine,
+                    ),
+                )
+                line._trace_role = "reference"
+                plot.addItem(line)
+                entries.append({
+                    "label": (
+                        f"central {param}="
+                        f"{self._format_scan_value(center)}"
+                    ),
+                    "color": MUTED,
+                    "marker": "│",
+                })
+
+        finite_mask = np.isfinite(x) & np.isfinite(y)
+        if np.any(finite_mask):
+            valid_idx = np.where(finite_mask)[0]
+            best_local = int(valid_idx[int(np.argmin(y[finite_mask]))])
+            marker_color = (
+                LOSS_PALETTE[1] if len(LOSS_PALETTE) > 1 else curve_color
+            )
+            marker = plot.plot(
+                [float(x[best_local])],
+                [float(y[best_local])],
+                pen=None,
+                symbol="d",
+                symbolSize=9.0,
+                symbolBrush=marker_color,
+                symbolPen=marker_color,
+                name=f"{param} · minimum",
+            )
+            marker._trace_role = "standard"
+            marker.setDynamicRangeLimit(None)
+            entries.append({
+                "label": (
+                    f"min loss {self._format_scan_value(y[best_local])} at "
+                    f"{param}={self._format_scan_value(x[best_local])}"
+                ),
+                "color": marker_color,
+                "marker": "◆",
+            })
+        self._loss_scan_legend_entries = entries
+        label = getattr(self, "loss_scan_legend_label", None)
+        if label is not None:
+            label.setText(self._legend_rich_text(entries))
+        self._sync_plot_view()
+
+    def _sync_plot_view(self):
+        if not hasattr(self, "plot_stack"):
+            return
+        is_scan = getattr(self, "_plot_mode", "value") == "loss_function"
+        self.plot_stack.setCurrentWidget(
+            self.loss_scan_widget if is_scan else self.plot_widget
+        )
+        for name in ("parameter_legend_label", "loss_legend_label"):
+            label = getattr(self, name, None)
+            if label is not None:
+                label.setVisible(not is_scan)
+        scan_label = getattr(self, "loss_scan_legend_label", None)
+        if scan_label is not None:
+            scan_label.setVisible(is_scan)
 
     @staticmethod
     def _grid_spec_scale(spec):
@@ -890,8 +1798,19 @@ class InverseWindow(QMainWindow):
         row_buttons.setSpacing(6)
         add_btn = QPushButton("Add")
         remove_btn = QPushButton("Remove")
+        optimal_btn = None
+        if kind == "sim":
+            optimal_btn = QPushButton("Optimal")
+            optimal_btn.setToolTip(md_latex(
+                "Rebuild one simulation row per external condition using an "
+                "optimal frequency-adapted time grid (T_min=10/w0, "
+                "T_max=20/w0, N_T=101) and pair the batches 1-to-1.",
+                font_px=12,
+            ))
         row_buttons.addWidget(add_btn)
         row_buttons.addWidget(remove_btn)
+        if optimal_btn is not None:
+            row_buttons.addWidget(optimal_btn)
         row_buttons.addStretch(1)
         rows_layout.addLayout(row_buttons)
         layout.addWidget(rows_widget)
@@ -909,6 +1828,8 @@ class InverseWindow(QMainWindow):
         setattr(self, f"{kind}_rows_table", rows_table)
         setattr(self, f"{kind}_add_row_btn", add_btn)
         setattr(self, f"{kind}_remove_row_btn", remove_btn)
+        if optimal_btn is not None:
+            setattr(self, f"{kind}_optimal_btn", optimal_btn)
         setattr(self, f"{kind}_batch_summary", summary)
         if kind == "ext":
             # Compatibility aliases used by older code/tests.
@@ -925,6 +1846,10 @@ class InverseWindow(QMainWindow):
         remove_btn.clicked.connect(
             lambda _checked=False, k=kind: self._remove_batch_row(k)
         )
+        if optimal_btn is not None:
+            optimal_btn.clicked.connect(
+                lambda _checked=False: self._on_optimal_simulation_clicked()
+            )
         self._on_batch_mode_changed(kind, "product", populate=False)
         return box
 
@@ -1428,6 +2353,7 @@ class InverseWindow(QMainWindow):
         # Internal truth values no longer populate the batch editors; keep
         # combination summaries in sync when the panel changes.
         self._update_combine_summary()
+        self._sync_loss_scan_truth()
 
     def _on_passes_ui_changed(self, *_args):
         self._update_combine_summary()
@@ -1847,7 +2773,7 @@ class InverseWindow(QMainWindow):
             guess_map.update(initial_guess)
         w_name = QLineEdit(name)
         w_params = QLineEdit(params)
-        w_subset = QComboBox()
+        w_subset = NoWheelComboBox()
         w_subset.addItems([
             label for _key, label in self._pass_filter_options
         ] or ["all data"])
@@ -2075,7 +3001,10 @@ class InverseWindow(QMainWindow):
             "int_param_ranges": {},
         }
         if callable(hook):
-            return hook(**payload_kwargs)
+            config = hook(**payload_kwargs)
+            if isinstance(config, dict):
+                config.update(self._loss_scan_config_fields())
+            return config
         base_ext = self._batch_spec_defaults("ext")
         sim_time = self._batch_spec_defaults("sim")
         t_sim_max = float(
@@ -2103,7 +3032,7 @@ class InverseWindow(QMainWindow):
             for key, value in true_vals.items()
             if key != "initial_kind"
         }
-        return {
+        config = {
             **payload_kwargs,
             "base_int_params": base_int,
             "base_ext_params": base_ext,
@@ -2114,6 +3043,8 @@ class InverseWindow(QMainWindow):
             "n_jobs_per_pass": -1,
             "t_sim_max": t_sim_max,
         }
+        config.update(self._loss_scan_config_fields())
+        return config
 
     def _reset_all(self):
         """Reset inference settings to plugin defaults; keep result plots."""
@@ -2249,6 +3180,7 @@ class InverseWindow(QMainWindow):
         if getattr(self, "combine_toggle", None) is not None:
             self.combine_toggle.set_value(combine, emit=False)
         self._refresh_batch_summaries()
+        self._apply_loss_scan_config(cfg)
         self._sync_parameter_tabs(self._pass_table_param_keys())
 
     def _pass_table_param_keys(self):
@@ -2464,8 +3396,15 @@ class InverseWindow(QMainWindow):
         self.value_plot.setLabel("left", label)
 
     def _on_plot_mode_changed(self, mode):
-        self._plot_mode = "error" if str(mode) == "error" else "value"
-        self._set_value_plot_label(self._plot_mode)
+        mode = str(mode)
+        if mode not in ("value", "error", "loss_function"):
+            mode = "value"
+        self._plot_mode = mode
+        self._set_value_plot_label(mode)
+        self._sync_plot_view()
+        if mode == "loss_function":
+            self._render_loss_scan_result()
+            return
         if self._live_mode:
             self._render_live_views()
         else:
@@ -3293,11 +4232,14 @@ class InverseWindow(QMainWindow):
                         true_refs.append(ref_key)
                 if p_idx is not None:
                     for seg_idx, segment in enumerate(segments):
-                        dimmed = (
-                            bool(segment.get("local_optimization"))
+                        if (
+                            shade_non_best
+                            and bool(segment.get("local_optimization"))
                             and best_local_idx is not None
                             and seg_idx != best_local_idx
-                        )
+                        ):
+                            continue
+                        dimmed = False
                         vectors = segment["vectors"]
                         values = []
                         for vector in vectors:
@@ -3355,11 +4297,14 @@ class InverseWindow(QMainWindow):
                         top_has_data = True
 
             for seg_idx, segment in enumerate(segments):
-                dimmed = (
-                    bool(segment.get("local_optimization"))
+                if (
+                    shade_non_best
+                    and bool(segment.get("local_optimization"))
                     and best_local_idx is not None
                     and seg_idx != best_local_idx
-                )
+                ):
+                    continue
+                dimmed = False
                 self._plot_curve(
                     self.loss_plot,
                     segment["steps"],
@@ -3404,6 +4349,7 @@ class InverseWindow(QMainWindow):
             parameter_legend_entries, loss_legend_entries
         )
         self._active_plot_target = top_key
+        self._sync_plot_view()
 
     def _render_result_plots(self):
         entries = list(getattr(self, "_result_entries", []) or [])
@@ -3884,4 +4830,6 @@ class InverseWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.controller.shutdown()
+        if hasattr(self, "scan_controller"):
+            self.scan_controller.shutdown()
         super().closeEvent(event)

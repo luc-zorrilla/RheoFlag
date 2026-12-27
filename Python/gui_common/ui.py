@@ -7,10 +7,22 @@ import pyqtgraph as pg
 from pyqtgraph.graphicsItems.LegendItem import ItemSample, drawSymbol
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QComboBox, QLabel
 
 from .markdown_math import md_latex
 from .theme import DISABLED, TEXT
+
+
+class NoWheelComboBox(QComboBox):
+    """Combo box that ignores mouse-wheel changes until the user clicks it.
+
+    Scrolling inside long parameter panels or pass tables should scroll the
+    surrounding view rather than silently changing a dropdown value.  The
+    dropdown can still be opened and changed with an explicit click.
+    """
+
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class TraceLegendSample(ItemSample):

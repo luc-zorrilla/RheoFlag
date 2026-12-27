@@ -15,6 +15,7 @@ import numpy as np
 
 FILAMENT_BACKEND_ENTRY = "model_plugins.filament.backend:run_forward"
 FILAMENT_INFERENCE_BACKEND_ENTRY = "model_plugins.filament.backend:run_inference"
+FILAMENT_LOSS_SCAN_BACKEND_ENTRY = "model_plugins.filament.backend:run_loss_scan"
 
 
 def filament_model_class():
@@ -299,6 +300,7 @@ def default_adapter() -> FilamentModelAdapter:
 __all__ = [
     "FILAMENT_BACKEND_ENTRY",
     "FILAMENT_INFERENCE_BACKEND_ENTRY",
+    "FILAMENT_LOSS_SCAN_BACKEND_ENTRY",
     "FilamentModelAdapter",
     "default_adapter",
     "filament_bounds",

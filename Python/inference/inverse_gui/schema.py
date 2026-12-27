@@ -66,6 +66,15 @@ class InferenceConfig:
     # How external and simulation batches are combined.
     combine_mode: str = "one_to_one"  # "one_to_one" | "cross_product"
 
+    # Ground-truth functional loss scan settings.
+    loss_scan_param: str = "Sp4"
+    loss_scan_center: Optional[float] = None
+    loss_scan_min: Optional[float] = None
+    loss_scan_max: Optional[float] = None
+    loss_scan_points: int = 21
+    loss_scan_step: Optional[float] = None
+    loss_scan_spacing: str = "linear"  # "linear" | "log"
+
     # Single internal-truth batch and legacy workflow metadata.
     int_param_ranges: Dict[str, List] = field(default_factory=dict)
     base_int_params: Dict[str, Any] = field(default_factory=dict)
@@ -105,6 +114,14 @@ class InferenceConfig:
         )
         data["combine_mode"] = normalize_combine_mode(
             data.get("combine_mode"), default="one_to_one"
+        )
+        spacing = str(
+            data.get("loss_scan_spacing", "linear") or "linear"
+        ).strip().lower()
+        data["loss_scan_spacing"] = (
+            "log"
+            if spacing in ("log", "log10", "logarithmic", "logspace")
+            else "linear"
         )
 
         valid = {f.name for f in fields(cls)}

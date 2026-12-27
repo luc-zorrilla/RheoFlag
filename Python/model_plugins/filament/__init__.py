@@ -3,6 +3,7 @@
 from .adapter import (
     FILAMENT_BACKEND_ENTRY,
     FILAMENT_INFERENCE_BACKEND_ENTRY,
+    FILAMENT_LOSS_SCAN_BACKEND_ENTRY,
     FilamentModelAdapter,
     default_adapter,
     filament_bounds,
@@ -14,6 +15,7 @@ from .adapter import (
 __all__ = [
     "FILAMENT_BACKEND_ENTRY",
     "FILAMENT_INFERENCE_BACKEND_ENTRY",
+    "FILAMENT_LOSS_SCAN_BACKEND_ENTRY",
     "FilamentModelAdapter",
     "default_adapter",
     "filament_bounds",

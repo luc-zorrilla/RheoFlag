@@ -46,7 +46,11 @@ from forward.forward_gui.widgets.direction_dial import FlowDirectionDial
 from forward.forward_gui.widgets.initial_position import InitialPositionControl
 from forward.forward_gui.widgets.mode_switch import SimulationModeControl
 from model_api.trace import PlotTargetSpec, SimulationRequest
-from model_plugins.filament import FILAMENT_BACKEND_ENTRY, FILAMENT_INFERENCE_BACKEND_ENTRY
+from model_plugins.filament import (
+    FILAMENT_BACKEND_ENTRY,
+    FILAMENT_INFERENCE_BACKEND_ENTRY,
+    FILAMENT_LOSS_SCAN_BACKEND_ENTRY,
+)
 from model_plugins.filament.adapter import default_adapter
 
 from gui_common.plot_settings import (
@@ -1141,6 +1145,7 @@ class FilamentInversePlugin:
     model_id = "filament"
     display_title = "Inverse Viscoelastic Filament (Parameter Inference)"
     backend_entry = FILAMENT_INFERENCE_BACKEND_ENTRY
+    loss_scan_backend_entry = FILAMENT_LOSS_SCAN_BACKEND_ENTRY
     true_panel_schema = INVERSE_TRUE_SCHEMA
 
     # ------------------------------------------------------------------ specs
@@ -1155,6 +1160,71 @@ class FilamentInversePlugin:
         keys = ("T_min", "T_max", "N_T", "T_sim_max")
         by_key = {spec.key: spec for spec in PARAM_SPECS}
         return [by_key[key] for key in keys if key in by_key]
+
+    def optimal_simulation_rows(self, w0_values, base_row=None):
+        """Build one optimal simulation-batch row per external ``w0``.
+
+        Dynamic conditions use ``T0 = 1 / w0`` with a window of
+        ``10*T0``..``20*T0`` sampled as ``N_T = 101`` points (step
+        ``T0 / 10``).  Static ``w0 = 0`` conditions keep the default simulation
+        row values.  ``T_sim_max`` is preserved from the base row.
+        """
+        base = {
+            "T_min": 0.0,
+            "T_max": 10.0,
+            "N_T": 200,
+            "T_sim_max": 20.0,
+        }
+        for key, value in dict(base_row or {}).items():
+            if key in ("T_min", "T_max", "N_T", "T_sim_max"):
+                try:
+                    base[key] = float(value)
+                except (TypeError, ValueError):
+                    pass
+        base["N_T"] = int(round(float(base["N_T"])))
+        wall = float(base["T_sim_max"])
+        rows = []
+        for raw_w0 in w0_values or []:
+            try:
+                w0 = float(raw_w0)
+            except (TypeError, ValueError):
+                raise ValueError("External batch w0 must be a number.") from None
+            if not math.isfinite(w0) or w0 < 0.0:
+                raise ValueError(
+                    "External batch w0 must be a non-negative finite number."
+                )
+            if w0 == 0.0:
+                rows.append({
+                    "T_min": float(base["T_min"]),
+                    "T_max": float(base["T_max"]),
+                    "N_T": int(base["N_T"]),
+                    "T_sim_max": wall,
+                })
+                continue
+            t0 = 1.0 / w0
+            rows.append({
+                "T_min": float(10.0 * t0),
+                "T_max": float(20.0 * t0),
+                "N_T": 101,
+                "T_sim_max": wall,
+            })
+        return rows
+
+    def loss_scan_parameters(self):
+        """Internal numeric parameters available for the loss-function scan."""
+        excluded = {"N", "X0", "X_0", "initial_kind"}
+        keys = []
+        for spec in getattr(self.true_panel_schema, "specs", ()) or ():
+            key = str(getattr(spec, "key", "") or "")
+            if not key or key in excluded:
+                continue
+            if getattr(spec, "choices", None):
+                continue
+            group = str(getattr(spec, "group", "") or "").strip().lower()
+            if group not in ("internal", "internal parameters"):
+                continue
+            keys.append(key)
+        return keys
 
     # ------------------------------------------------------------------ presets
     def ground_truth_presets(self):

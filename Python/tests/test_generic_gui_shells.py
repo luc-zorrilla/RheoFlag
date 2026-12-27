@@ -12,9 +12,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics
-from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QScrollArea
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QWheelEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QGroupBox,
+    QLabel,
+    QScrollArea,
+)
 
 from gui_common.forward_window import ForwardWindow
 from gui_common.inverse_window import InverseWindow
@@ -29,6 +35,7 @@ from gui_common.theme import (
     PURPLE,
     STOP_ACTION_STYLE,
 )
+from gui_common.ui import NoWheelComboBox
 from gui_common.workers import FramedSubprocessController
 from inference.inverse_gui.schema import InferenceConfig
 from model_api import (
@@ -1618,47 +1625,30 @@ def test_filament_inverse_basinhopping_nested_segments_reset_steps():
         APP.processEvents()
 
         curves = _named_curves(window.value_plot, "Sp4 · Elastic")
-        assert len(curves) == 2
-        # Each local optimization resets step numbering; global endpoints are
-        # paired by index, not flattened into one global timeline.
-        np.testing.assert_allclose(curves[0].getData()[0], [0.0])
-        np.testing.assert_allclose(curves[0].getData()[1], [0.1])
+        assert len(curves) == 1
+        # Unsuccessful local optimizations are omitted entirely. The best
+        # local segment (lowest endpoint loss) resets step numbering and is
+        # paired with its global endpoint by index.
         np.testing.assert_allclose(
-            curves[1].getData()[0], [0.0, 1.0, 2.0]
+            curves[0].getData()[0], [0.0, 1.0, 2.0]
         )
         np.testing.assert_allclose(
-            curves[1].getData()[1], [0.2, 0.3, 0.4]
+            curves[0].getData()[1], [0.2, 0.3, 0.4]
         )
         loss_curves = _named_curves(window.loss_plot, "Elastic · loss")
-        assert len(loss_curves) == 2
-        np.testing.assert_allclose(loss_curves[0].getData()[0], [0.0])
-        np.testing.assert_allclose(loss_curves[0].getData()[1], [9.0])
+        assert len(loss_curves) == 1
         np.testing.assert_allclose(
-            loss_curves[1].getData()[0], [0.0, 1.0, 2.0]
+            loss_curves[0].getData()[0], [0.0, 1.0, 2.0]
         )
         np.testing.assert_allclose(
-            loss_curves[1].getData()[1], [8.0, 7.0, 6.0]
+            loss_curves[0].getData()[1], [8.0, 7.0, 6.0]
         )
-        # Only the best local optimization (lowest endpoint loss) stays
-        # prominent; the other local segment is dimmed with no markers.
-        assert curves[0]._trace_role == "dimmed"
-        assert curves[0].opts["symbol"] is None
-        assert curves[0].opts["pen"].color().alpha() == 70
-        assert curves[1]._trace_role == "standard"
-        assert curves[1].opts["symbol"] == "o"
-        assert curves[1].opts["pen"].color().alpha() == 255
-        assert (
-            curves[0].opts["pen"].widthF() * 2.0
-            == pytest.approx(curves[1].opts["pen"].widthF())
-        )
-        assert loss_curves[0]._trace_role == "dimmed"
-        assert loss_curves[0].opts["symbol"] is None
-        assert loss_curves[1]._trace_role == "standard"
-        assert loss_curves[1].opts["symbol"] == "o"
+        assert curves[0]._trace_role == "standard"
+        assert curves[0].opts["symbol"] == "o"
+        assert curves[0].opts["pen"].color().alpha() == 255
+        assert loss_curves[0]._trace_role == "standard"
+        assert loss_curves[0].opts["symbol"] == "o"
         assert loss_curves[0].opts["pen"].color().name().upper() == (
-            LOSS_COLOR.upper()
-        )
-        assert loss_curves[1].opts["pen"].color().name().upper() == (
             LOSS_COLOR.upper()
         )
         markers = _named_curves(
@@ -1868,21 +1858,19 @@ def test_inverse_final_trajectory_dims_only_non_best_local_segments():
         assert len(live_curves) == 4
         assert all(c._trace_role == "standard" for c in live_curves)
 
-        # Final rendering dims all but the local segment with the lowest
-        # finite endpoint loss; trailing global-only segments stay normal.
+        # Final rendering omits all but the local segment with the lowest
+        # finite endpoint loss; trailing global-only segments stay visible.
         window._populate_results({"results_summary": [entry]})
         APP.processEvents()
         curves = _named_curves(window.value_plot, "Sp4 · Elastic")
-        assert len(curves) == 4
+        assert len(curves) == 2
         assert [c._trace_role for c in curves] == [
-            "dimmed", "standard", "dimmed", "standard",
+            "standard", "standard",
         ]
-        assert [c.opts["symbol"] for c in curves] == [
-            None, "o", None, "o",
-        ]
-        assert [len(c.getData()[0]) for c in curves] == [1, 3, 1, 2]
+        assert [c.opts["symbol"] for c in curves] == ["o", "o"]
+        assert [len(c.getData()[0]) for c in curves] == [3, 2]
+        assert curves[0].opts["pen"].color().name().upper() == ORANGE.upper()
         assert curves[1].opts["pen"].color().name().upper() == ORANGE.upper()
-        assert curves[3].opts["pen"].color().name().upper() == ORANGE.upper()
         markers = _named_curves(
             window.value_plot, "Sp4 · Elastic · global endpoint"
         )
@@ -1891,16 +1879,15 @@ def test_inverse_final_trajectory_dims_only_non_best_local_segments():
         np.testing.assert_allclose(markers[0].getData()[1], [0.5])
 
         loss_curves = _named_curves(window.loss_plot, "Elastic · loss")
+        assert len(loss_curves) == 2
         assert [c._trace_role for c in loss_curves] == [
-            "dimmed", "standard", "dimmed", "standard",
+            "standard", "standard",
         ]
-        assert [c.opts["symbol"] for c in loss_curves] == [
-            None, "o", None, "o",
-        ]
-        for idx, curve in enumerate(loss_curves):
+        assert [c.opts["symbol"] for c in loss_curves] == ["o", "o"]
+        for curve in loss_curves:
             color = curve.opts["pen"].color()
             assert color.name().upper() == LOSS_COLOR.upper()
-            assert color.alpha() == (70 if idx in (0, 2) else 255)
+            assert color.alpha() == 255
     finally:
         window.close()
 
@@ -2721,3 +2708,406 @@ def test_filament_inverse_optimizer_parameter_hooks():
     }
     local_schema = plugin.optimizer_parameter_schema("slsqp_optimizer")
     assert [spec.key for spec in local_schema.specs] == ["niter", "ftol"]
+
+
+def _wheel_event(delta_y=-120):
+    return QWheelEvent(
+        QPointF(5.0, 5.0),
+        QPointF(5.0, 5.0),
+        QPoint(0, 0),
+        QPoint(0, delta_y),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+
+
+def test_no_wheel_combo_ignores_wheel_and_is_used_by_main_controls():
+    plain = QComboBox()
+    guarded = NoWheelComboBox()
+    try:
+        for combo in (plain, guarded):
+            combo.addItems(["first", "second", "third"])
+            combo.setCurrentIndex(1)
+            combo.setFocus()
+            combo.show()
+        APP.processEvents()
+
+        plain_event = _wheel_event()
+        QApplication.sendEvent(plain, plain_event)
+        assert plain.currentIndex() == 2
+        assert plain_event.isAccepted()
+
+        guarded_event = _wheel_event()
+        QApplication.sendEvent(guarded, guarded_event)
+        assert guarded.currentIndex() == 1
+        assert not guarded_event.isAccepted()
+        # Explicit selection still works normally.
+        guarded.setCurrentIndex(2)
+        assert guarded.currentIndex() == 2
+    finally:
+        plain.close()
+        guarded.close()
+
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        for combo in (
+            window.pass_preset_combo,
+            window.opt_combo,
+            window.loss_scan_param_combo,
+            window.loss_scan_spacing_combo,
+            window.true_panel._rows["initial_kind"]["combo"],
+            window.passes_table.cellWidget(2, 0),
+        ):
+            assert isinstance(combo, NoWheelComboBox)
+        dialog = window.plot_settings.open_dialog(
+            window,
+            target_keys=window.plot_settings.target_keys(),
+        )
+        try:
+            assert isinstance(dialog.target_combo, NoWheelComboBox)
+            assert isinstance(dialog.x_scale, NoWheelComboBox)
+            assert isinstance(dialog.y_scale, NoWheelComboBox)
+        finally:
+            dialog.close()
+    finally:
+        window.close()
+
+
+def test_filament_inverse_optimal_simulation_rows_button():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert window.sim_optimal_btn.text() == "Optimal"
+        assert not hasattr(window, "ext_optimal_btn")
+        assert window.sim_optimal_btn.x() > window.sim_remove_row_btn.x()
+        assert window.sim_optimal_btn.x() > window.sim_add_row_btn.x()
+
+        # Explicit rows: w0 = 0 keeps static defaults, w0 = 2.5 uses
+        # T0 = 1 / w0 with a 10*T0..20*T0, N_T = 101 grid.
+        window.ext_batch_toggle.right_button.click()
+        APP.processEvents()
+        ext_table = window.ext_rows_table
+        assert ext_table.rowCount() == 2
+        ext_table.item(0, 1).setText("0")
+        ext_table.item(1, 1).setText("2.5")
+        window.combine_toggle.left_button.click()
+        APP.processEvents()
+        assert window.combine_toggle.value() == "cross_product"
+
+        window.sim_optimal_btn.click()
+        APP.processEvents()
+        assert window.sim_batch_toggle.value() == "rows"
+        assert window.sim_rows_widget.isVisible()
+        assert window.combine_toggle.value() == "one_to_one"
+        assert window.sim_rows_table.rowCount() == 2
+        rows = window._parse_batch_rows("sim")
+        assert [
+            (row["T_min"], row["T_max"], row["N_T"], row["T_sim_max"])
+            for row in rows
+        ] == pytest.approx([
+            (0.0, 10.0, 200, 20.0),
+            (4.0, 8.0, 101, 20.0),
+        ])
+        # Derived dT matches T0 / 10 for the dynamic condition.
+        t0 = 1.0 / 2.5
+        assert (rows[1]["T_max"] - rows[1]["T_min"]) / (
+            rows[1]["N_T"] - 1
+        ) == pytest.approx(t0 / 10.0)
+
+        # Product external mode expands every w0 and preserving a custom
+        # T_sim_max from the current simulation defaults.
+        window.ext_batch_toggle.left_button.click()
+        window.sim_batch_toggle.left_button.click()
+        APP.processEvents()
+        window.ext_product_edits["w0"].setText("0, 4")
+        window.sim_product_edits["T_sim_max"].setText("17")
+        APP.processEvents()
+        window.sim_optimal_btn.click()
+        APP.processEvents()
+        assert window.ext_batch_toggle.value() == "product"
+        assert window.sim_batch_toggle.value() == "rows"
+        assert window.combine_toggle.value() == "one_to_one"
+        rows = window._parse_batch_rows("sim")
+        assert window.sim_rows_table.rowCount() == 2
+        assert [
+            (row["T_min"], row["T_max"], row["N_T"], row["T_sim_max"])
+            for row in rows
+        ] == pytest.approx([
+            (0.0, 10.0, 200, 17.0),
+            (2.5, 5.0, 101, 17.0),
+        ])
+    finally:
+        window.close()
+
+
+def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert window.loss_scan_box.title() == "Loss scan"
+        assert window.loss_scan_button.text() == "Compute loss function"
+        param_combo = window.loss_scan_param_combo
+        params = [
+            param_combo.itemData(i) for i in range(param_combo.count())
+        ]
+        assert params == ["Sp4", "k0", "Beta", "tau_b", "tau_s", "gamma"]
+        assert "N" not in params and "X0" not in params
+        assert window._current_loss_scan_param() == "Sp4"
+        assert window.loss_scan_center_edit.text() == "1"
+        assert float(window.loss_scan_min_edit.text()) == pytest.approx(0.5)
+        assert float(window.loss_scan_max_edit.text()) == pytest.approx(2.0)
+        assert window.loss_scan_points_edit.text() == "21"
+        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
+            0.075
+        )
+        assert window.loss_scan_spacing_combo.currentData() == "linear"
+
+        # Editing points updates the linear step size.
+        window.loss_scan_points_edit.setText("11")
+        APP.processEvents()
+        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
+            0.15
+        )
+        # Editing the step size updates the number of points.
+        window.loss_scan_step_edit.setText("0.25")
+        APP.processEvents()
+        assert window.loss_scan_points_edit.text() == "7"
+
+        # Log spacing uses the multiplicative ratio between points.
+        window.loss_scan_spacing_combo.setCurrentIndex(
+            window.loss_scan_spacing_combo.findData("log")
+        )
+        APP.processEvents()
+        assert window._current_loss_scan_spacing() == "log"
+        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
+            4.0 ** (1.0 / 6.0)
+        )
+        window.loss_scan_step_edit.setText("2")
+        APP.processEvents()
+        assert window.loss_scan_points_edit.text() == "3"
+        # Range edits recompute the derived log step from the points.
+        window.loss_scan_max_edit.setText("8")
+        APP.processEvents()
+        assert float(window.loss_scan_step_edit.text()) == pytest.approx(4.0)
+
+        # Switching to a zero-centred parameter resets its truth defaults and
+        # falls back to linear spacing because log requires a positive min.
+        window.loss_scan_param_combo.setCurrentIndex(
+            param_combo.findData("Beta")
+        )
+        APP.processEvents()
+        assert window._current_loss_scan_param() == "Beta"
+        assert window.loss_scan_center_edit.text() == "0"
+        assert window.loss_scan_min_edit.text() == "0"
+        assert window.loss_scan_max_edit.text() == "1"
+        assert window._current_loss_scan_spacing() == "linear"
+        assert window.loss_scan_points_edit.text() == "3"
+
+        # Build a non-default loss-scan configuration, save it and reload it.
+        window.loss_scan_param_combo.setCurrentIndex(
+            param_combo.findData("Sp4")
+        )
+        APP.processEvents()
+        window.loss_scan_center_edit.setText("1.5")
+        window.loss_scan_min_edit.setText("0.5")
+        window.loss_scan_max_edit.setText("4.5")
+        window.loss_scan_points_edit.setText("5")
+        window.loss_scan_spacing_combo.setCurrentIndex(
+            window.loss_scan_spacing_combo.findData("log")
+        )
+        APP.processEvents()
+        expected_step = 9.0 ** 0.25
+        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
+            expected_step
+        )
+        cfg = window._build_config()
+        assert cfg["loss_scan_param"] == "Sp4"
+        assert cfg["loss_scan_center"] == pytest.approx(1.5)
+        assert cfg["loss_scan_min"] == pytest.approx(0.5)
+        assert cfg["loss_scan_max"] == pytest.approx(4.5)
+        assert cfg["loss_scan_points"] == 5
+        assert cfg["loss_scan_step"] == pytest.approx(expected_step)
+        assert cfg["loss_scan_spacing"] == "log"
+
+        preset_path = tmp_path / "loss_scan_preset.json"
+        with patch(
+            "gui_common.inverse_window.QFileDialog.getSaveFileName",
+            return_value=(str(preset_path), ""),
+        ):
+            window._save_preset()
+        saved = json.loads(preset_path.read_text())
+        assert saved["loss_scan_param"] == "Sp4"
+        assert saved["loss_scan_center"] == pytest.approx(1.5)
+        assert saved["loss_scan_min"] == pytest.approx(0.5)
+        assert saved["loss_scan_max"] == pytest.approx(4.5)
+        assert saved["loss_scan_points"] == 5
+        assert saved["loss_scan_step"] == pytest.approx(expected_step)
+        assert saved["loss_scan_spacing"] == "log"
+
+        window._reset_all()
+        APP.processEvents()
+        assert window._current_loss_scan_param() == "Sp4"
+        assert window.loss_scan_center_edit.text() == "1"
+        assert float(window.loss_scan_min_edit.text()) == pytest.approx(0.5)
+        assert float(window.loss_scan_max_edit.text()) == pytest.approx(2.0)
+        assert window.loss_scan_points_edit.text() == "21"
+        assert window.loss_scan_spacing_combo.currentData() == "linear"
+
+        with patch(
+            "gui_common.inverse_window.QFileDialog.getOpenFileName",
+            return_value=(str(preset_path), ""),
+        ):
+            window._load_preset()
+        APP.processEvents()
+        assert window._current_loss_scan_param() == "Sp4"
+        assert window.loss_scan_center_edit.text() == "1.5"
+        assert float(window.loss_scan_min_edit.text()) == pytest.approx(0.5)
+        assert float(window.loss_scan_max_edit.text()) == pytest.approx(4.5)
+        assert window.loss_scan_points_edit.text() == "5"
+        assert float(window.loss_scan_step_edit.text()) == pytest.approx(
+            expected_step
+        )
+        assert window.loss_scan_spacing_combo.currentData() == "log"
+
+        # Clicking Compute sends the validated scan config to the backend
+        # controller without touching the plot until results arrive.
+        with patch.object(
+            window.scan_controller,
+            "request_payload",
+            return_value=3,
+        ) as request:
+            window.loss_scan_button.click()
+            APP.processEvents()
+            request.assert_called_once()
+        payload = request.call_args.args[0]
+        assert payload["loss_scan_param"] == "Sp4"
+        assert payload["loss_scan_center"] == pytest.approx(1.5)
+        assert payload["loss_scan_min"] == pytest.approx(0.5)
+        assert payload["loss_scan_max"] == pytest.approx(4.5)
+        assert payload["loss_scan_points"] == 5
+        assert payload["loss_scan_spacing"] == "log"
+        assert payload["loss_scan_step"] == pytest.approx(expected_step)
+
+        # Ground-truth changes keep an untouched centre/range in sync.
+        window._reset_all()
+        APP.processEvents()
+        window.true_panel.set_values({"Sp4": 2.0}, emit=True)
+        APP.processEvents()
+        assert window.loss_scan_center_edit.text() == "2"
+        assert float(window.loss_scan_min_edit.text()) == pytest.approx(1.0)
+        assert float(window.loss_scan_max_edit.text()) == pytest.approx(4.0)
+    finally:
+        window.close()
+
+
+def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        assert window.plot_mode_toggle.third_button.text() == (
+            "Loss function"
+        )
+        assert window.plot_stack.currentWidget() is window.plot_widget
+        assert not window.loss_scan_legend_label.isVisible()
+        assert window.parameter_legend_label.isVisible()
+        assert window.loss_legend_label.isVisible()
+        assert window.plot_settings.target_keys() == [
+            "trajectory::parameters", "trajectory::loss",
+        ]
+        assert not hasattr(window, "plot_tabs")
+
+        result = {
+            "param": "Sp4",
+            "values": [0.5, 1.0, 1.5],
+            "losses": [0.4, 0.0, 0.3],
+            "center": 1.0,
+            "true_value": 1.0,
+            "min": 0.5,
+            "max": 1.5,
+            "points": 3,
+            "step": 0.5,
+            "spacing": "linear",
+            "n_conditions": 2,
+        }
+        window._on_loss_scan_finished(7, result)
+        APP.processEvents()
+        assert window._loss_scan_result == result
+        assert window._plot_mode == "loss_function"
+        assert window.plot_mode_toggle.value() == "loss_function"
+        assert window.plot_stack.currentWidget() is window.loss_scan_widget
+        assert window.loss_scan_legend_label.isVisible()
+        assert not window.parameter_legend_label.isVisible()
+        assert not window.loss_legend_label.isVisible()
+        assert window.loss_scan_button.isEnabled()
+
+        plot = window.loss_scan_plot
+        assert plot.getAxis("bottom").labelText == "Sp4"
+        assert plot.getAxis("left").labelText == "loss"
+        assert list(plot.getViewBox().state["logMode"]) == [False, False]
+        curves = _named_curves(plot, "Sp4 · loss")
+        assert len(curves) == 1
+        np.testing.assert_allclose(
+            curves[0].getData()[0], [0.5, 1.0, 1.5]
+        )
+        np.testing.assert_allclose(
+            curves[0].getData()[1], [0.4, 0.0, 0.3]
+        )
+        markers = _named_curves(plot, "Sp4 · minimum")
+        assert len(markers) == 1
+        np.testing.assert_allclose(markers[0].getData()[0], [1.0])
+        np.testing.assert_allclose(markers[0].getData()[1], [0.0])
+        assert markers[0]._trace_role == "standard"
+        assert markers[0].opts["symbol"] == "d"
+        reference_lines = [
+            item for item in plot.items
+            if getattr(item, "_trace_role", "") == "reference"
+        ]
+        assert len(reference_lines) == 1
+        assert reference_lines[0].value() == pytest.approx(1.0)
+        scan_legend = window.loss_scan_legend_label.text()
+        assert "Sp4 · loss" in scan_legend
+        assert "central Sp4=1" in scan_legend
+        assert "min loss 0 at Sp4=1" in scan_legend
+
+        # Log-spaced positive scans enable x-log plotting.
+        log_result = {
+            "param": "Sp4",
+            "values": [0.5, 1.0, 2.0],
+            "losses": [1.0, 0.0, 2.0],
+            "center": 1.0,
+            "spacing": "log",
+        }
+        window._render_loss_scan_result(log_result)
+        APP.processEvents()
+        assert list(plot.getViewBox().state["logMode"]) == [True, False]
+        log_curves = _named_curves(plot, "Sp4 · loss")
+        assert len(log_curves) == 1
+        np.testing.assert_allclose(
+            log_curves[0].getData()[0], np.log10([0.5, 1.0, 2.0])
+        )
+
+        # Returning to Value keeps the two-subplot trajectory view intact.
+        window.plot_mode_toggle.left_button.click()
+        APP.processEvents()
+        assert window._plot_mode == "value"
+        assert window.plot_stack.currentWidget() is window.plot_widget
+        assert window.parameter_legend_label.isVisible()
+        assert window.loss_legend_label.isVisible()
+        assert not window.loss_scan_legend_label.isVisible()
+        assert window.value_plot.getAxis("left").labelText == (
+            "inferred value"
+        )
+        window.plot_mode_toggle.third_button.click()
+        APP.processEvents()
+        assert window._plot_mode == "loss_function"
+        assert window.plot_stack.currentWidget() is window.loss_scan_widget
+        assert len(_named_curves(plot, "Sp4 · loss")) == 1
+    finally:
+        window.close()

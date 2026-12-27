@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtWidgets import QMenu
 
+from model_api.parameter_latex import parameter_latex
 from model_api.schema import ParameterSchema
 from model_plugins import get_inverse_plugin
 
@@ -63,7 +64,13 @@ from .theme import (
     LOSS_PALETTE, PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
-from .ui import NoWheelComboBox, rich_label as _rich_label
+from .ui import (
+    NoWheelComboBox,
+    RichTextHeaderView,
+    parameter_html,
+    parameter_symbols_for,
+    rich_label as _rich_label,
+)
 from .workers import BackendJobController
 from inference.loss_scan import (
     DEFAULT_SCAN_POINTS,
@@ -93,6 +100,7 @@ class InverseWindow(QMainWindow):
     def __init__(self, plugin=None):
         super().__init__()
         self.plugin = plugin if plugin is not None else get_inverse_plugin()
+        self._parameter_symbols = parameter_symbols_for(self.plugin)
         title = str(
             getattr(self.plugin, "display_title", "Parameter Inference")
         )
@@ -1825,12 +1833,14 @@ class InverseWindow(QMainWindow):
 
     def _batch_field_label(self, spec):
         key = str(getattr(spec, "key", "value"))
+        symbol = parameter_latex(key, self._parameter_symbols)
         scale = self._grid_spec_scale(spec)
         if abs(scale - math.pi) < 1e-9:
-            return f"{key} (\u00d7\u03c0)"
+            return rf"{symbol} ($\times\pi$)"
         if abs(scale - 1.0) > 1e-12:
-            return f"{key} (\u00d7{format_inverse_number(scale)})"
-        return key
+            scale_text = format_inverse_number(scale)
+            return rf"{symbol} ($\times {scale_text}$)"
+        return symbol
 
     def _build_batch_box(self, kind, title, specs):
         box = QGroupBox(title)
@@ -1878,9 +1888,17 @@ class InverseWindow(QMainWindow):
         grid.setVerticalSpacing(4)
         product_edits = {}
         for row, spec in enumerate(specs):
-            label = QLabel(self._batch_field_label(spec))
-            label.setToolTip(md_latex(
-                str(getattr(spec, "label", spec.key)), font_px=12
+            label = QLabel()
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setText(parameter_html(
+                self._batch_field_label(spec),
+                self._parameter_symbols,
+                font_px=13,
+            ))
+            label.setToolTip(parameter_html(
+                str(getattr(spec, "label", spec.key)),
+                self._parameter_symbols,
+                font_px=12,
             ))
             default_values = [getattr(spec, "default", 0.0)]
             edit = QLineEdit(self._format_grid_values(spec, default_values))
@@ -1916,6 +1934,11 @@ class InverseWindow(QMainWindow):
             font_px=11,
         ))
         rows_table = QTableWidget(0, len(specs))
+        rows_table.setHorizontalHeader(RichTextHeaderView(
+            Qt.Orientation.Horizontal,
+            rows_table,
+            symbols=self._parameter_symbols,
+        ))
         rows_table.setHorizontalHeaderLabels([spec.key for spec in specs])
         rows_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch

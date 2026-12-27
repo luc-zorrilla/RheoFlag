@@ -41,9 +41,14 @@ from gui_common.theme import (
     PURPLE,
     STOP_ACTION_STYLE,
 )
-from gui_common.ui import NoWheelComboBox
+from gui_common.ui import (
+    NoWheelComboBox,
+    RichTextHeaderView,
+    parameter_html,
+)
 from gui_common.workers import FramedSubprocessController
 from inference.inverse_gui.schema import InferenceConfig
+from model_api.parameter_latex import parameter_latex
 from model_api import (
     ForwardModelPlugin,
     InverseModelPlugin,
@@ -833,6 +838,53 @@ def test_filament_inverse_gui_layout_and_single_run_button():
             label.text() == "Rows (one condition per row)"
             for label in window.findChildren(QLabel)
         )
+        plugin_symbols = FilamentInversePlugin().parameter_symbols()
+        ext_product_labels = [
+            label.text()
+            for label in window.ext_product_widget.findChildren(QLabel)
+            if label.textFormat() == Qt.TextFormat.RichText
+        ]
+        assert parameter_html(
+            r"$A$", plugin_symbols, font_px=13
+        ) in ext_product_labels
+        assert parameter_html(
+            r"$\omega_0$", plugin_symbols, font_px=13
+        ) in ext_product_labels
+        assert parameter_html(
+            r"$\psi$ ($\times\pi$)", plugin_symbols, font_px=13
+        ) in ext_product_labels
+        sim_product_labels = [
+            label.text()
+            for label in window.sim_product_widget.findChildren(QLabel)
+            if label.textFormat() == Qt.TextFormat.RichText
+        ]
+        for key in ("T_min", "T_max", "N_T", "T_sim_max"):
+            assert parameter_html(
+                parameter_latex(key, plugin_symbols),
+                plugin_symbols,
+                font_px=13,
+            ) in sim_product_labels
+        for table, keys in (
+            (window.ext_rows_table, ("A", "w0", "psi")),
+            (
+                window.sim_rows_table,
+                ("T_min", "T_max", "N_T", "T_sim_max"),
+            ),
+        ):
+            header = table.horizontalHeader()
+            assert isinstance(header, RichTextHeaderView)
+            assert [
+                table.horizontalHeaderItem(c).text()
+                for c in range(len(keys))
+            ] == list(keys)
+            for key in keys:
+                assert header._rich_delegate.rendered_html(key) == (
+                    parameter_html(
+                        parameter_latex(key, plugin_symbols),
+                        plugin_symbols,
+                        font_px=13,
+                    )
+                )
         assert not hasattr(window, "ckpt_edit")
         assert not hasattr(window, "hess_text")
 

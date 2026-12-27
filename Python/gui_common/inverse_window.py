@@ -422,8 +422,17 @@ class InverseWindow(QMainWindow):
         self.pass_load_preset_combo = self.pass_preset_combo
 
         self.passes_table = QTableWidget(5, 0)
+        self.passes_table.setVerticalHeader(RichTextHeaderView(
+            Qt.Orientation.Vertical,
+            self.passes_table,
+            symbols=self._parameter_symbols,
+        ))
         self.passes_table.setVerticalHeaderLabels([
-            "Name", "Infer", "Filter", "Guess", "Fixed",
+            r"$\mathrm{Name}$",
+            r"$\mathrm{Infer}$",
+            r"$\mathrm{Filter}$",
+            r"$\mathrm{Guess}$",
+            r"$\mathrm{Fixed}$",
         ])
         self.passes_table.horizontalHeader().setVisible(False)
         self.passes_table.horizontalHeader().setSectionResizeMode(
@@ -3100,7 +3109,7 @@ class InverseWindow(QMainWindow):
             guess_map.update(initial_guess)
         w_name = QLineEdit(name)
         w_params = QLineEdit(params)
-        w_subset = NoWheelComboBox()
+        w_subset = RichTextComboBox(symbols=self._parameter_symbols)
         w_subset.addItems([
             label for _key, label in self._pass_filter_options
         ] or ["all data"])

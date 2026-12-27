@@ -1680,9 +1680,12 @@ class FilamentInversePlugin:
     # ------------------------------------------------------------------ passes
     def pass_filter_options(self):
         return [
-            ("w0_min", "w0 = min(w0s) (elastic)"),
-            ("w0_eq_0", "w0 = 0 (elastic)"),
-            ("w0_gt_0", "w0 > 0 (viscous)"),
+            (
+                "w0_min",
+                r"$\omega_0 = \min(\omega_{0,s})$ (elastic)",
+            ),
+            ("w0_eq_0", r"$\omega_0 = 0$ (elastic)"),
+            ("w0_gt_0", r"$\omega_0 > 0$ (viscous)"),
             ("all", "all data"),
         ]
 

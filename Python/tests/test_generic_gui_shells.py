@@ -890,16 +890,44 @@ def test_filament_inverse_gui_layout_and_single_run_button():
         assert not hasattr(window, "hess_text")
 
         # Passes table is transposed: attributes are rows, passes are columns.
-        assert [
+        pass_labels = [
             window.passes_table.verticalHeaderItem(r).text()
             for r in range(window.passes_table.rowCount())
-        ] == ["Name", "Infer", "Filter", "Guess", "Fixed"]
+        ]
+        assert pass_labels == [
+            r"$\mathrm{Name}$",
+            r"$\mathrm{Infer}$",
+            r"$\mathrm{Filter}$",
+            r"$\mathrm{Guess}$",
+            r"$\mathrm{Fixed}$",
+        ]
+        pass_header = window.passes_table.verticalHeader()
+        assert isinstance(pass_header, RichTextHeaderView)
+        for label in pass_labels:
+            assert pass_header._rich_delegate.rendered_html(label) == (
+                parameter_html(label, plugin_symbols, font_px=13)
+            )
         assert not window.passes_table.horizontalHeader().isVisible()
         assert window.passes_table.columnCount() == 2
         assert [
             window.passes_table.cellWidget(3, c).text()
             for c in range(window.passes_table.columnCount())
         ] == ["Sp4=0.1", "tau_b=0"]
+        filter_combo = window.passes_table.cellWidget(2, 0)
+        assert isinstance(filter_combo, RichTextComboBox)
+        filter_labels = [
+            filter_combo.itemText(i) for i in range(filter_combo.count())
+        ]
+        assert filter_labels == [
+            r"$\omega_0 = \min(\omega_{0,s})$ (elastic)",
+            r"$\omega_0 = 0$ (elastic)",
+            r"$\omega_0 > 0$ (viscous)",
+            "all data",
+        ]
+        for label in filter_labels:
+            assert filter_combo._rich_delegate.rendered_html(label) == (
+                parameter_html(label, plugin_symbols, font_px=13)
+            )
         # The default inference is a two-pass elastic + viscous fit.
         assert window._table_to_passes() == [{
             "name": "Elastic",

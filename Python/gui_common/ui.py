@@ -399,6 +399,34 @@ class RichTextHeaderView(QHeaderView):
         self._rich_delegate.set_parameter_symbols(symbols)
         self.viewport().update()
 
+    def sectionSizeFromContents(self, logicalIndex):
+        size = super().sectionSizeFromContents(logicalIndex)
+        if self.orientation() != Qt.Orientation.Vertical:
+            return size
+        model = self.model()
+        if model is None or logicalIndex < 0:
+            return size
+        value = model.headerData(
+            logicalIndex,
+            self.orientation(),
+            Qt.ItemDataRole.DisplayRole,
+        )
+        text = "" if value is None else str(value)
+        if not text:
+            return size
+        needed = rich_text_width(
+            text,
+            symbols=self._rich_delegate._symbols,
+            font=self.font(),
+            font_px=(
+                self._rich_delegate._font_px
+                if self._rich_delegate._font_px is not None
+                else _font_px(self.font(), fallback=13)
+            ),
+        )
+        size.setWidth(max(size.width(), int(needed) + 18))
+        return size
+
     def paintSection(self, painter, rect, logicalIndex):
         if not rect.isValid():
             return

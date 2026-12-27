@@ -2871,7 +2871,9 @@ class InverseWindow(QMainWindow):
         rows_table.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
-        rows_table.setMinimumHeight(120)
+        rows_table.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         rows_table.itemChanged.connect(
             lambda _item, k=kind: self._update_batch_summary(k)
         )
@@ -2963,6 +2965,33 @@ class InverseWindow(QMainWindow):
 
     def _batch_rows_table(self, kind):
         return getattr(self, f"{kind}_rows_table", None)
+
+    def _fit_batch_rows_table_height(self, kind):
+        table = self._batch_rows_table(kind)
+        if table is None:
+            return
+        table.ensurePolished()
+        header = table.horizontalHeader()
+        header_height = (
+            0 if header.isHidden() else int(header.sizeHint().height())
+        )
+        rows_height = 0
+        default_row_height = max(
+            1, int(table.verticalHeader().defaultSectionSize())
+        )
+        for row in range(table.rowCount()):
+            row_height = max(
+                default_row_height,
+                int(table.rowHeight(row)),
+            )
+            hint = table.sizeHintForRow(row)
+            if hint > 0:
+                row_height = max(row_height, int(hint))
+            rows_height += row_height
+        frame = 2 * int(table.frameWidth()) + 4
+        table.setFixedHeight(
+            max(1, header_height + rows_height + frame)
+        )
 
     def _batch_summary_label(self, kind):
         return getattr(self, f"{kind}_batch_summary", None)
@@ -3091,6 +3120,7 @@ class InverseWindow(QMainWindow):
                 table.setItem(r, c, self._batch_table_item(spec, value))
         finally:
             table.blockSignals(False)
+        self._fit_batch_rows_table_height(kind)
 
     def _set_batch_rows(self, kind, rows):
         table = self._batch_rows_table(kind)
@@ -3115,6 +3145,7 @@ class InverseWindow(QMainWindow):
                     table.setItem(r, c, item)
         finally:
             table.blockSignals(False)
+        self._fit_batch_rows_table_height(kind)
 
     def _add_batch_row(self, kind):
         self._append_batch_row(kind, self._default_batch_row(kind))
@@ -3132,6 +3163,7 @@ class InverseWindow(QMainWindow):
             table.removeRow(row)
         finally:
             table.blockSignals(False)
+        self._fit_batch_rows_table_height(kind)
         self._update_batch_summary(kind)
 
     def _on_batch_mode_changed(self, kind, mode=None, *, populate=True):
@@ -3148,6 +3180,7 @@ class InverseWindow(QMainWindow):
             table = self._batch_rows_table(kind)
             if table is not None and table.rowCount() == 0:
                 self._append_batch_row(kind, self._default_batch_row(kind))
+        self._fit_batch_rows_table_height(kind)
         self._update_batch_summary(kind)
 
     def _parse_batch_product(self, kind):

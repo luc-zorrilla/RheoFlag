@@ -1677,6 +1677,10 @@ def test_filament_inverse_batch_editors_and_validation():
         assert window.sim_rows_widget.isVisible()
         assert window.ext_rows_table.rowCount() == 2
         assert window.sim_rows_table.rowCount() == 2
+        for table in (window.ext_rows_table, window.sim_rows_table):
+            assert table.height() < 120
+            assert table.minimumHeight() == table.maximumHeight()
+        two_row_height = window.ext_rows_table.height()
         assert "2 condition(s)" in window.ext_batch_summary.text()
         assert "2 condition(s)" in window.sim_batch_summary.text()
         assert "2 condition(s)" in window.combine_summary.text()
@@ -1779,12 +1783,16 @@ def test_filament_inverse_batch_editors_and_validation():
         assert window.ext_rows_widget.isVisible()
         assert not window.ext_product_widget.isVisible()
         assert window.ext_rows_table.rowCount() == 2
+        assert window.ext_rows_table.height() == two_row_height
         window.ext_add_row_btn.click()
         APP.processEvents()
         assert window.ext_rows_table.rowCount() == 3
+        three_row_height = window.ext_rows_table.height()
+        assert three_row_height > two_row_height
         window.ext_remove_row_btn.click()
         APP.processEvents()
         assert window.ext_rows_table.rowCount() == 2
+        assert window.ext_rows_table.height() == two_row_height
 
         # Simulation rows validate time grid, integer N_T and positive wall time.
         window.sim_batch_toggle.right_button.click()

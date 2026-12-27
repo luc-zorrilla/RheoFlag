@@ -102,80 +102,6 @@ _BATCH_EXACT_ROLE = int(Qt.ItemDataRole.UserRole)
 _BATCH_DISPLAY_ROLE = _BATCH_EXACT_ROLE + 1
 
 
-class _ReferenceTickAxis(pg.AxisItem):
-    """Axis that draws colored unlabeled reference ticks over auto ticks."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._reference_ticks = []
-
-    def set_reference_ticks(self, ticks):
-        cleaned = []
-        for tick in ticks or []:
-            try:
-                position, color = tick
-                position = float(position)
-            except (TypeError, ValueError):
-                continue
-            if not math.isfinite(position):
-                continue
-            pen_color = QColor(str(color))
-            if not pen_color.isValid():
-                pen_color = QColor(MUTED)
-            cleaned.append((position, pen_color.name()))
-        self._reference_ticks = cleaned
-        self.picture = None
-        self.update()
-
-    def generateDrawSpecs(self, p):
-        specs = super().generateDrawSpecs(p)
-        if (
-            specs is None
-            or self.orientation != "bottom"
-            or not self._reference_ticks
-        ):
-            return specs
-        axis_spec, tick_specs, text_specs = specs
-        bounds = self.mapRectFromParent(self.geometry())
-        if bounds.width() <= 0.0:
-            return specs
-        dif = float(self.range[1] - self.range[0])
-        if dif == 0.0:
-            return specs
-        linked_view = self.linkedView()
-        if linked_view is None or self.grid is False:
-            tick_bounds = bounds
-        else:
-            tick_bounds = linked_view.mapRectToItem(
-                self, linked_view.boundingRect()
-            )
-        tick_start = tick_bounds.top()
-        tick_stop = bounds.top()
-        tick_dir = 1.0
-        x_scale = bounds.width() / dif
-        offset = float(self.range[0]) * x_scale
-        x_range = [value * x_scale - offset for value in self.range]
-        x_min = min(x_range)
-        x_max = max(x_range)
-        tick_length = float(self.style.get("tickLength", -5.0))
-        ref_length = tick_length * 1.75 if tick_length else -8.0
-        for position, color in self._reference_ticks:
-            x = float(position) * x_scale - offset
-            if x < x_min or x > x_max:
-                continue
-            p1 = QPointF(x, tick_start)
-            if self.grid is False:
-                p2 = QPointF(x, tick_stop + ref_length * tick_dir)
-            else:
-                p2 = QPointF(
-                    x,
-                    tick_stop + abs(ref_length) * 0.75 * tick_dir,
-                )
-            pen = pg.mkPen(color, width=2.0)
-            tick_specs.append((pen, p1, p2))
-        return axis_spec, tick_specs, text_specs
-
-
 class InverseWindow(QMainWindow):
     """Reusable inverse-GUI shell for an :class:`InverseModelPlugin`."""
 
@@ -741,11 +667,7 @@ class InverseWindow(QMainWindow):
         landscape_layout.addWidget(self.loss_scan_box, 0)
         self.loss_scan_widget = pg.GraphicsLayoutWidget()
         self.loss_scan_widget.setBackground(PLOT_BG)
-        self.loss_scan_plot = self.loss_scan_widget.addPlot(
-            row=0,
-            col=0,
-            axisItems={"bottom": _ReferenceTickAxis("bottom")},
-        )
+        self.loss_scan_plot = self.loss_scan_widget.addPlot(row=0, col=0)
         self.loss_scan_plot.setTitle("")
         for axis_name in ("left", "bottom"):
             self.loss_scan_plot.getAxis(axis_name).enableAutoSIPrefix(False)
@@ -2446,7 +2368,6 @@ class InverseWindow(QMainWindow):
             plot.addItem(zero_line)
 
         entries = []
-        reference_ticks = []
 
         def add_legend(label, display_label, color, marker):
             entries.append({
@@ -2514,7 +2435,7 @@ class InverseWindow(QMainWindow):
 
         # Vertical parameter reference lines are visible for every quantity.
         def add_vertical(pos, label, display_label, color, marker="│",
-                         pen=None, show_legend=True, show_tick=False):
+                         pen=None, show_legend=True):
             try:
                 pos = float(pos)
             except (TypeError, ValueError):
@@ -2536,8 +2457,6 @@ class InverseWindow(QMainWindow):
             )
             line._trace_role = "reference"
             plot.addItem(line)
-            if show_tick:
-                reference_ticks.append((line_pos, color))
             if show_legend:
                 add_legend(label, display_label, color, marker)
 
@@ -2573,7 +2492,6 @@ class InverseWindow(QMainWindow):
                     truth_color, 2.0, alpha=170
                 ),
                 show_legend=False,
-                show_tick=True,
             )
 
         for run_label, run_color, geometry in plot_entries:
@@ -2591,7 +2509,6 @@ class InverseWindow(QMainWindow):
                         run_color, 2.0, alpha=150
                     ),
                     show_legend=False,
-                    show_tick=True,
                 )
             inferred_value = geometry.get("inferred_value")
             if inferred_value is not None and np.isfinite(
@@ -2709,12 +2626,6 @@ class InverseWindow(QMainWindow):
                 self._loss_scan_logged_minima.add(log_key)
         self._loss_scan_minimum_text = minimum_text
         self._loss_scan_legend_entries = entries
-        bottom_axis = plot.getAxis("bottom")
-        set_reference_ticks = getattr(
-            bottom_axis, "set_reference_ticks", None
-        )
-        if callable(set_reference_ticks):
-            set_reference_ticks(reference_ticks)
         label = getattr(self, "loss_scan_legend_label", None)
         if label is not None:
             label.setText(self._legend_rich_text(entries))
@@ -4973,13 +4884,7 @@ class InverseWindow(QMainWindow):
         plot.clear()
         for axis_name in ("bottom", "left"):
             try:
-                axis = plot.getAxis(axis_name)
-                axis.setTicks(None)
-                clear_reference = getattr(
-                    axis, "set_reference_ticks", None
-                )
-                if callable(clear_reference):
-                    clear_reference([])
+                plot.getAxis(axis_name).setTicks(None)
             except Exception:
                 pass
 

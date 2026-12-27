@@ -4002,7 +4002,7 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         assert central_lines[0].value() == pytest.approx(1.0)
         scan_entries = window._loss_scan_legend_entries
         assert [entry["label"] for entry in scan_entries] == [
-            "Sp4 · loss",
+            "Iterations",
             "central Sp4=1",
             "true Sp4=1",
             "Sp4 · guess Sp4=0.1",

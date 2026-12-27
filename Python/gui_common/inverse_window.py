@@ -2375,8 +2375,8 @@ class InverseWindow(QMainWindow):
             f"{param} · {quantity_word}",
         ) is not None:
             add_legend(
-                f"{param} · {quantity_word}",
-                f"{param_latex} · {quantity_word}",
+                "Iterations",
+                "Iterations",
                 curve_color,
                 "▬",
             )

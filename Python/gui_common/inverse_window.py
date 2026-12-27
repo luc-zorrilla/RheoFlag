@@ -2659,7 +2659,9 @@ class InverseWindow(QMainWindow):
         self._loss_scan_legend_entries = entries
         label = getattr(self, "loss_scan_legend_label", None)
         if label is not None:
-            label.setText(self._legend_rich_text(entries))
+            label.setText(
+                self._legend_rich_text(entries, one_column=True)
+            )
         self._position_legends()
         QTimer.singleShot(0, self._position_legends)
         self._sync_plot_view()
@@ -5922,7 +5924,7 @@ class InverseWindow(QMainWindow):
             "auto",
         )
 
-    def _legend_rich_text(self, entries):
+    def _legend_rich_text(self, entries, one_column=False):
         chunks = []
         for entry in entries or []:
             color = str(entry.get("color") or TEXT)
@@ -5949,7 +5951,8 @@ class InverseWindow(QMainWindow):
                 f"<span style='color:{color}; font-weight:bold;"
                 f"{size_style}'>{marker}</span>&nbsp;{rendered}"
             )
-        return "&nbsp;&nbsp;&nbsp; ".join(chunks)
+        separator = "<br>" if one_column else "&nbsp;&nbsp;&nbsp; "
+        return separator.join(chunks)
 
     def _render_legends(self, parameter_entries, loss_entries):
         parameter_entries = list(parameter_entries or [])

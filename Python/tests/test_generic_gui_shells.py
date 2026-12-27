@@ -4316,9 +4316,20 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         assert inferred[0].opts["symbolSize"] >= 12.0
         marker_pen = inferred[0].opts["symbolPen"]
         assert marker_pen.color().name().upper() == "#FFFFFF"
+        def assert_one_column_legend():
+            legend_entries = window._loss_scan_legend_entries
+            legend_text = window.loss_scan_legend_label.text()
+            lines = legend_text.split("<br>")
+            assert len(lines) == len(legend_entries)
+            assert all(
+                entry["marker"] in line
+                for entry, line in zip(legend_entries, lines)
+            )
+
         scan_legend = window.loss_scan_legend_label.text()
         assert "Inferred" in scan_legend
         assert "inferred Sp4" not in scan_legend
+        assert_one_column_legend()
         assert not any("guess" in label for label in legend_labels)
         assert not any("min " in label for label in legend_labels)
         assert not any("central " in label for label in legend_labels)
@@ -4332,6 +4343,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         quantity_combo.setCurrentIndex(quantity_combo.findData("gradient"))
         APP.processEvents()
         assert plot.getAxis("left").labelText == "dL/dp"
+        assert_one_column_legend()
         gradient_curve = _named_curves(plot, "Sp4 · gradient")
         assert len(gradient_curve) == 1
         np.testing.assert_allclose(
@@ -4359,6 +4371,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         quantity_combo.setCurrentIndex(quantity_combo.findData("hessian"))
         APP.processEvents()
         assert plot.getAxis("left").labelText == "d²L/dp²"
+        assert_one_column_legend()
         hessian_curve = _named_curves(plot, "Sp4 · hessian")
         assert len(hessian_curve) == 1
         np.testing.assert_allclose(

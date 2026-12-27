@@ -1168,15 +1168,19 @@ class FilamentInverseRow(QWidget):
 
         self.curves = {}
         curve_specs = (
-            ("truth", TRUTH_COLOR, 4.5),
-            ("guess", GUESS_COLOR, 2.0),
-            ("inferred", INFERRED_COLOR, 2.5),
+            ("truth", TRUTH_COLOR, 4.5, 180, Qt.PenStyle.DashLine),
+            ("guess", GUESS_COLOR, 2.0, 255, Qt.PenStyle.DashLine),
+            ("inferred", INFERRED_COLOR, 2.5, 190, Qt.PenStyle.SolidLine),
         )
-        for role, color, width in curve_specs:
+        for role, color, width, alpha, style in curve_specs:
+            pen_color = QColor(str(color))
+            pen_color.setAlpha(int(alpha))
             curve = self.plot.plot(
                 [],
                 [],
-                pen=pg.mkPen(color, width=width),
+                pen=pg.mkPen(
+                    pen_color, width=float(width), style=style
+                ),
             )
             curve._trace_role = "standard"
             self.curves[role] = curve

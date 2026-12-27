@@ -2519,16 +2519,17 @@ class InverseWindow(QMainWindow):
         except (TypeError, ValueError):
             truth = None
         if truth is not None and np.isfinite(truth):
-            truth_color = self._param_color(param)
+            truth_color = "#FFFFFF"
             add_vertical(
                 truth,
-                f"true {param}={self._format_scan_value(truth)}",
-                f"true {param_latex}={self._format_scan_value(truth)}",
+                "Truth",
+                "Truth",
                 truth_color,
+                marker="┆",
                 pen=self._trajectory_reference_pen(
-                    truth_color, 2.0, alpha=170
+                    truth_color, 2.5, alpha=230
                 ),
-                show_legend=False,
+                show_legend=True,
             )
 
         for run_label, run_color, geometry in plot_entries:

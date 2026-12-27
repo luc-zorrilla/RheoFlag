@@ -16,7 +16,6 @@ from PySide6.QtCore import (
     QIODevice,
     QPoint,
     QPointF,
-    QRect,
     QRectF,
     Qt,
     QTimer,
@@ -59,6 +58,7 @@ from .markdown_math import md_latex
 from .parameter_panel import ParameterPanel
 from .segmented_toggle import SegmentedToggle
 from .plot_alignment import align_plot_axes
+from .plot_legend import auto_legend_corner, plot_viewport_rect
 from .plot_settings import (
     PlotSettingsController,
     apply_plot_trace_style,
@@ -225,6 +225,7 @@ class InverseWindow(QMainWindow):
         self._loss_scan_minimum_result = None
         self._loss_scan_minimum_generation = 0
         self._loss_scan_logged_minima = set()
+        self._legend_corners = {}
         self._live_mode = False
         self._result_param_keys = []
         self._optimizer_panel = None
@@ -388,27 +389,6 @@ class InverseWindow(QMainWindow):
         left_layout.setContentsMargins(4, 4, 4, 4)
         left_layout.setSpacing(4)
 
-        # ---------- Setup mode selector ----------
-        self.setup_mode_toggle = SegmentedToggle(
-            "Experiment",
-            "Inference",
-            left_value="experiment",
-            right_value="inference",
-        )
-        self.setup_mode_toggle.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        self.setup_mode_toggle.set_left_tooltip(md_latex(
-            "Set up the synthetic ground truth and the experimental "
-            "conditions.",
-            font_px=12,
-        ))
-        self.setup_mode_toggle.set_right_tooltip(md_latex(
-            "Configure inference passes, optimizer and Hessian settings.",
-            font_px=12,
-        ))
-        left_layout.addWidget(self.setup_mode_toggle, 0)
-
         # ---------- Pinned Run / Stop action ----------
         self.run_button = QPushButton("Run inference")
         self.run_button.setMinimumHeight(44)
@@ -416,6 +396,7 @@ class InverseWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
         self.run_button.setStyleSheet(_RUN_IDLE_STYLE)
+        left_layout.addWidget(self.run_button, 0)
 
         # ---------- Scrollable setup body ----------
         self.left_scroll = QScrollArea()
@@ -699,7 +680,27 @@ class InverseWindow(QMainWindow):
         )
         self.inference_setup_page.setVisible(False)
         left_layout.addWidget(self.left_scroll, 1)
-        left_layout.addWidget(self.run_button, 0)
+
+        # ---------- Setup mode selector ----------
+        self.setup_mode_toggle = SegmentedToggle(
+            "Experiment",
+            "Inference",
+            left_value="experiment",
+            right_value="inference",
+        )
+        self.setup_mode_toggle.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.setup_mode_toggle.set_left_tooltip(md_latex(
+            "Set up the synthetic ground truth and the experimental "
+            "conditions.",
+            font_px=12,
+        ))
+        self.setup_mode_toggle.set_right_tooltip(md_latex(
+            "Configure inference passes, optimizer and Hessian settings.",
+            font_px=12,
+        ))
+        left_layout.addWidget(self.setup_mode_toggle, 0)
 
         # ---------- Footer preset / reset actions ----------
         actions_row = QHBoxLayout()
@@ -921,13 +922,21 @@ class InverseWindow(QMainWindow):
 
         self.right_splitter = QSplitter(Qt.Orientation.Vertical)
         self.right_splitter.setHandleWidth(8)
+        self.right_splitter.setChildrenCollapsible(True)
         self.right_splitter.addWidget(plot_container)
         self.right_splitter.addWidget(self.details_tabs)
         self.right_splitter.setStretchFactor(0, 1)
         self.right_splitter.setStretchFactor(1, 0)
+        self.right_splitter.splitterMoved.connect(
+            self._on_details_splitter_moved
+        )
         self._details_target_rows = 0
         self._details_visible = False
-        self._update_details_section_height(0)
+        self._details_user_sized = False
+        self._details_user_height = None
+        self._details_initial_size_applied = False
+        self._details_setting_sizes = False
+        self.details_tabs.setVisible(False)
         right_layout.addWidget(self.right_splitter, 1)
         self.plot_settings = PlotSettingsController(
             self,
@@ -2068,6 +2077,7 @@ class InverseWindow(QMainWindow):
         if self._loss_scan_syncing:
             return
         if self._loss_scan_result is not None:
+            self._clear_legend_corners("loss_scan")
             self._render_loss_scan_result()
 
     def _loss_scan_config_fields(self):
@@ -2406,6 +2416,7 @@ class InverseWindow(QMainWindow):
             )
             return
         self._loss_scan_result = dict(result)
+        self._clear_legend_corners("loss_scan")
         self._view_key = "landscape"
         self._on_view_changed("landscape")
         min_text = getattr(self, "_loss_scan_minimum_text", None)
@@ -5206,6 +5217,7 @@ class InverseWindow(QMainWindow):
         if mode not in ("value", "error"):
             mode = "value"
         self._plot_mode = mode
+        self._clear_legend_corners("parameter", "loss")
         self._set_value_plot_label(mode)
         if self._live_mode:
             self._render_live_views()
@@ -6120,17 +6132,7 @@ class InverseWindow(QMainWindow):
 
     @staticmethod
     def _plot_viewport_rect(graphics_widget, plot_item):
-        try:
-            vb_rect = plot_item.vb.sceneBoundingRect()
-            top_left = graphics_widget.mapFromScene(vb_rect.topLeft())
-            bottom_right = graphics_widget.mapFromScene(
-                vb_rect.bottomRight()
-            )
-            rect = QRect(top_left, bottom_right).normalized()
-            viewport_rect = graphics_widget.viewport().rect()
-            return rect.intersected(viewport_rect)
-        except Exception:
-            return QRect()
+        return plot_viewport_rect(graphics_widget, plot_item)
 
     @classmethod
     def _fit_legend_label(cls, label, rect, margin=8):
@@ -6164,93 +6166,23 @@ class InverseWindow(QMainWindow):
         label.resize(width, height)
         return width, height
 
-    def _scan_legend_anchor(self, label, rect, margin=8):
-        """Choose the corner of *rect* with the least scan-data overlap."""
-        fits = self._fit_legend_label(label, rect, margin)
-        if fits is None:
-            return "top-right"
-        width, height = fits
-        candidates = [
-            ("top-right", rect.right() - width - margin + 1,
-             rect.top() + margin),
-            ("top-left", rect.left() + margin, rect.top() + margin),
-            ("bottom-right", rect.right() - width - margin + 1,
-             rect.bottom() - height - margin + 1),
-            ("bottom-left", rect.left() + margin,
-             rect.bottom() - height - margin + 1),
-        ]
-        points = []
-        vertical_lines = []
-        horizontal_lines = []
-        plot = getattr(self, "loss_scan_plot", None)
-        view = getattr(self, "loss_scan_widget", None)
-        if plot is not None and view is not None:
-            for item in plot.listDataItems():
-                try:
-                    xs, ys = item.getData()
-                except Exception:
-                    continue
-                if xs is None or ys is None:
-                    continue
-                for x, y in zip(xs, ys):
-                    try:
-                        xf = float(x)
-                        yf = float(y)
-                    except (TypeError, ValueError):
-                        continue
-                    if not (math.isfinite(xf) and math.isfinite(yf)):
-                        continue
-                    try:
-                        scene_pt = plot.vb.mapViewToScene(
-                            QPointF(xf, yf)
-                        )
-                        points.append(view.mapFromScene(scene_pt))
-                    except Exception:
-                        continue
-            for item in getattr(plot, "items", ()):
-                if getattr(item, "_trace_role", "") != "reference":
-                    continue
-                try:
-                    pos = float(item.value())
-                    angle = abs(float(getattr(item, "angle", 0))) % 180.0
-                    if abs(angle - 90.0) < 1e-6:
-                        scene_pt = plot.vb.mapViewToScene(
-                            QPointF(pos, 0.0)
-                        )
-                        vertical_lines.append(
-                            view.mapFromScene(scene_pt).x()
-                        )
-                    else:
-                        scene_pt = plot.vb.mapViewToScene(
-                            QPointF(0.0, pos)
-                        )
-                        horizontal_lines.append(
-                            view.mapFromScene(scene_pt).y()
-                        )
-                except Exception:
-                    pass
-        best = None
-        for order, (name, x, y) in enumerate(candidates):
-            candidate = QRect(int(x), int(y), width, height)
-            padded = candidate.adjusted(-4, -4, 4, 4)
-            overlap = sum(
-                1 for point in points if padded.contains(point)
-            )
-            overlap += 10 * sum(
-                1 for line_x in vertical_lines
-                if padded.left() <= line_x <= padded.right()
-            )
-            overlap += 10 * sum(
-                1 for line_y in horizontal_lines
-                if padded.top() <= line_y <= padded.bottom()
-            )
-            score = (overlap, order)
-            if best is None or score < best[0]:
-                best = (score, name)
-        return best[1] if best is not None else "top-right"
+    def _clear_legend_corners(self, *names):
+        corners = getattr(self, "_legend_corners", None)
+        if not isinstance(corners, dict):
+            return
+        if not names:
+            corners.clear()
+            return
+        for name in names:
+            corners.pop(name, None)
 
     def _position_legend(
-        self, label, graphics_widget, plot, placement="top-right"
+        self,
+        label,
+        graphics_widget,
+        plot,
+        placement="auto",
+        cache_key=None,
     ):
         if label is None or graphics_widget is None or plot is None:
             return
@@ -6258,15 +6190,30 @@ class InverseWindow(QMainWindow):
         if not rect.isValid():
             return
         margin = 8
+        fits = self._fit_legend_label(label, rect, margin)
+        if fits is None:
+            return
+        width, height = fits
+        if width <= 0 or height <= 0:
+            return
         if placement == "auto":
-            anchor = self._scan_legend_anchor(label, rect, margin)
-            width, height = label.width(), label.height()
+            corners = getattr(self, "_legend_corners", None)
+            anchor = (
+                corners.get(cache_key)
+                if isinstance(corners, dict) and cache_key else None
+            )
+            if anchor is None:
+                anchor = auto_legend_corner(
+                    plot,
+                    graphics_widget,
+                    (width, height),
+                    margin=margin,
+                    view_rect=rect,
+                )
+                if isinstance(corners, dict) and cache_key:
+                    corners[cache_key] = anchor
         else:
-            anchor = placement
-            fits = self._fit_legend_label(label, rect, margin)
-            if fits is None:
-                return
-            width, height = fits
+            anchor = str(placement or "top-right")
         x = (
             rect.right() - width - margin + 1
             if "right" in anchor
@@ -6288,19 +6235,22 @@ class InverseWindow(QMainWindow):
             getattr(self, "parameter_legend_label", None),
             self.plot_widget,
             self.value_plot,
-            "top-right",
+            "auto",
+            "parameter",
         )
         self._position_legend(
             getattr(self, "loss_legend_label", None),
             self.plot_widget,
             self.loss_plot,
-            "top-right",
+            "auto",
+            "loss",
         )
         self._position_legend(
             getattr(self, "loss_scan_legend_label", None),
             getattr(self, "loss_scan_widget", None),
             getattr(self, "loss_scan_plot", None),
             "auto",
+            "loss_scan",
         )
 
     def _legend_rich_text(self, entries, one_column=False):
@@ -6707,6 +6657,7 @@ class InverseWindow(QMainWindow):
         self._result_entries = list(rows or [])
         self._result_param_keys = list(param_keys or [])
         self._sync_parameter_tabs(self._result_param_keys)
+        self._clear_legend_corners("parameter", "loss")
         self._live_mode = False
         self._render_result_plots()
 
@@ -6854,38 +6805,111 @@ class InverseWindow(QMainWindow):
             self._details_visible = False
             self._update_details_section_height(0)
 
+    def _on_details_splitter_moved(self, pos, index):
+        if getattr(self, "_details_setting_sizes", False):
+            return
+        splitter = getattr(self, "right_splitter", None)
+        if splitter is None:
+            return
+        sizes = splitter.sizes()
+        if len(sizes) < 2:
+            return
+        self._details_user_sized = True
+        self._details_user_height = max(0, int(sizes[1]))
+
+    def _details_content_total(self):
+        splitter = getattr(self, "right_splitter", None)
+        if splitter is None:
+            return 0
+        sizes = splitter.sizes()
+        if len(sizes) >= 2 and sum(sizes) > 0:
+            return max(1, int(sum(sizes)))
+        height = int(splitter.height())
+        if height <= 0:
+            return 0
+        return max(1, height - int(splitter.handleWidth()))
+
+    def _clamped_details_height(self, desired):
+        total = self._details_content_total()
+        if total <= 0:
+            return None
+        plot_min = 120
+        max_details = max(0, total - plot_min)
+        try:
+            want = int(desired)
+        except (TypeError, ValueError):
+            want = 0
+        return min(max(0, want), max_details)
+
+    def _apply_details_height(self, desired):
+        splitter = getattr(self, "right_splitter", None)
+        if splitter is None or not self.details_tabs.isVisible():
+            return False
+        total = self._details_content_total()
+        height = self._clamped_details_height(desired)
+        if total <= 0 or height is None:
+            return False
+        self._details_setting_sizes = True
+        try:
+            splitter.setSizes([max(1, total - height), int(height)])
+        finally:
+            self._details_setting_sizes = False
+        return True
+
+    def _ensure_details_panel_layout(self):
+        if not hasattr(self, "details_tabs") or not hasattr(
+            self, "right_splitter"
+        ):
+            return
+        if not self.details_tabs.isVisible():
+            return
+        if not getattr(self, "_details_initial_size_applied", False):
+            self._update_details_section_height()
+            return
+        if (
+            getattr(self, "_details_user_sized", False)
+            and getattr(self, "_details_user_height", None) is not None
+        ):
+            target = self._clamped_details_height(self._details_user_height)
+            sizes = self.right_splitter.sizes()
+            current = int(sizes[1]) if len(sizes) >= 2 else -1
+            if target is not None and abs(current - int(target)) > 1:
+                self._apply_details_height(self._details_user_height)
+
     def _update_details_section_height(self, row_count=None):
         if row_count is not None:
             self._details_target_rows = max(0, int(row_count))
         rows = max(0, int(getattr(self, "_details_target_rows", 0)))
         visible = bool(getattr(self, "_details_visible", False)) and rows > 0
-        splitter = getattr(self, "right_splitter", None)
-        total = splitter.height() if splitter is not None else 0
         if not visible:
-            self.details_tabs.setVisible(False)
-            self.details_tabs.setFixedHeight(0)
-            if splitter is not None and total > 0:
-                splitter.setSizes([max(1, int(total)), 0])
+            self._details_initial_size_applied = False
+            if self.details_tabs.isVisible():
+                self.details_tabs.setVisible(False)
             return
-        desired = self._details_section_height(rows)
-        if total > 0:
-            # Keep at least a usable plot area when results are numerous or
-            # the window is short.
-            desired = min(desired, max(80, total - 180))
-        height = max(1, int(desired))
         if not self.details_tabs.isVisible():
             self.details_tabs.setVisible(True)
-        self.details_tabs.setFixedHeight(height)
-        if splitter is not None and total > 0:
-            splitter.setSizes([max(1, int(total) - height), height])
+        if getattr(self, "_details_initial_size_applied", False):
+            return
+        if (
+            getattr(self, "_details_user_sized", False)
+            and getattr(self, "_details_user_height", None) is not None
+        ):
+            desired = self._details_user_height
+        else:
+            desired = self._details_section_height(rows)
+        if self._apply_details_height(desired):
+            self._details_initial_size_applied = True
+        else:
+            QTimer.singleShot(0, self._ensure_details_panel_layout)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "details_tabs") and hasattr(
-            self, "right_splitter"
-        ):
-            self._update_details_section_height()
+        QTimer.singleShot(0, self._ensure_details_panel_layout)
         self._schedule_plot_axis_alignment()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._ensure_details_panel_layout)
 
     def _fit_results_table_columns(self, headers):
         table = self.results_table
@@ -6942,6 +6966,7 @@ class InverseWindow(QMainWindow):
         self._set_value_plot_label(self._plot_mode)
         self._set_axis_label(self.loss_plot, "bottom", "optimizer step")
         self._set_axis_label(self.loss_plot, "left", "loss")
+        self._clear_legend_corners("parameter", "loss")
         self._render_legends([], [])
         self._schedule_plot_styles()
         if (
@@ -7032,6 +7057,7 @@ class InverseWindow(QMainWindow):
             }
         self._sync_parameter_tabs(param_keys)
         self._invalidate_plugin_views()
+        self._clear_legend_corners("parameter", "loss")
         self._live_mode = True
         self._render_live_views()
 

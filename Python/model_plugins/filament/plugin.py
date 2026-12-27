@@ -902,6 +902,105 @@ class FilamentForwardPlugin:
                 )
             host._set_plot_title(host.ax_main, title, 15)
 
+    def legend_series(self, host, mode):
+        """Full-animation series used to pick a stable legend corner."""
+        trace = host.trace
+        if trace is None:
+            return (), ()
+        try:
+            nodes = np.asarray(trace.nodes, dtype=float)
+        except Exception:
+            nodes = np.asarray([], dtype=float)
+        if mode == "Full filament":
+            if nodes.ndim == 3 and nodes.shape[-1] >= 2:
+                return (
+                    (
+                        (
+                            nodes[..., 0].ravel(),
+                            nodes[..., 1].ravel(),
+                        ),
+                    ),
+                    (),
+                )
+            if nodes.ndim == 2 and nodes.shape[-1] >= 2:
+                return ((nodes[:, 0], nodes[:, 1]),), ()
+            return (), ()
+        if mode == "Spatial Fourier" and host.fourier is not None:
+            try:
+                modes = np.asarray(host.fourier["modes"], dtype=float).ravel()
+                amplitudes = np.asarray(
+                    host.fourier["amplitudes"], dtype=float
+                )
+                phases = np.asarray(host.fourier["phases"], dtype=float)
+            except Exception:
+                return (), ()
+            if modes.size == 0 or amplitudes.size == 0 or phases.size == 0:
+                return (), ()
+            amp_frames = (
+                max(1, int(amplitudes.shape[0]))
+                if amplitudes.ndim >= 2 else 1
+            )
+            phase_frames = (
+                max(1, int(phases.shape[0]))
+                if phases.ndim >= 2 else 1
+            )
+            main = (
+                (
+                    np.tile(modes, amp_frames),
+                    amplitudes.ravel(),
+                ),
+            )
+            secondary = (
+                (
+                    np.tile(modes, phase_frames),
+                    phases.ravel(),
+                ),
+            )
+            return main, secondary
+        if mode == "PCA" and host.pca is not None:
+            if bool(getattr(trace, "static", False)):
+                return (), ()
+            pca = host.pca
+            try:
+                available = int(pca.get("n_modes_available", 0))
+                mode_number = int(host.pca_modes.value())
+                mode_number = min(max(0, mode_number), available)
+                frame_count = int(np.asarray(pca["scores"]).shape[0])
+            except Exception:
+                return (), ()
+            if mode_number <= 0 or frame_count <= 0:
+                return (), ()
+            if frame_count > 32:
+                indices = np.unique(
+                    np.linspace(0, frame_count - 1, 32, dtype=int)
+                )
+            else:
+                indices = range(frame_count)
+            xs = []
+            ys = []
+            for idx in indices:
+                try:
+                    shape = pca_mode_shape(pca, int(idx), mode_number)
+                    arr = np.asarray(shape, dtype=float)
+                except Exception:
+                    continue
+                if arr.ndim != 2 or arr.shape[1] < 2 or arr.shape[0] == 0:
+                    continue
+                xs.append(arr[:, 0].ravel())
+                ys.append(arr[:, 1].ravel())
+            if not xs:
+                return (), ()
+            return (
+                (
+                    (
+                        np.concatenate(xs),
+                        np.concatenate(ys),
+                    ),
+                ),
+                (),
+            )
+        return (), ()
+
     def view_bounds(self, host, mode, log_x=False, log_y=False):
         trace = host.trace
         if trace is None:

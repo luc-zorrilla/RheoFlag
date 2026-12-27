@@ -37,6 +37,12 @@ from .custom_script import (
 from .load_menu import LoadMenuButton
 from .markdown_math import math_html, md_latex
 from .parameter_panel import ParameterPanel
+from .plot_legend import (
+    anchor_pyqtgraph_legend,
+    auto_legend_corner,
+    plot_viewport_rect,
+    pyqtgraph_legend_size,
+)
 from .plot_settings import (
     PlotSettingsController,
     data_bounds as shared_data_bounds,
@@ -122,6 +128,7 @@ class ForwardWindow(QMainWindow):
         self._need_autorange = False
         self._auto_fit_active = False
         self._layout_mode = None
+        self._legend_corners = {}
         self._play_speed = 1.0
         self._play_accumulator = 0.0
         self._last_play_time = None
@@ -525,6 +532,7 @@ class ForwardWindow(QMainWindow):
                     )
                 )
                 plot.vb.sigResized.connect(self._on_viewbox_resized)
+                plot.vb.sigResized.connect(self._position_legends)
                 # The plot's "A" button performs the application's full-trace
                 # (log-aware) autofit instead of PyQtGraph's generic autoRange
                 # which also emits sigRangeChangedManually and locks the view.
@@ -1350,6 +1358,7 @@ class ForwardWindow(QMainWindow):
         if old_mode:
             self._capture_view_ranges(old_mode)
         self.trace = trace
+        self._legend_corners.clear()
         self.frame = 0
         self.frame_max = max(0, self._trace_frame_count(trace) - 1)
         self._need_autorange = False
@@ -2022,6 +2031,83 @@ class ForwardWindow(QMainWindow):
             self.main_legend, self.secondary_legend
         )
 
+    def _legend_cache_key(self, mode: str):
+        pca_mode = None
+        if str(mode) == "PCA":
+            spin = getattr(self, "pca_modes", None)
+            if spin is not None:
+                try:
+                    pca_mode = int(spin.value())
+                except Exception:
+                    pca_mode = None
+        return (
+            str(mode),
+            id(self.trace) if self.trace is not None else None,
+            getattr(self, "_custom_curves_key", None),
+            pca_mode,
+        )
+
+    def _legend_extra_series(self, mode: str):
+        hook = getattr(self.plugin, "legend_series", None)
+        if not callable(hook):
+            return (), ()
+        try:
+            result = hook(self, mode)
+        except Exception:
+            return (), ()
+        if isinstance(result, dict):
+            return (
+                tuple(result.get("main") or ()),
+                tuple(result.get("secondary") or ()),
+            )
+        try:
+            main, secondary = result
+        except Exception:
+            return (), ()
+        return tuple(main or ()), tuple(secondary or ())
+
+    def _position_legends(self, *_args):
+        """Place each visible pyqtgraph legend in a data-free corner.
+
+        The chosen corner is cached for the current view/trace/animation so
+        playback keeps one stable legend position.
+        """
+        if not hasattr(self, "ax_main"):
+            return
+        if self.trace is None:
+            return
+        mode = self._layout_mode or self._current_view_key()
+        cache_key = self._legend_cache_key(mode)
+        main_extra, secondary_extra = self._legend_extra_series(mode)
+        for role, plot, legend, extra in (
+            ("main", self.ax_main, self.main_legend, main_extra),
+            (
+                "secondary",
+                self.ax_secondary,
+                self.secondary_legend,
+                secondary_extra,
+            ),
+        ):
+            if legend is None or not legend.isVisible():
+                continue
+            rect = plot_viewport_rect(self.graphics, plot)
+            if not rect.isValid() or rect.width() < 16 or rect.height() < 16:
+                continue
+            corner = self._legend_corners.get((cache_key, role))
+            if corner is None:
+                size = pyqtgraph_legend_size(legend)
+                if size[0] <= 0 or size[1] <= 0:
+                    continue
+                corner = auto_legend_corner(
+                    plot,
+                    self.graphics,
+                    size,
+                    extra_series=extra,
+                    view_rect=rect,
+                )
+                self._legend_corners[(cache_key, role)] = corner
+            anchor_pyqtgraph_legend(plot, legend, corner)
+
     # ------------------------------------------------------------ rendering
     def _render(self):
         mode = self._current_view_key()
@@ -2119,6 +2205,7 @@ class ForwardWindow(QMainWindow):
 
         self._update_flow_dial()
         self._refresh_legend_samples()
+        self._position_legends()
 
     # ------------------------------------------------------------ lifecycle
     def hideEvent(self, event):
@@ -2146,6 +2233,8 @@ class ForwardWindow(QMainWindow):
             self.anim_timer.start()
         self._paused_by_hide = False
         self._update_flow_dial()
+        self._position_legends()
+        QTimer.singleShot(0, self._position_legends)
 
     def closeEvent(self, event):
         self.anim_timer.stop()

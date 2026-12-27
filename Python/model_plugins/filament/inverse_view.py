@@ -32,6 +32,12 @@ from PySide6.QtWidgets import (
 )
 
 from gui_common.plot_alignment import align_plot_axes
+from gui_common.plot_legend import (
+    anchor_pyqtgraph_legend,
+    auto_legend_corner,
+    plot_viewport_rect,
+    pyqtgraph_legend_size,
+)
 from gui_common.plot_settings import (
     padded_range,
     series_bounds,
@@ -1095,6 +1101,7 @@ class FilamentInverseRow(QWidget):
         self._iteration_trace = None
         self._iteration_callback = None
         self._alignment_callback = None
+        self._legend_corner = None
 
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
@@ -1239,6 +1246,8 @@ class FilamentInverseRow(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self._legend_corner is None:
+            self._position_auto_legend()
         self._notify_alignment_changed()
 
     def _on_user_range_changed(self, *_args) -> None:
@@ -1261,6 +1270,37 @@ class FilamentInverseRow(QWidget):
     def refit_autozoom_from_settings(self) -> bool:
         self._auto_fit_active = True
         return self._apply_full_trace_autozoom(force=True)
+
+    def _legend_corner_series(self):
+        series = []
+        seen = set()
+        traces = list(self.traces.values()) + list(
+            self._iteration_traces.values()
+        )
+        for trace in traces:
+            marker = id(trace)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            coordinates = trace_all_frame_coordinates(trace)
+            if coordinates is not None:
+                series.append(coordinates)
+        return series
+
+    def _position_auto_legend(self, *, force: bool = False) -> None:
+        if self._legend_corner is not None and not force:
+            return
+        rect = plot_viewport_rect(self.plot_widget, self.plot)
+        if not rect.isValid() or rect.width() <= 8 or rect.height() <= 8:
+            return
+        corner = auto_legend_corner(
+            self.plot,
+            self.plot_widget,
+            pyqtgraph_legend_size(self.legend),
+            extra_series=self._legend_corner_series(),
+        )
+        self._legend_corner = corner
+        anchor_pyqtgraph_legend(self.plot, self.legend, corner)
 
     def _full_trace_bounds(self, log_x: bool = False, log_y: bool = False):
         series = []
@@ -1347,6 +1387,7 @@ class FilamentInverseRow(QWidget):
         if role not in self.curves:
             return
         self.traces[role] = trace
+        self._legend_corner = None
         if role == "inferred" and self.has_iteration_trajectory:
             self._iteration_traces[self.iteration_max] = trace
             if self.iteration == self.iteration_max or self._iteration_trace is None:
@@ -1354,6 +1395,8 @@ class FilamentInverseRow(QWidget):
         self._configure_playback()
         self._render_frame()
         self._apply_full_trace_autozoom()
+        self._position_auto_legend()
+        QTimer.singleShot(0, self._position_auto_legend)
         self._notify_alignment_changed()
 
     def set_traces(self, traces: dict) -> None:
@@ -1364,6 +1407,7 @@ class FilamentInverseRow(QWidget):
             for role, trace in dict(traces or {}).items()
             if trace is not None and str(role) in self.curves
         }
+        self._legend_corner = None
         self._iteration_traces = {}
         self._iteration_pending.clear()
         self._iteration_errors.clear()
@@ -1377,6 +1421,8 @@ class FilamentInverseRow(QWidget):
         self._configure_playback()
         self._render_frame()
         self._apply_full_trace_autozoom()
+        self._position_auto_legend()
+        QTimer.singleShot(0, self._position_auto_legend)
         self._notify_alignment_changed()
 
     def _primary_trace(self):
@@ -1783,12 +1829,6 @@ class FilamentInverseViewController:
         self.rows_stack.setObjectName("filamentPassStack")
         layout.addWidget(self.rows_stack, 1)
 
-        self.status_label = QLabel("")
-        self.status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.status_label.setStyleSheet(f"color: {MUTED};")
-        self.status_label.setVisible(False)
-        layout.addWidget(self.status_label, 0)
-
         self._row_align_timer = QTimer(self.widget)
         self._row_align_timer.setSingleShot(True)
         self._row_align_timer.setInterval(0)
@@ -1815,9 +1855,10 @@ class FilamentInverseViewController:
 
     # -- helper state ----------------------------------------------------
     def _set_status(self, text: str) -> None:
+        # The shell owns transient notifications; the Filament view keeps
+        # only the last status string internally so no extra text row sits
+        # between the pass plot and the Results/Log panel.
         self._image_status = str(text or "")
-        self.status_label.setText(self._image_status)
-        self.status_label.setVisible(bool(self._image_status))
 
     def _set_mode_badge(self, mode) -> None:
         if mode == "Static":
@@ -2276,10 +2317,6 @@ class FilamentInverseViewController:
             suffix = "" if len(errors) == 1 else "s"
             self._set_status(
                 f"Filament trace error{suffix}: " + "; ".join(errors[:2])
-            )
-        else:
-            self._set_status(
-                f"Loaded {len(self.rows)} pass row(s)."
             )
 
     # -- iteration traces ------------------------------------------------

@@ -6720,9 +6720,13 @@ class InverseWindow(QMainWindow):
                 )
         self._fit_results_table_columns(cols)
         if flat:
-            self._show_details_panel(len(flat))
-        elif self.log_edit.toPlainText().strip():
-            self._show_details_panel(1)
+            self.details_tabs.setCurrentWidget(self.results_table)
+            self._show_details_panel(len(flat), force_fit=True)
+        elif (
+            self.log_edit.toPlainText().strip()
+            or str(result.get("log") or "").strip()
+        ):
+            self._show_details_panel(1, force_fit=True)
         else:
             self._details_target_rows = 0
             self._details_visible = False
@@ -6781,7 +6785,11 @@ class InverseWindow(QMainWindow):
             )
         return int(tab_height + header_height + frame + rows_height + 8)
 
-    def _show_details_panel(self, row_count=None):
+    def _show_details_panel(self, row_count=None, *, force_fit=False):
+        if force_fit:
+            self._details_user_sized = False
+            self._details_user_height = None
+            self._details_initial_size_applied = False
         if row_count is not None:
             self._details_target_rows = max(1, int(row_count))
         elif getattr(self, "_details_target_rows", 0) <= 0:

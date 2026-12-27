@@ -737,7 +737,23 @@ def test_filament_inverse_gui_layout_and_single_run_button():
                 "Load preset"
             ) + 30
         )
-        assert window.gt_preset_button.geometry().left() <= 16
+        gt_header = window.gt_box.header_button
+        gt_preset = window.gt_preset_button
+        assert gt_preset.parentWidget() is window.gt_box
+        assert not window.gt_box.content_widget().isAncestorOf(gt_preset)
+        assert gt_preset.geometry().left() >= gt_header.geometry().right()
+        assert gt_preset.geometry().left() > (
+            gt_header.geometry().left()
+            + gt_header.fontMetrics().horizontalAdvance("Ground truth")
+        )
+        assert (
+            abs(
+                gt_preset.geometry().center().y()
+                - gt_header.geometry().center().y()
+            )
+            <= 2
+        )
+        assert window.btn_load_preset is not gt_preset
         assert not hasattr(window, "gt_mode_combo")
         assert not hasattr(window, "gt_file_edit")
         assert not hasattr(window, "gt_file_row_widget")
@@ -1189,7 +1205,7 @@ def test_filament_inverse_ground_truth_presets():
             assert row["N_T"] == n_t
             assert row["T_sim_max"] == pytest.approx(wall)
 
-        window._apply_ground_truth_preset("simple")
+        window.gt_preset_actions["simple"].trigger()
         APP.processEvents()
         assert window.ext_batch_toggle.value() == "product"
         assert window.sim_batch_toggle.value() == "product"
@@ -3390,6 +3406,58 @@ def test_collapsible_group_box_preserves_state_and_hidden_children():
         box.close()
 
 
+def test_collapsible_group_box_header_widget_visibility():
+    from PySide6.QtWidgets import QToolButton
+
+    button = QToolButton()
+    button.setText("Header action")
+    box = CollapsibleGroupBox("Header widget section", header_widget=button)
+    explicit_hidden = QToolButton()
+    explicit_hidden.setText("Hidden action")
+    explicit_hidden.hide()
+    box2 = CollapsibleGroupBox(
+        "Initially hidden header widget", header_widget=explicit_hidden
+    )
+    try:
+        box.show()
+        box2.show()
+        APP.processEvents()
+        assert box.header_widget() is button
+        assert button.parentWidget() is box
+        assert button.isVisible()
+        assert button.geometry().left() >= box.header_button.geometry().right()
+        assert not box.content_widget().isAncestorOf(button)
+        assert box2.header_widget() is explicit_hidden
+        assert not explicit_hidden.isVisible()
+        assert explicit_hidden.isHidden()
+
+        box.header_button.click()
+        box2.header_button.click()
+        APP.processEvents()
+        assert box.is_collapsed()
+        assert not button.isVisible()
+        assert button.isHidden()
+        assert not explicit_hidden.isVisible()
+        box.header_button.click()
+        box2.header_button.click()
+        APP.processEvents()
+        assert box.isVisible()
+        assert button.isVisible()
+        assert not explicit_hidden.isVisible()
+        assert explicit_hidden.isHidden()
+
+        # An explicit hide while expanded survives collapse/expand cycles.
+        button.setVisible(False)
+        box.set_collapsed(True)
+        box.set_collapsed(False)
+        APP.processEvents()
+        assert not button.isVisible()
+        assert button.isHidden()
+    finally:
+        box.close()
+        box2.close()
+
+
 def test_inverse_top_level_panels_are_collapsible():
     window = InverseWindow(FilamentInversePlugin())
     try:
@@ -3406,6 +3474,12 @@ def test_inverse_top_level_panels_are_collapsible():
             assert panel.title() == title
             assert not panel.is_collapsed()
             assert panel.content_widget().isVisible()
+            if panel is window.gt_box:
+                assert panel.header_widget() is window.gt_preset_button
+            else:
+                assert panel.header_widget() is None
+        assert window.gt_preset_button.isVisible()
+        assert window.btn_load_preset.isVisible()
         # The inverse true panel is content of Ground truth, not a second
         # nested folding layer.
         assert not isinstance(
@@ -3426,6 +3500,8 @@ def test_inverse_top_level_panels_are_collapsible():
         )
         assert window.left_content.sizeHint().height() < expanded_height
         assert not window.true_panel.isVisible()
+        assert not window.gt_preset_button.isVisible()
+        assert window.btn_load_preset.isVisible()
         assert not window.experimental_box.content_widget().isVisible()
         assert changed == []
 
@@ -3436,6 +3512,7 @@ def test_inverse_top_level_panels_are_collapsible():
         APP.processEvents()
         assert all(not panel.is_collapsed() for panel, _title in panels)
         assert window.true_panel.isVisible()
+        assert window.gt_preset_button.isVisible()
         assert window.experimental_box.isVisible()
         assert window.ext_rows_widget.isVisible()
         assert not window.ext_product_widget.isVisible()

@@ -233,9 +233,8 @@ class InverseWindow(QMainWindow):
         gt_layout.setContentsMargins(0, 0, 0, 0)
         gt_layout.setSpacing(4)
 
-        # Ground-truth batch presets (compact QToolButton + QMenu).
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(0)
+        # Ground-truth batch presets (compact QToolButton + QMenu) in the
+        # panel header so they remain beside the Ground truth title.
         self.gt_preset_button = QToolButton()
         self.gt_preset_button.setText("Load preset")
         self.gt_preset_button.setMinimumHeight(26)
@@ -275,9 +274,7 @@ class InverseWindow(QMainWindow):
         self.gt_preset_button.setFixedWidth(
             int(button_fm.horizontalAdvance("Load preset") + 22)
         )
-        preset_row.addWidget(self.gt_preset_button, 0)
-        preset_row.addStretch(1)
-        gt_layout.addLayout(preset_row)
+        gt_box.set_header_widget(self.gt_preset_button)
 
         factories_hook = getattr(self.plugin, "widget_factories", None)
         widget_factories = (

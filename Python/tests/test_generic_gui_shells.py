@@ -1521,6 +1521,43 @@ def _named_curves(plot, name):
     ]
 
 
+def _loss_reference_lines(window):
+    return [
+        item for item in window.loss_plot.items
+        if isinstance(item, pg.InfiniteLine)
+    ]
+
+
+def test_inverse_loss_plot_has_single_white_dashed_zero_line():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+
+        for render in (
+            lambda: None,
+            window._render_result_plots,
+            window._reset_trajectory_empty,
+        ):
+            render()
+            lines = _loss_reference_lines(window)
+            assert len(lines) == 1
+            line = lines[0]
+            assert float(line.value()) == pytest.approx(0.0)
+            assert line.angle == 0
+            assert not line.movable
+            assert line.pen.color().name().upper() == "#FFFFFF"
+            assert line.pen.style() == Qt.PenStyle.DashLine
+            assert line._trace_role == "reference"
+        assert not any(
+            isinstance(item, pg.InfiniteLine)
+            for plot in (window.value_plot, window.loss_scan_plot)
+            for item in plot.items
+        )
+    finally:
+        window.close()
+
+
 def test_filament_inverse_pass_initial_guess_editing_and_validation():
     window = InverseWindow(FilamentInversePlugin())
     try:

@@ -589,6 +589,7 @@ class InverseWindow(QMainWindow):
         self.value_plot.setLabel("bottom", "")
         self.loss_plot.setLabel("bottom", "optimizer step")
         self.loss_plot.setLabel("left", "loss")
+        self._add_zero_loss_line()
         self._set_value_plot_label("value")
         self.ax = self.value_plot
         self.traj_ax = self.loss_plot
@@ -3837,6 +3838,24 @@ class InverseWindow(QMainWindow):
         except Exception:
             pass
 
+    def _add_zero_loss_line(self):
+        plot = getattr(self, "loss_plot", None)
+        if plot is None:
+            return None
+        line = pg.InfiniteLine(
+            pos=0.0,
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(
+                "#FFFFFF",
+                width=2.0,
+                style=Qt.PenStyle.DashLine,
+            ),
+        )
+        line._trace_role = "reference"
+        plot.addItem(line)
+        return line
+
     def _wire_auto_button(self, plot, key):
         if plot is None:
             return
@@ -4556,6 +4575,7 @@ class InverseWindow(QMainWindow):
             return
         self._clear_plot(self.value_plot)
         self._clear_plot(self.loss_plot)
+        self._add_zero_loss_line()
         self._set_value_plot_label(self._plot_mode)
         self.loss_plot.setLabel("bottom", "optimizer step")
         self.loss_plot.setLabel("left", "loss")
@@ -4956,6 +4976,7 @@ class InverseWindow(QMainWindow):
         self._live_mode = False
         self._clear_plot(self.value_plot)
         self._clear_plot(self.loss_plot)
+        self._add_zero_loss_line()
         self._set_value_plot_label(self._plot_mode)
         self.loss_plot.setLabel("bottom", "optimizer step")
         self.loss_plot.setLabel("left", "loss")

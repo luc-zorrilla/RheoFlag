@@ -170,6 +170,11 @@ def test_run_passes_chains_inferred_params_as_fixed_context():
     assert [r.params for r in results] == [
         {"a": 2.0}, {"c": 3.0}, {"a": 4.0},
     ]
+    # Each pass result records its own fixed-parameter override (not the
+    # inherited values resolved from earlier passes).
+    assert [r.fixed_params for r in results] == [
+        {"b": 0.0}, {"a": 9.0}, {},
+    ]
     # Pass 1 sees its own fixed override.
     assert engine.calls[0]["ground_truth_int_params"] == {
         "a": 0.0, "b": 0.0, "c": 7.0,

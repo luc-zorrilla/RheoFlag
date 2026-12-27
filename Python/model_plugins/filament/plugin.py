@@ -50,6 +50,7 @@ from model_plugins.filament import (
     FILAMENT_BACKEND_ENTRY,
     FILAMENT_INFERENCE_BACKEND_ENTRY,
     FILAMENT_LOSS_SCAN_BACKEND_ENTRY,
+    FILAMENT_SNAPSHOT_BACKEND_ENTRY,
 )
 from model_plugins.filament.adapter import default_adapter
 
@@ -1171,6 +1172,8 @@ class FilamentInversePlugin:
     display_title = "RheoFlag - live viscoelastic filament parameter inference"
     backend_entry = FILAMENT_INFERENCE_BACKEND_ENTRY
     loss_scan_backend_entry = FILAMENT_LOSS_SCAN_BACKEND_ENTRY
+    snapshot_backend_entry = FILAMENT_SNAPSHOT_BACKEND_ENTRY
+    inverse_view_backend_entry = FILAMENT_SNAPSHOT_BACKEND_ENTRY
     true_panel_schema = INVERSE_TRUE_SCHEMA
 
     def parameter_symbols(self):
@@ -1253,6 +1256,68 @@ class FilamentInversePlugin:
                 continue
             keys.append(key)
         return keys
+
+    # ------------------------------------------------------- inverse views
+    def inverse_view_specs(self, host=None):
+        return [{
+            "key": "filament",
+            "label": "Filament",
+            "tooltip": (
+                "Play the truth, initial-guess and inferred filament "
+                "traces for every pass and overlay iteration snapshots."
+            ),
+        }]
+
+    def inverse_view_available(self, host=None, key="filament"):
+        if str(key or "") != "filament":
+            return False
+        if host is None or getattr(host, "_live_mode", False):
+            return False
+        result = getattr(host, "_last_view_result", None)
+        if result is None:
+            result = getattr(host, "result", None)
+        from model_plugins.filament.inverse_view import entries_eligible
+
+        return entries_eligible(
+            result, live=bool(getattr(host, "_live_mode", False))
+        )
+
+    def create_inverse_view(self, host, key="filament"):
+        if str(key or "") != "filament":
+            return None
+        from model_plugins.filament.inverse_view import (
+            FilamentInverseViewController,
+        )
+
+        return FilamentInverseViewController(host, self, "filament")
+
+    @staticmethod
+    def _existing_inverse_view(host):
+        views = getattr(host, "_plugin_views", None)
+        if isinstance(views, dict):
+            return views.get("filament")
+        return None
+
+    def render_inverse_view(self, host, key="filament", result=None):
+        if str(key or "") != "filament":
+            return
+        view = self._existing_inverse_view(host)
+        if view is not None:
+            view.render(host, result)
+
+    def invalidate_inverse_view(self, host=None, key="filament"):
+        if str(key or "") != "filament":
+            return
+        view = self._existing_inverse_view(host)
+        if view is not None:
+            view.invalidate(host)
+
+    def shutdown_inverse_view(self, host=None, key="filament"):
+        if str(key or "") != "filament":
+            return
+        view = self._existing_inverse_view(host)
+        if view is not None:
+            view.shutdown()
 
     # ------------------------------------------------------------------ presets
     def ground_truth_presets(self):

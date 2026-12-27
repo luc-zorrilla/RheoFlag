@@ -64,6 +64,7 @@ class ResultsTableRow:
     sim_params_list: List[Dict[str, Any]] = field(default_factory=list)
     pass_index: int = 1
     initial_guess: Optional[float] = None
+    fixed_params: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -103,6 +104,7 @@ class ResultsTable:
                 "sim_params_list": r.sim_params_list,
                 "pass_index": r.pass_index,
                 "initial_guess": r.initial_guess,
+                "fixed_params": dict(r.fixed_params or {}),
             }
             for r in self.rows
         ]
@@ -371,6 +373,9 @@ def infer_grid(
                         initial_guess=(
                             float(initial_guess_map[param])
                             if param in initial_guess_map else None
+                        ),
+                        fixed_params=dict(
+                            getattr(result, "fixed_params", {}) or {}
                         ),
                     )
                 )
@@ -653,6 +658,7 @@ def workflow_elastic_viscous_general(
             "final_loss": first.loss,
             "param_keys": list(first.param_keys or []),
             "initial_guess": {},
+            "fixed_params": dict(first.fixed_params or {}),
         }
         for r in rows:
             entry[f"{r.param}_true"] = r.true

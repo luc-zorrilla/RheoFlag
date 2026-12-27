@@ -103,6 +103,67 @@ def test_remote_worker_runs_forward_backend_without_pythonpath():
     assert trace.static is True
 
 
+def test_remote_worker_runs_snapshot_backend_without_pythonpath():
+    payload = {
+        "int_params": {
+            "N": 10,
+            "Sp4": 1.0,
+            "k0": 1e12,
+            "Beta": 0.0,
+            "tau_b": 0.0,
+            "tau_s": 0.0,
+            "gamma": 2.0,
+        },
+        "ext_params": {
+            "A": 1e-3,
+            "w0": 0.0,
+            "psi": math.pi / 2.0,
+        },
+        "sim_params": {
+            "T_span": (0.0, 0.0),
+            "T_eval": [0.0],
+            "method": "hybr",
+            "T_sim_max": 20.0,
+        },
+        "initial_kind": "Straight",
+    }
+    result = _run_worker_without_pythonpath(
+        "model_plugins.filament.backend:run_snapshot", payload
+    )
+
+    assert result.returncode == 0, result.stderr
+    result_line = next(
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("__RESULT__")
+    )
+    trace = pickle.loads(
+        base64.b64decode(result_line[len("__RESULT__"):])
+    )
+    assert trace.frame_count() == 1
+    assert trace.static is True
+
+
+def test_remote_worker_snapshot_errors_return_error_dict():
+    result = _run_worker_without_pythonpath(
+        "model_plugins.filament.backend:run_snapshot",
+        {"int_params": [], "job_id": "bad-job"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    result_line = next(
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("__RESULT__")
+    )
+    out = pickle.loads(
+        base64.b64decode(result_line[len("__RESULT__"):])
+    )
+    assert isinstance(out, dict)
+    assert out["job_id"] == "bad-job"
+    assert "error" in out and "int_params" in out["error"]
+
+
 def test_remote_worker_imports_inverse_backend_without_pythonpath():
     result = _run_worker_without_pythonpath(
         "model_plugins.filament.backend:run_inference",
@@ -314,6 +375,115 @@ def test_inference_config_loss_scan_roundtrip_and_migration(tmp_path):
     assert legacy.loss_scan_param == "Sp4"
     assert legacy.loss_scan_points == 21
     assert legacy.loss_scan_spacing == "linear"
+
+
+def test_run_snapshot_backend_contract_is_qt_free():
+    code = r"""
+import sys
+from types import SimpleNamespace
+from model_plugins.filament import backend
+
+assert not any(m.startswith('PySide6') for m in sys.modules)
+assert not any(m.startswith('gui_common') for m in sys.modules)
+
+seen = {}
+
+def fake_timeout(params, initial_kind, initial_position=None):
+    seen['params'] = dict(params)
+    seen['initial_kind'] = initial_kind
+    seen['initial_position'] = initial_position
+    return SimpleNamespace(
+        static=not params['dynamic'],
+        nodes=[[(0.0, 0.0), (1.0, 1.0)]],
+        verbose='',
+    )
+
+backend._run_with_timeout = fake_timeout
+
+int_params = {
+    'N': 10, 'Sp4': 1.0, 'k0': 1e12, 'Beta': 0.0,
+    'tau_b': 0.0, 'tau_s': 0.0, 'gamma': 2.0,
+}
+static_payload = {
+    'int_params': int_params,
+    'ext_params': {'A': 1e-3, 'w0': 0.0, 'psi': 1.5707963267948966},
+    'sim_params': {
+        'T_span': (0.0, 0.0), 'T_eval': [0.0],
+        'method': 'hybr', 'T_sim_max': 20.0,
+    },
+    'initial_kind': 'Straight',
+}
+trace = backend.run_snapshot(static_payload)
+assert trace.static is True
+assert seen['params']['dynamic'] is False
+assert seen['params']['solver_method'] == 'hybr'
+assert seen['params']['N_T'] == 1
+assert seen['params']['T_min'] == 0.0
+assert seen['params']['T_max'] == 0.0
+assert seen['initial_kind'] == 'Straight'
+assert seen['initial_position'] is not None
+
+dynamic_payload = {
+    'int_params': int_params,
+    'ext_params': {'A': 1e-3, 'w0': 2.0, 'psi': 1.5707963267948966},
+    'sim_params': {
+        'T_span': (0.0, 10.0), 'T_eval': [0.0, 5.0, 10.0],
+        'method': 'BDF', 'T_sim_max': 20.0,
+    },
+    'initial_kind': 'Straight',
+}
+trace = backend.run_snapshot(dynamic_payload)
+assert trace.static is False
+assert seen['params']['dynamic'] is True
+assert seen['params']['solver_method'] == 'BDF'
+assert seen['params']['N_T'] == 3
+assert seen['params']['T_min'] == 0.0
+assert seen['params']['T_max'] == 10.0
+
+progress = []
+batch = backend.run_snapshot({'jobs': [
+    {**static_payload, 'job_id': 'ok'},
+    {**static_payload, 'job_id': 'bad', 'int_params': []},
+    'not-a-dict',
+]}, progress=progress.append)
+assert len(batch) == 3
+assert batch[0].static is True
+assert batch[1]['job_id'] == 'bad' and 'error' in batch[1]
+assert 'error' in batch[2]
+assert any('Snapshot simulation 1/3' in line for line in progress)
+assert any('Snapshot batch finished: 3 job(s).' in line for line in progress)
+
+failed = backend.run_snapshot({
+    'int_params': 5,
+    'job_id': 'single-bad',
+})
+assert isinstance(failed, dict)
+assert failed['job_id'] == 'single-bad'
+assert 'error' in failed
+print('ok')
+"""
+    assert _run_qt_free(code) == "ok"
+
+
+def test_filament_snapshot_backend_entry_constants():
+    from model_plugins.filament.adapter import (
+        FILAMENT_INVERSE_VIEW_BACKEND_ENTRY,
+        FILAMENT_SNAPSHOT_BACKEND_ENTRY,
+    )
+    from model_plugins.filament.plugin import FilamentInversePlugin
+
+    assert (
+        FILAMENT_SNAPSHOT_BACKEND_ENTRY
+        == "model_plugins.filament.backend:run_snapshot"
+    )
+    assert FILAMENT_INVERSE_VIEW_BACKEND_ENTRY == (
+        FILAMENT_SNAPSHOT_BACKEND_ENTRY
+    )
+    plugin = FilamentInversePlugin()
+    assert plugin.snapshot_backend_entry == FILAMENT_SNAPSHOT_BACKEND_ENTRY
+    assert plugin.inverse_view_backend_entry == (
+        FILAMENT_SNAPSHOT_BACKEND_ENTRY
+    )
 
 
 def test_loss_scan_module_is_qt_free():

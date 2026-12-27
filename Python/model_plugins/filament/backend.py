@@ -379,10 +379,179 @@ def run_loss_scan(
     return result
 
 
+def _snapshot_simulation_params(payload: dict):
+    """Translate an inverse-view snapshot payload into forward parameters."""
+    from forward.forward_gui.schema import (
+        DEFAULT_DYNAMIC_SOLVER,
+        DEFAULT_STATIC_SOLVER,
+        DYNAMIC_SOLVER_METHODS,
+        STATIC_SOLVER_METHODS,
+    )
+    from model_plugins.filament.adapter import default_adapter
+
+    adapter = default_adapter()
+    raw_int = payload.get("int_params")
+    if raw_int is None:
+        raw_int = {}
+    if not isinstance(raw_int, dict):
+        raise ValueError("Snapshot int_params must be a dict.")
+    initial_kind = str(payload.get("initial_kind") or "Default")
+    built_int = adapter.build_int_params(raw_int, initial_kind=initial_kind)
+
+    raw_ext = payload.get("ext_params")
+    if raw_ext is None:
+        raw_ext = {}
+    if not isinstance(raw_ext, dict):
+        raise ValueError("Snapshot ext_params must be a dict.")
+    ext = adapter.build_ext_params(raw_ext)
+
+    raw_sim = payload.get("sim_params")
+    if raw_sim is None:
+        raw_sim = {}
+    if not isinstance(raw_sim, dict):
+        raise ValueError("Snapshot sim_params must be a dict.")
+    sim = adapter.build_sim_params(raw_sim)
+    raw_t_eval = sim.get("T_eval")
+    if raw_t_eval is None:
+        t_eval = np.asarray([], dtype=float)
+    else:
+        t_eval = np.asarray(raw_t_eval, dtype=float).ravel()
+    span = sim.get("T_span")
+    if span is None:
+        if t_eval.size >= 2:
+            span = (float(t_eval[0]), float(t_eval[-1]))
+        else:
+            span = (0.0, 0.0)
+    else:
+        try:
+            span_items = list(span)
+            span = (float(span_items[0]), float(span_items[1]))
+        except Exception as exc:
+            raise ValueError("Snapshot T_span must have two numeric values.") from exc
+
+    w0 = float(ext.get("w0", 0.0))
+    dynamic_override = payload.get("dynamic")
+    if dynamic_override is None:
+        dynamic = bool(w0 > 0.0 and t_eval.size > 1)
+    else:
+        dynamic = bool(dynamic_override)
+    raw_method = str(sim.get("method") or "")
+    if dynamic:
+        method = (
+            raw_method if raw_method in DYNAMIC_SOLVER_METHODS
+            else DEFAULT_DYNAMIC_SOLVER
+        )
+        if t_eval.size >= 2:
+            t_min, t_max = float(t_eval[0]), float(t_eval[-1])
+            n_t = int(t_eval.size)
+        else:
+            t_min, t_max = span
+            try:
+                n_t = int(round(float(payload.get("N_T", 2))))
+            except (TypeError, ValueError):
+                n_t = 2
+            if t_max <= t_min:
+                t_max = t_min + 1.0
+            n_t = max(2, n_t)
+    else:
+        method = (
+            raw_method if raw_method in STATIC_SOLVER_METHODS
+            else DEFAULT_STATIC_SOLVER
+        )
+        t_min = 0.0
+        t_max = 0.0
+        n_t = 1
+
+    params = {
+        "N": int(built_int.get("N", 10)),
+        "Sp4": float(built_int.get("Sp4", 1.0)),
+        "k0": float(built_int.get("k0", 1e13)),
+        "Beta": float(built_int.get("Beta", 0.0)),
+        "tau_b": float(built_int.get("tau_b", 0.0)),
+        "tau_s": float(built_int.get("tau_s", 0.0)),
+        "gamma": float(built_int.get("gamma", 2.0)),
+        "A": float(ext.get("A", 1e-6)),
+        "w0": w0,
+        "psi": float(ext.get("psi", np.pi / 2.0)),
+        "dynamic": dynamic,
+        "solver_method": method,
+        "N_T": n_t,
+        "T_min": t_min,
+        "T_max": t_max,
+        "T_sim_max": float(sim.get("T_sim_max", 20.0)),
+    }
+    return params, initial_kind, built_int
+
+
+def _run_snapshot_single(payload: dict):
+    params, initial_kind, built_int = _snapshot_simulation_params(payload)
+    initial_position = built_int.get("X_0")
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+        trace = _run_with_timeout(
+            params, initial_kind, initial_position=initial_position
+        )
+    try:
+        trace.verbose = captured.getvalue().strip()
+    except Exception:
+        pass
+    return trace
+
+
+def run_snapshot(
+    payload: dict,
+    progress: Callable[[str], None] | None = None,
+):
+    """Qt-free backend entry for inverse-view filament snapshot simulations.
+
+    A payload with ``jobs`` runs each snapshot request in order and returns a
+    list whose entries are either traces or ``{"error": ...}`` dicts so one
+    failed trace does not discard the others. A plain payload returns one
+    trace.
+    """
+    payload = dict(payload or {})
+
+    def emit(text):
+        if progress is not None:
+            progress(str(text))
+
+    jobs = payload.get("jobs")
+    if jobs is not None:
+        if not isinstance(jobs, list):
+            raise ValueError("Snapshot jobs must be a list.")
+        results = []
+        total = len(jobs)
+        for index, job in enumerate(jobs, start=1):
+            if not isinstance(job, dict):
+                results.append({
+                    "error": "Snapshot job must be a dict.",
+                })
+                continue
+            label = str(job.get("label") or job.get("job_id") or index)
+            emit(f"Snapshot simulation {index}/{total}: {label}")
+            try:
+                results.append(_run_snapshot_single(job))
+            except Exception as exc:
+                results.append({
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "job_id": job.get("job_id"),
+                })
+        emit(f"Snapshot batch finished: {total} job(s).")
+        return results
+    try:
+        return _run_snapshot_single(payload)
+    except Exception as exc:
+        return {
+            "error": f"{type(exc).__name__}: {exc}",
+            "job_id": payload.get("job_id"),
+        }
+
+
 __all__ = [
     "SimulationTimeout",
     "InferenceTimeout",
     "run_forward",
     "run_inference",
     "run_loss_scan",
+    "run_snapshot",
 ]

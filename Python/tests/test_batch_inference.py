@@ -789,6 +789,7 @@ def test_workflow_summary_records_pass_metadata_and_initial_guesses():
             PassSpec(
                 "First", ["int_params"], data_filter="all",
                 initial_guess={"int_params": 4.0}, pass_index=2,
+                fixed_params={"other": 3.0},
             ),
             PassSpec(
                 "Second", ["int_params"], data_filter="w0_min",
@@ -817,6 +818,9 @@ def test_workflow_summary_records_pass_metadata_and_initial_guesses():
         assert isinstance(entry["converged"], bool)
         assert entry["converged"] is True
     assert [entry["n_conditions"] for entry in summary] == [2, 1]
+    assert [entry["fixed_params"] for entry in summary] == [
+        {"other": 3.0}, {},
+    ]
 
     starts = [e for e in live if e["type"] == "pass_start"]
     assert [(e["int_idx"], e["pass_index"]) for e in starts] == [

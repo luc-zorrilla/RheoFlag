@@ -3869,7 +3869,7 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         assert [
             window.view_combo.itemText(i)
             for i in range(window.view_combo.count())
-        ] == ["Inference steps", "Loss landscape"]
+        ] == ["Inference steps", "Loss landscape", "Filament"]
         assert window.view_combo.currentData() == "steps"
         assert window.plot_stack.currentWidget() is window.steps_page
         assert window.steps_page.isAncestorOf(window.plot_mode_toggle)
@@ -4280,6 +4280,709 @@ def test_inverse_plugin_view_hooks_are_generic_and_lazy():
     finally:
         window.close()
     assert "shutdown" in created[0].events
+
+
+def _filament_fake_trace(frames=3, *, static=False, offset=0.0):
+    frames = 1 if static else max(1, int(frames))
+    times = np.linspace(0.0, 1.0, frames)
+    nodes = np.zeros((frames, 4, 2), dtype=float)
+    x = np.linspace(0.0, 1.0, 4)
+    for frame in range(frames):
+        nodes[frame, :, 0] = x + offset
+        nodes[frame, :, 1] = offset + 0.25 * frame + x
+    return {
+        "time": times.tolist(),
+        "nodes": nodes.tolist(),
+        "static": bool(static),
+    }
+
+
+def _filament_result_entries():
+    truth = {
+        "Sp4": 1.0,
+        "tau_b": 1.0,
+        "Beta": 0.0,
+        "tau_s": 0.0,
+        "k0": 1e12,
+        "gamma": 2.0,
+        "N": 10,
+    }
+    psi = 0.5 * math.pi
+    return [
+        {
+            "int_idx": 0,
+            "pass_index": 1,
+            "pass_name": "Elastic",
+            "int_params": dict(truth),
+            "param_keys": ["Sp4"],
+            "initial_guess": {"Sp4": 0.1},
+            "Sp4_true": 1.0,
+            "Sp4_inferred": 0.9,
+            "fixed_params": {"tau_b": 0.0},
+            "ext_params_list": [{"A": 1e-3, "w0": 0.0, "psi": psi}],
+            "sim_params_list": [{
+                "T_span": (0.0, 0.0),
+                "T_eval": [0.0],
+                "method": "hybr",
+                "T_sim_max": 20.0,
+            }],
+            "trajectory": {
+                "X_global": [[0.1], [0.5], [0.9]],
+                "F_global": [3.0, 1.0, 0.2],
+            },
+        },
+        {
+            "int_idx": 0,
+            "pass_index": 2,
+            "pass_name": "Viscous",
+            "int_params": dict(truth),
+            "param_keys": ["tau_b"],
+            "initial_guess": {"tau_b": 0.2},
+            "tau_b_true": 1.0,
+            "tau_b_inferred": 0.8,
+            "fixed_params": {},
+            "ext_params_list": [{"A": 1e-3, "w0": 1.0, "psi": psi}],
+            "sim_params_list": [{
+                "T_span": (0.0, 5.0),
+                "T_eval": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                "method": "BDF",
+                "T_sim_max": 20.0,
+            }],
+            "trajectory": {
+                "X_global": [[0.2], [0.6], [0.8], [0.85]],
+                "F_global": [4.0, 1.5, 0.3, 0.1],
+            },
+        },
+    ]
+
+
+class _FilamentJobRunnerPlugin(FilamentInversePlugin):
+    def __init__(self, handler):
+        super().__init__()
+        self.handler = handler
+        self.job_calls = []
+
+    def inverse_view_job_runner(self, payload):
+        copied = json.loads(json.dumps(payload))
+        self.job_calls.append(copied)
+        return self.handler(payload)
+
+
+def _base_traces_for_payload(payload):
+    role_offsets = {"truth": 0.0, "guess": 1.0, "inferred": 2.0}
+    traces = []
+    for job in payload["jobs"]:
+        row = int(job.get("row_index", 0) or 0)
+        role = str(job.get("role") or "")
+        w0 = float((job.get("ext_params") or {}).get("w0", 0.0))
+        static = w0 == 0.0
+        traces.append(_filament_fake_trace(
+            1 if static else 4,
+            static=static,
+            offset=10.0 * row + role_offsets.get(role, 3.0),
+        ))
+    return traces
+
+
+def test_filament_inverse_view_eligibility_and_lifecycle():
+    returned = []
+
+    def handler(payload):
+        traces = _base_traces_for_payload(payload)
+        returned.append(traces)
+        return traces
+
+    plugin = _FilamentJobRunnerPlugin(handler)
+    window = InverseWindow(plugin)
+    closed = False
+    try:
+        window.show()
+        APP.processEvents()
+        index = window.view_combo.findData("filament")
+        assert index >= 0
+        model = window.view_combo.model()
+        assert not model.item(index).isEnabled()
+        assert not window._view_item_available("filament")
+        window.view_combo.setCurrentIndex(index)
+        APP.processEvents()
+        assert window._view_key == "steps"
+        assert window._plugin_views == {}
+
+        entries = _filament_result_entries()
+        multi = [dict(entries[0])]
+        multi[0]["ext_params_list"] = [
+            dict(item) for item in entries[0]["ext_params_list"]
+        ] * 2
+        window._populate_results({"results_summary": multi})
+        APP.processEvents()
+        assert not model.item(index).isEnabled()
+        assert not window._view_item_available("filament")
+        assert window._plugin_views == {}
+
+        missing = [dict(entries[0])]
+        missing[0]["sim_params_list"] = []
+        window._populate_results({"results_summary": missing})
+        APP.processEvents()
+        assert not model.item(index).isEnabled()
+        assert window._plugin_views == {}
+
+        window._populate_results({"results_summary": entries})
+        APP.processEvents()
+        assert model.item(index).isEnabled()
+        assert window._view_item_available("filament")
+        window.view_combo.setCurrentIndex(index)
+        APP.processEvents()
+        assert window._view_key == "filament"
+        view = window._plugin_views["filament"]
+        assert len(view.rows) == 2
+        assert returned and len(returned[0]) == 6
+        assert len(plugin.job_calls) == 1
+        assert plugin.job_calls[0]["jobs"][0]["job_id"] == "base:0:truth"
+
+        # Entering live mode invalidates and disables the plugin view.
+        window._show_initial_guesses(window._build_config())
+        APP.processEvents()
+        window._refresh_view_availability()
+        APP.processEvents()
+        assert window._live_mode is True
+        assert not window._view_item_available("filament")
+        assert not model.item(index).isEnabled()
+        assert window._view_key == "steps"
+        assert view.rows == []
+        assert view.entries == []
+        assert not view.snapshot_add_button.isEnabled()
+
+        # Completed results make the view available again and render it.
+        window._populate_results({"results_summary": entries})
+        APP.processEvents()
+        assert window._live_mode is False
+        assert model.item(index).isEnabled()
+        assert len(view.rows) == 2
+        rows_before_close = list(view.rows)
+        assert any(row.anim_timer.isActive() for row in rows_before_close)
+        window.close()
+        closed = True
+        assert all(
+            not row.anim_timer.isActive() for row in rows_before_close
+        )
+        assert view.rows == []
+    finally:
+        if not closed:
+            window.close()
+    APP.processEvents()
+
+
+def test_filament_inverse_view_rows_playback_and_base_jobs():
+    returned = []
+
+    def handler(payload):
+        traces = _base_traces_for_payload(payload)
+        returned.append(traces)
+        return traces
+
+    plugin = _FilamentJobRunnerPlugin(handler)
+    window = InverseWindow(plugin)
+    try:
+        window.show()
+        APP.processEvents()
+        window._populate_results({
+            "results_summary": _filament_result_entries()
+        })
+        APP.processEvents()
+        # Plugin views are lazy: no filament trace jobs before selection.
+        assert plugin.job_calls == []
+        index = window.view_combo.findData("filament")
+        assert window._view_item_available("filament")
+        window.view_combo.setCurrentIndex(index)
+        APP.processEvents()
+        view = window._plugin_views["filament"]
+        rows = view.rows
+        assert len(rows) == 2
+        assert [row.label_text for row in rows] == ["Elastic", "Viscous"]
+        assert view.snapshot_pass_combo.count() == 2
+        assert [
+            view.snapshot_pass_combo.itemText(i)
+            for i in range(view.snapshot_pass_combo.count())
+        ] == ["Elastic", "Viscous"]
+        assert view.snapshot_iteration_spin.minimum() == 0
+        assert view.snapshot_iteration_spin.maximum() == 2
+        view.snapshot_pass_combo.setCurrentIndex(1)
+        APP.processEvents()
+        assert view.snapshot_iteration_spin.maximum() == 3
+
+        # One batched base job per row and role, preserving reconstructed
+        # cumulative state and serializable payloads.
+        assert len(plugin.job_calls) == 1
+        batch_jobs = plugin.job_calls[0]["jobs"]
+        assert len(batch_jobs) == 6
+        jobs_by_id = {job["job_id"]: job for job in batch_jobs}
+        assert jobs_by_id["base:0:truth"]["int_params"]["Sp4"] == (
+            pytest.approx(1.0)
+        )
+        assert jobs_by_id["base:0:truth"]["int_params"]["tau_b"] == (
+            pytest.approx(1.0)
+        )
+        assert jobs_by_id["base:0:guess"]["int_params"]["Sp4"] == (
+            pytest.approx(0.1)
+        )
+        assert jobs_by_id["base:0:guess"]["int_params"]["tau_b"] == (
+            pytest.approx(0.0)
+        )
+        assert jobs_by_id["base:0:inferred"]["int_params"]["Sp4"] == (
+            pytest.approx(0.9)
+        )
+        assert jobs_by_id["base:0:inferred"]["int_params"]["tau_b"] == (
+            pytest.approx(0.0)
+        )
+        assert jobs_by_id["base:1:truth"]["int_params"]["Sp4"] == (
+            pytest.approx(1.0)
+        )
+        assert jobs_by_id["base:1:truth"]["int_params"]["tau_b"] == (
+            pytest.approx(1.0)
+        )
+        assert jobs_by_id["base:1:guess"]["int_params"]["Sp4"] == (
+            pytest.approx(0.9)
+        )
+        assert jobs_by_id["base:1:guess"]["int_params"]["tau_b"] == (
+            pytest.approx(0.2)
+        )
+        assert jobs_by_id["base:1:inferred"]["int_params"]["Sp4"] == (
+            pytest.approx(0.9)
+        )
+        assert jobs_by_id["base:1:inferred"]["int_params"]["tau_b"] == (
+            pytest.approx(0.8)
+        )
+        assert jobs_by_id["base:1:inferred"]["ext_params"]["w0"] == (
+            pytest.approx(1.0)
+        )
+        assert jobs_by_id["base:1:inferred"]["sim_params"]["T_eval"] == [
+            0.0, 1.0, 2.0, 3.0, 4.0, 5.0,
+        ]
+        json.dumps(plugin.job_calls[0])
+
+        base_traces = returned[0]
+        for row in rows:
+            assert sorted(row.traces) == ["guess", "inferred", "truth"]
+        for role_index, role in enumerate(("truth", "guess", "inferred")):
+            assert rows[0].traces[role] is base_traces[role_index]
+            assert rows[1].traces[role] is base_traces[3 + role_index]
+        for row, base_index in ((rows[0], 0), (rows[1], 3)):
+            for offset, role in enumerate(("truth", "guess", "inferred")):
+                curve = _named_curves(row.plot, role)
+                assert len(curve) == 1
+                nodes = np.asarray(
+                    base_traces[base_index + offset]["nodes"], dtype=float
+                )
+                x, y = curve[0].getData()
+                np.testing.assert_allclose(x, nodes[0, :, 0])
+                np.testing.assert_allclose(y, nodes[0, :, 1])
+
+        # Static row: single frame, disabled controls, no timer.
+        static_row, dynamic_row = rows
+        assert static_row.static is True
+        assert static_row.frame_max == 0
+        assert static_row.frame == 0
+        assert not static_row.play_button.isEnabled()
+        assert not static_row.frame_slider.isEnabled()
+        assert static_row.frame_slider.maximum() == 0
+        assert not static_row.anim_timer.isActive()
+        assert static_row.time_label.text() == "t = 0"
+
+        # Dynamic row: autoplays independently, scrub/toggle work.
+        assert dynamic_row.static is False
+        assert dynamic_row.frame_max == 3
+        assert dynamic_row.frame_slider.maximum() == 3
+        assert dynamic_row.frame_slider.isEnabled()
+        assert dynamic_row.play_button.isEnabled()
+        assert dynamic_row.playing is True
+        assert dynamic_row.anim_timer.isActive()
+        dynamic_row.toggle_play()
+        assert dynamic_row.playing is False
+        assert not dynamic_row.anim_timer.isActive()
+        dynamic_row.set_frame(2)
+        assert dynamic_row.frame == 2
+        assert dynamic_row.frame_slider.value() == 2
+        assert dynamic_row.time_label.text() == "t = 0.6667"
+        nodes2 = np.asarray(base_traces[5]["nodes"], dtype=float)
+        x, y = dynamic_row.curves["inferred"].getData()
+        np.testing.assert_allclose(x, nodes2[2, :, 0])
+        np.testing.assert_allclose(y, nodes2[2, :, 1])
+        dynamic_row.frame_slider.setValue(1)
+        APP.processEvents()
+        assert dynamic_row.frame == 1
+        # Scrubbing row 2 leaves row 1 untouched.
+        assert static_row.frame == 0
+        dynamic_row.toggle_play()
+        assert dynamic_row.playing is True
+        assert dynamic_row.anim_timer.isActive()
+        dynamic_row.toggle_play()
+    finally:
+        window.close()
+        APP.processEvents()
+
+
+def test_filament_inverse_view_reports_partial_base_trace_errors():
+    def handler(payload):
+        if "jobs" in payload:
+            return [
+                {"error": "simulation failed"}
+                if job["job_id"] == "base:0:inferred"
+                else _filament_fake_trace(1, static=True, offset=index)
+                for index, job in enumerate(payload["jobs"])
+            ]
+        return _filament_fake_trace(1, static=True, offset=5.0)
+
+    plugin = _FilamentJobRunnerPlugin(handler)
+    window = InverseWindow(plugin)
+    try:
+        window.show()
+        APP.processEvents()
+        window._populate_results({
+            "results_summary": _filament_result_entries()
+        })
+        APP.processEvents()
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("filament")
+        )
+        APP.processEvents()
+        view = window._plugin_views["filament"]
+        assert len(view.rows) == 2
+        assert sorted(view.rows[0].traces) == ["guess", "truth"]
+        assert sorted(view.rows[1].traces) == [
+            "guess", "inferred", "truth",
+        ]
+        assert "simulation failed" in view.snapshot_status_label.text()
+        x, _y = view.rows[0].curves["inferred"].getData()
+        assert x is None or len(x) == 0
+    finally:
+        window.close()
+        APP.processEvents()
+
+
+def test_filament_inverse_view_snapshot_overlays_cache_and_clear():
+    snapshot_calls = []
+
+    def handler(payload):
+        if "jobs" in payload:
+            return _base_traces_for_payload(payload)
+        snapshot_calls.append(json.loads(json.dumps(payload)))
+        state = payload["int_params"]
+        return _filament_fake_trace(
+            2,
+            static=False,
+            offset=float(state.get("Sp4", 0.0))
+            + float(state.get("tau_b", 0.0)),
+        )
+
+    plugin = _FilamentJobRunnerPlugin(handler)
+    window = InverseWindow(plugin)
+    try:
+        window.show()
+        APP.processEvents()
+        window._populate_results({
+            "results_summary": _filament_result_entries()
+        })
+        APP.processEvents()
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("filament")
+        )
+        APP.processEvents()
+        view = window._plugin_views["filament"]
+        rows = view.rows
+
+        # Snapshot selected pass at iteration k=1.
+        view.snapshot_pass_combo.setCurrentIndex(0)
+        APP.processEvents()
+        view.snapshot_iteration_spin.setValue(1)
+        view.snapshot_add_button.click()
+        APP.processEvents()
+        assert len(snapshot_calls) == 1
+        snap0 = snapshot_calls[0]
+        assert snap0["job_id"] == "snapshot:0:1:1"
+        assert snap0["k"] == 1
+        assert snap0["row_index"] == 0
+        assert snap0["role"] == "snapshot"
+        assert snap0["int_params"]["Sp4"] == pytest.approx(0.5)
+        assert snap0["int_params"]["tau_b"] == pytest.approx(0.0)
+        assert snap0["ext_params"]["w0"] == pytest.approx(0.0)
+        assert isinstance(snap0["sim_params"]["T_eval"], list)
+        json.dumps(snap0)
+
+        assert len(view.snapshot_cache) == 1
+        key0 = next(iter(view.snapshot_cache))
+        assert key0[0] == 0
+        assert key0[1] == 1
+        assert key0[2] == "Elastic"
+        assert key0[4] == 1
+        assert len(rows[0].snapshot_curves) == 1
+        assert len(rows[1].snapshot_curves) == 0
+        overlay0 = _named_curves(rows[0].plot, "snapshot")
+        assert len(overlay0) == 1
+        assert rows[0].snapshot_curves[0] is overlay0[0]
+        x, y = overlay0[0].getData()
+        np.testing.assert_allclose(x, np.linspace(0.0, 1.0, 4) + 0.5)
+        np.testing.assert_allclose(y, np.linspace(0.0, 1.0, 4) + 0.5)
+        assert "Added snapshot" in view.snapshot_status_label.text()
+
+        # Re-adding the same pass/k/condition uses the cache.
+        calls_before = len(snapshot_calls)
+        view.snapshot_add_button.click()
+        APP.processEvents()
+        assert len(snapshot_calls) == calls_before
+        assert len(rows[0].snapshot_curves) == 1
+        assert "cached" in view.snapshot_status_label.text()
+
+        # Second pass k=2 includes pass-1 inferred Sp4 and current fixed state.
+        view.snapshot_pass_combo.setCurrentIndex(1)
+        APP.processEvents()
+        assert view.snapshot_iteration_spin.maximum() == 3
+        view.snapshot_iteration_spin.setValue(2)
+        view.snapshot_add_button.click()
+        APP.processEvents()
+        assert len(snapshot_calls) == 2
+        snap1 = snapshot_calls[1]
+        assert snap1["job_id"] == "snapshot:0:2:2"
+        assert snap1["int_params"]["Sp4"] == pytest.approx(0.9)
+        assert snap1["int_params"]["tau_b"] == pytest.approx(0.8)
+        assert len(view.snapshot_cache) == 2
+        assert len(rows[0].snapshot_curves) == 1
+        assert len(rows[1].snapshot_curves) == 1
+
+        # Overlays stay on their row and follow that row's playback frame,
+        # clamping when the row runs past the snapshot frame count.
+        rows[1].toggle_play()
+        assert rows[1].playing is False
+        key1 = next(key for key in view.snapshot_cache if key[1] == 2)
+        snapshot_nodes = np.asarray(
+            view.snapshot_cache[key1]["nodes"], dtype=float
+        )
+        overlay1 = rows[1].snapshot_curves[0]
+        rows[1].set_frame(0)
+        x, y = overlay1.getData()
+        np.testing.assert_allclose(x, snapshot_nodes[0, :, 0])
+        np.testing.assert_allclose(y, snapshot_nodes[0, :, 1])
+        rows[1].set_frame(1)
+        x, y = overlay1.getData()
+        np.testing.assert_allclose(x, snapshot_nodes[1, :, 0])
+        np.testing.assert_allclose(y, snapshot_nodes[1, :, 1])
+        rows[1].set_frame(3)
+        x, y = overlay1.getData()
+        np.testing.assert_allclose(x, snapshot_nodes[1, :, 0])
+        np.testing.assert_allclose(y, snapshot_nodes[1, :, 1])
+        assert len(rows[0].snapshot_curves) == 1
+
+        # Clear removes overlays and cache; re-adding requests a fresh trace.
+        view.snapshot_clear_button.click()
+        APP.processEvents()
+        assert view.snapshot_cache == {}
+        assert view._snapshot_overlays == {}
+        assert all(row.snapshot_curves == [] for row in rows)
+        assert all(
+            _named_curves(row.plot, "snapshot") == [] for row in rows
+        )
+        assert view.snapshot_status_label.text() == "Cleared snapshots."
+        calls_before = len(snapshot_calls)
+        view.snapshot_iteration_spin.setValue(2)
+        view.snapshot_add_button.click()
+        APP.processEvents()
+        assert len(snapshot_calls) == calls_before + 1
+        assert len(rows[1].snapshot_curves) == 1
+    finally:
+        window.close()
+        APP.processEvents()
+
+
+def test_filament_inverse_view_clear_invalidates_pending_snapshots():
+    def handler(payload):
+        if "jobs" in payload:
+            return _base_traces_for_payload(payload)
+        raise AssertionError("unexpected synchronous snapshot call")
+
+    plugin = _FilamentJobRunnerPlugin(handler)
+    window = InverseWindow(plugin)
+    try:
+        window.show()
+        APP.processEvents()
+        window._populate_results({
+            "results_summary": _filament_result_entries()
+        })
+        APP.processEvents()
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("filament")
+        )
+        APP.processEvents()
+        view = window._plugin_views["filament"]
+        rows = view.rows
+        plugin.inverse_view_job_runner = None
+        requests = []
+
+        def fake_request(payload):
+            requests.append(payload)
+            return len(requests)
+
+        with patch.object(
+            view.snapshot_controller,
+            "request_payload",
+            side_effect=fake_request,
+        ):
+            view.snapshot_pass_combo.setCurrentIndex(0)
+            APP.processEvents()
+            view.snapshot_iteration_spin.setValue(0)
+            view.snapshot_add_button.click()
+            assert len(requests) == 1
+            assert view._snapshot_inflight is not None
+            assert len(view._snapshot_pending) == 1
+            # Second request queues because the backend has one pending slot.
+            view.snapshot_iteration_spin.setValue(1)
+            view.snapshot_add_button.click()
+            assert len(requests) == 1
+            assert len(view._snapshot_queue) == 1
+            assert len(view._snapshot_pending) == 2
+
+            view.clear_snapshots()
+            assert view.snapshot_cache == {}
+            assert len(view._snapshot_queue) == 0
+            assert len(view._snapshot_pending) == 0
+
+            # A stale in-flight completion is ignored.
+            view._on_snapshot_finished(
+                1, _filament_fake_trace(2, static=False, offset=99.0)
+            )
+            assert view._snapshot_inflight is None
+            assert view.snapshot_cache == {}
+            assert all(row.snapshot_curves == [] for row in rows)
+            assert len(requests) == 1
+            assert view.snapshot_status_label.text() == "Cleared snapshots."
+    finally:
+        window.close()
+        APP.processEvents()
+
+
+def test_filament_inverse_view_state_and_segment_helpers():
+    from types import SimpleNamespace
+
+    from model_plugins.filament.inverse_view import (
+        entries_eligible,
+        max_visible_iteration,
+        reconstruct_state,
+        resolve_iteration_vector,
+        snapshot_cache_key,
+        visible_trajectory_segments,
+    )
+
+    entries = _filament_result_entries()
+    assert entries_eligible({"results_summary": entries}) is True
+    assert entries_eligible({"results_summary": []}) is False
+    assert entries_eligible({"results_summary": entries}, live=True) is False
+
+    truth0 = reconstruct_state(None, entries, 0, mode="truth")
+    assert truth0["Sp4"] == pytest.approx(1.0)
+    assert truth0["tau_b"] == pytest.approx(1.0)
+    guess0 = reconstruct_state(None, entries, 0, mode="guess")
+    assert guess0["Sp4"] == pytest.approx(0.1)
+    assert guess0["tau_b"] == pytest.approx(0.0)
+    inferred0 = reconstruct_state(None, entries, 0, mode="inferred")
+    assert inferred0["Sp4"] == pytest.approx(0.9)
+    assert inferred0["tau_b"] == pytest.approx(0.0)
+    inferred1 = reconstruct_state(None, entries, 1, mode="inferred")
+    # Earlier pass inferred Sp4 carries forward; truth tau_b is replaced by
+    # this pass's inferred tau_b (no fixed override).
+    assert inferred1["Sp4"] == pytest.approx(0.9)
+    assert inferred1["tau_b"] == pytest.approx(0.8)
+    step1 = reconstruct_state(None, entries, 1, mode="snapshot", k=1)
+    assert step1["Sp4"] == pytest.approx(0.9)
+    assert step1["tau_b"] == pytest.approx(0.6)
+    assert reconstruct_state(
+        None, entries, 1, mode="snapshot", k=9
+    ) is None
+
+    # Fallback fixed_params lookup from host.config.passes.
+    host = SimpleNamespace(
+        true_params={"Sp4": 1.0, "tau_b": 1.0},
+        config=SimpleNamespace(passes=[{
+            "name": "Elastic",
+            "fixed_params": {"tau_b": 0.0},
+        }]),
+    )
+    entry_no_fixed = {
+        "int_idx": 0,
+        "pass_index": 1,
+        "pass_name": "Elastic",
+        "param_keys": ["Sp4"],
+        "initial_guess": {"Sp4": 0.2},
+        "Sp4_inferred": 0.8,
+    }
+    fallback = reconstruct_state(
+        host, [entry_no_fixed], 0, mode="inferred"
+    )
+    assert fallback["Sp4"] == pytest.approx(0.8)
+    assert fallback["tau_b"] == pytest.approx(0.0)
+
+    # Local restarts: only the best local segment is visible; when multiple
+    # visible segments have step k, the lowest-loss candidate wins (ties keep
+    # the first segment).
+    mixed_low = {
+        "X_local": [[[1.0], [2.0]]],
+        "F_local": [[3.0, 2.0]],
+        "X_global": [[2.0], [9.0], [10.0]],
+        "F_global": [2.0, 2.5, 1.0],
+    }
+    segments = visible_trajectory_segments(mixed_low)
+    assert len(segments) == 2
+    assert segments[0]["local_optimization"] is True
+    assert segments[1]["local_optimization"] is False
+    assert max_visible_iteration({"trajectory": mixed_low}) == 1
+    assert resolve_iteration_vector(mixed_low, 0)["vector"].tolist() == [
+        9.0
+    ]
+    assert resolve_iteration_vector(mixed_low, 1)["vector"].tolist() == [
+        10.0
+    ]
+    mixed_tie = {
+        "X_local": [[[1.0], [2.0]]],
+        "F_local": [[3.0, 2.0]],
+        "X_global": [[2.0], [9.0], [10.0]],
+        "F_global": [2.0, 3.0, 4.0],
+    }
+    tie = resolve_iteration_vector(mixed_tie, 0)
+    assert tie["segment_index"] == 0
+    assert tie["vector"].tolist() == [1.0]
+    assert resolve_iteration_vector(mixed_tie, 1)["vector"].tolist() == [
+        2.0
+    ]
+    hidden_restart = {
+        "X_local": [
+            [[10.0], [20.0]],
+            [[1.0], [2.0]],
+        ],
+        "F_local": [[3.0, 2.0], [5.0, 4.0]],
+        "X_global": [[20.0], [2.0]],
+        "F_global": [2.0, 4.0],
+    }
+    visible = visible_trajectory_segments(hidden_restart)
+    assert len(visible) == 1
+    assert visible[0]["endpoint_index"] == 1
+    assert resolve_iteration_vector(hidden_restart, 0)[
+        "vector"
+    ].tolist() == [10.0]
+
+    key_a = snapshot_cache_key(entries[0], 1)
+    assert key_a == snapshot_cache_key(entries[0], 1)
+    assert key_a != snapshot_cache_key(entries[0], 2)
+    assert key_a != snapshot_cache_key(entries[1], 1)
+    alt_condition = dict(entries[0])
+    alt_condition["ext_params_list"] = [{
+        "A": 2e-3, "w0": 0.0, "psi": 0.5 * math.pi,
+    }]
+    assert snapshot_cache_key(alt_condition, 1) != key_a
+    numpy_entry = dict(entries[0])
+    numpy_entry["sim_params_list"] = [{
+        "T_span": (np.float64(0.0), np.float64(0.0)),
+        "T_eval": np.asarray([0.0]),
+        "method": "hybr",
+        "T_sim_max": np.float64(20.0),
+    }]
+    assert snapshot_cache_key(numpy_entry, 1) == key_a
 
 
 def test_collapsible_panels_and_header_widgets():

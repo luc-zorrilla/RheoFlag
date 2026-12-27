@@ -49,6 +49,7 @@ from .inverse_display import format_inverse_number
 from .markdown_math import md_latex
 from .parameter_panel import ParameterPanel
 from .segmented_toggle import SegmentedToggle
+from .plot_alignment import align_plot_axes
 from .plot_settings import (
     PlotSettingsController,
     apply_plot_trace_style,
@@ -184,6 +185,14 @@ class InverseWindow(QMainWindow):
             self._on_loss_scan_cancelled
         )
         self.scan_controller.progress.connect(self._on_loss_scan_progress)
+
+        self._aligning_plot_axes = False
+        self._plot_axis_align_timer = QTimer(self)
+        self._plot_axis_align_timer.setSingleShot(True)
+        self._plot_axis_align_timer.setInterval(0)
+        self._plot_axis_align_timer.timeout.connect(
+            self._align_shared_plot_axes
+        )
 
         self._build_ui()
         self._connect_controls()
@@ -689,6 +698,10 @@ class InverseWindow(QMainWindow):
             self.loss_scan_plot,
         ):
             plot.vb.sigResized.connect(self._position_legends)
+            plot.vb.sigResized.connect(self._schedule_plot_axis_alignment)
+            plot.vb.sigRangeChanged.connect(
+                self._schedule_plot_axis_alignment
+            )
         self.loss_scan_plot.vb.sigRangeChanged.connect(
             lambda *args: self._position_legends()
         )
@@ -2307,6 +2320,7 @@ class InverseWindow(QMainWindow):
             if hasattr(self, "loss_scan_legend_label"):
                 self.loss_scan_legend_label.setText("")
             self._loss_scan_legend_entries = []
+            self._schedule_plot_axis_alignment()
             return
         param = str(result.get("param") or self._current_loss_scan_param())
         spacing = normalize_scan_spacing(result.get("spacing"))
@@ -2576,6 +2590,43 @@ class InverseWindow(QMainWindow):
         self._position_legends()
         QTimer.singleShot(0, self._position_legends)
         self._sync_plot_view()
+        self._schedule_plot_axis_alignment()
+
+    def _active_shared_axis_plots(self):
+        key = str(getattr(self, "_view_key", "steps") or "steps")
+        if key == "steps":
+            return [
+                plot for plot in (
+                    getattr(self, "value_plot", None),
+                    getattr(self, "loss_plot", None),
+                )
+                if plot is not None
+            ]
+        if key == "landscape":
+            plot = getattr(self, "loss_scan_plot", None)
+            return [plot] if plot is not None else []
+        return []
+
+    def _align_shared_plot_axes(self, *_args):
+        if getattr(self, "_aligning_plot_axes", False):
+            return
+        plots = self._active_shared_axis_plots()
+        if not plots:
+            return
+        self._aligning_plot_axes = True
+        try:
+            align_plot_axes(plots, sides=("left", "right"))
+            if hasattr(self, "plot_widget"):
+                self._position_legends()
+        finally:
+            self._aligning_plot_axes = False
+
+    def _schedule_plot_axis_alignment(self, *_args):
+        timer = getattr(self, "_plot_axis_align_timer", None)
+        if timer is None or getattr(self, "_aligning_plot_axes", False):
+            return
+        if not timer.isActive():
+            timer.start()
 
     def _sync_plot_view(self):
         if not hasattr(self, "plot_stack"):
@@ -2599,6 +2650,7 @@ class InverseWindow(QMainWindow):
         if scan_label is not None:
             scan_label.setVisible(is_landscape)
         self._position_legends()
+        self._schedule_plot_axis_alignment()
         QTimer.singleShot(0, self._position_legends)
 
     @staticmethod
@@ -4901,6 +4953,7 @@ class InverseWindow(QMainWindow):
     ):
         if key not in (self._PLOT_PARAM_KEY, self._PLOT_LOSS_KEY):
             return
+        self._schedule_plot_axis_alignment()
         if not (changed_fields & self._X_RANGE_FIELDS):
             return
         other_key = (
@@ -5574,6 +5627,7 @@ class InverseWindow(QMainWindow):
             for view in getattr(self, "_legend_views", ())
         ):
             QTimer.singleShot(0, self._position_legends)
+            self._schedule_plot_axis_alignment()
         return super().eventFilter(watched, event)
 
     @staticmethod
@@ -5811,6 +5865,7 @@ class InverseWindow(QMainWindow):
             apply_plot_trace_style(plot, state)
             prune_all_nan_scatters(plot)
             self.plot_settings.prepare(key)
+        self._schedule_plot_axis_alignment()
 
     # ---------------------------------------------------------- draw results
     @staticmethod
@@ -6086,6 +6141,7 @@ class InverseWindow(QMainWindow):
         )
         self._active_plot_target = top_key
         self._sync_plot_view()
+        self._schedule_plot_axis_alignment()
         if (
             getattr(self, "_view_key", "steps") == "landscape"
             and getattr(self, "_loss_scan_result", None) is not None
@@ -6327,6 +6383,7 @@ class InverseWindow(QMainWindow):
             self, "right_splitter"
         ):
             self._update_details_section_height()
+        self._schedule_plot_axis_alignment()
 
     def _fit_results_table_columns(self, headers):
         table = self.results_table

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_common.plot_alignment import align_plot_axes
 from gui_common.theme import (
     AXIS_COLOR,
     BLUE,
@@ -1047,6 +1048,8 @@ class FilamentInverseRow(QWidget):
         self.static = True
         self.snapshot_curves: list = []
         self._snapshot_records: list[dict] = []
+        self._alignment_callback = None
+        self._skip_initial_timeout = False
 
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
@@ -1098,6 +1101,8 @@ class FilamentInverseRow(QWidget):
         self.plot.setAspectLocked(True, ratio=1.0)
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         layout.addWidget(self.plot_widget, 1)
+        self.plot.vb.sigResized.connect(self._notify_alignment_changed)
+        self.plot.vb.sigRangeChanged.connect(self._notify_alignment_changed)
 
         self.anim_timer = QTimer(self)
         self.anim_timer.setInterval(33)
@@ -1124,12 +1129,28 @@ class FilamentInverseRow(QWidget):
         self.inferred_curve = self.curves["inferred"]
 
     # -- trace installation / geometry -----------------------------------
+    def set_alignment_callback(self, callback) -> None:
+        self._alignment_callback = callback
+
+    def _notify_alignment_changed(self, *_args) -> None:
+        callback = getattr(self, "_alignment_callback", None)
+        if callable(callback):
+            try:
+                callback()
+            except Exception:
+                pass
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._notify_alignment_changed()
+
     def set_role_trace(self, role: str, trace) -> None:
         if trace is None:
             return
         self.traces[str(role)] = trace
         self._configure_playback()
         self._render_frame()
+        self._notify_alignment_changed()
 
     def set_traces(self, traces: dict) -> None:
         self.anim_timer.stop()
@@ -1140,6 +1161,7 @@ class FilamentInverseRow(QWidget):
         }
         self._configure_playback()
         self._render_frame()
+        self._notify_alignment_changed()
 
     def _primary_trace(self):
         for role in ("truth", "inferred", "guess"):
@@ -1192,6 +1214,7 @@ class FilamentInverseRow(QWidget):
             finally:
                 self.frame_slider.blockSignals(False)
             if not self.anim_timer.isActive():
+                self._skip_initial_timeout = True
                 self.anim_timer.start()
         self._sync_play_button()
         self._update_time_label()
@@ -1236,6 +1259,15 @@ class FilamentInverseRow(QWidget):
             return
         if not self.playing:
             return
+        if getattr(self, "_skip_initial_timeout", False):
+            # Keep the first frame visible for a full interval after initial
+            # layout rather than advancing while the view is still settling.
+            self._skip_initial_timeout = False
+            try:
+                if self.sender() is self.anim_timer:
+                    return
+            except Exception:
+                pass
         next_frame = (self.frame + 1) % (self.frame_max + 1)
         if self.frame_slider.value() == next_frame:
             self._set_frame(next_frame)
@@ -1305,6 +1337,7 @@ class FilamentInverseRow(QWidget):
                 if record.get("key") == key:
                     record["trace"] = trace
             self._render_frame()
+            self._notify_alignment_changed()
             return existing
         curve = self.plot.plot(
             [],
@@ -1321,6 +1354,7 @@ class FilamentInverseRow(QWidget):
         })
         self.snapshot_curves.append(curve)
         self._render_frame()
+        self._notify_alignment_changed()
         return curve
 
     def remove_snapshot_overlay(self, key) -> None:
@@ -1341,8 +1375,11 @@ class FilamentInverseRow(QWidget):
                 if curve in self.snapshot_curves:
                     self.snapshot_curves.remove(curve)
         self._snapshot_records = keep
+        if removed:
+            self._notify_alignment_changed()
 
     def clear_snapshot_overlays(self) -> None:
+        had_records = bool(self._snapshot_records)
         for record in list(self._snapshot_records):
             curve = record.get("curve")
             if curve is not None:
@@ -1352,9 +1389,12 @@ class FilamentInverseRow(QWidget):
                     pass
         self._snapshot_records = []
         self.snapshot_curves = []
+        if had_records:
+            self._notify_alignment_changed()
 
     def shutdown(self) -> None:
         self.anim_timer.stop()
+        self._alignment_callback = None
         self._snapshot_records = []
         self.snapshot_curves = []
 
@@ -1386,6 +1426,7 @@ class FilamentInverseViewController:
         self._base_job_map: dict = {}
         self._rendered_result = None
         self._descriptors: list[dict] = []
+        self._aligning_rows = False
 
         self.widget = QWidget()
         layout = QVBoxLayout(self.widget)
@@ -1448,6 +1489,11 @@ class FilamentInverseViewController:
         self.rows_scroll.setWidget(self.rows_container)
         layout.addWidget(self.rows_scroll, 1)
 
+        self._row_align_timer = QTimer(self.widget)
+        self._row_align_timer.setSingleShot(True)
+        self._row_align_timer.setInterval(0)
+        self._row_align_timer.timeout.connect(self._align_row_plots)
+
         self._image_status = ""
         self._set_snapshot_controls_enabled(False)
 
@@ -1476,6 +1522,29 @@ class FilamentInverseViewController:
     def _set_status(self, text: str) -> None:
         self._image_status = str(text or "")
         self.snapshot_status_label.setText(self._image_status)
+
+    def _schedule_row_alignment(self, *_args) -> None:
+        timer = getattr(self, "_row_align_timer", None)
+        if timer is None or getattr(self, "_aligning_rows", False):
+            return
+        if not timer.isActive():
+            timer.start()
+
+    def _align_row_plots(self, *_args) -> None:
+        if getattr(self, "_aligning_rows", False):
+            return
+        plots = [
+            getattr(row, "plot", None)
+            for row in getattr(self, "rows", ())
+            if getattr(row, "plot", None) is not None
+        ]
+        if not plots:
+            return
+        self._aligning_rows = True
+        try:
+            align_plot_axes(plots, sides=("left", "right"))
+        finally:
+            self._aligning_rows = False
 
     def _set_snapshot_controls_enabled(self, enabled: bool) -> None:
         for widget in (
@@ -1557,6 +1626,7 @@ class FilamentInverseViewController:
             row = FilamentInverseRow(
                 descriptor, parent=self.rows_container
             )
+            row.set_alignment_callback(self._schedule_row_alignment)
             self.rows.append(row)
             self.rows_layout.addWidget(row, 1)
         self.snapshot_pass_combo.blockSignals(True)
@@ -1575,6 +1645,7 @@ class FilamentInverseViewController:
         self._on_snapshot_pass_changed()
         if not self.rows:
             return
+        self._schedule_row_alignment()
         self._dispatch_base_jobs()
 
     def _build_descriptors(self) -> list[dict]:
@@ -1617,6 +1688,10 @@ class FilamentInverseViewController:
         self._set_snapshot_controls_enabled(False)
 
     def shutdown(self):
+        try:
+            self._row_align_timer.stop()
+        except Exception:
+            pass
         self._clear_result_state()
         try:
             self.base_controller.shutdown()
@@ -1630,6 +1705,10 @@ class FilamentInverseViewController:
                 pass
 
     def _clear_result_state(self):
+        try:
+            self._row_align_timer.stop()
+        except Exception:
+            pass
         self._base_generation += 1
         self._snapshot_generation += 1
         self._base_inflight = None

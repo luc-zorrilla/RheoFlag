@@ -4858,6 +4858,253 @@ def test_filament_inverse_view_clear_invalidates_pending_snapshots():
         APP.processEvents()
 
 
+def test_inverse_plot_axes_align_for_shared_x_steps_view():
+    from gui_common.plot_alignment import axis_natural_width
+
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        config = window._build_config()
+        config["passes"] = [{
+            "name": "Sp4",
+            "params": ["Sp4", "tau_b"],
+            "data_filter": "all",
+            "initial_guess": {"Sp4": 0.1, "tau_b": 0.2},
+            "fixed_params": {},
+        }]
+        window._show_initial_guesses(config)
+        for _ in range(5):
+            APP.processEvents()
+        assert window._view_key == "steps"
+        value_axis = window.value_plot.getAxis("left")
+        loss_axis = window.loss_plot.getAxis("left")
+
+        def assert_aligned(label):
+            value_rect = _plot_viewport_rect(
+                window.plot_widget, window.value_plot
+            )
+            loss_rect = _plot_viewport_rect(
+                window.plot_widget, window.loss_plot
+            )
+            assert value_rect.width() > 0, label
+            assert loss_rect.width() > 0, label
+            assert abs(value_rect.left() - loss_rect.left()) <= 1, label
+            assert abs(value_rect.right() - loss_rect.right()) <= 1, label
+            assert abs(
+                value_axis.geometry().width()
+                - loss_axis.geometry().width()
+            ) <= 1, label
+            return value_rect
+
+        initial_rect = assert_aligned("initial render")
+        initial_width = loss_axis.fixedWidth
+        assert initial_width is not None
+
+        # A wider y-range tick label must widen both shared-x plot areas.
+        window.plot_settings.update_state(
+            window._PLOT_LOSS_KEY,
+            y_auto=False,
+            y_min=-1e6,
+            y_max=1e6,
+        )
+        for _ in range(5):
+            APP.processEvents()
+        assert_aligned("after y-range change")
+        assert loss_axis.fixedWidth == value_axis.fixedWidth
+        assert loss_axis.fixedWidth > initial_width
+
+        # Axis style/font changes recompute and re-apply the common width.
+        width_before_font = loss_axis.fixedWidth
+        window.plot_settings.update_state(
+            window._PLOT_LOSS_KEY, tick_font_size=20.0
+        )
+        for _ in range(5):
+            APP.processEvents()
+        assert_aligned("after style change")
+        assert loss_axis.fixedWidth > width_before_font
+
+        # Shared-x range synchronisation stays immediate and intact.
+        window.value_plot.vb.setXRange(0.1, 0.4, padding=0)
+        assert np.allclose(
+            window.loss_plot.vb.viewRange()[0], (0.1, 0.4)
+        )
+        window.loss_plot.vb.setXRange(0.2, 0.8, padding=0)
+        assert np.allclose(
+            window.value_plot.vb.viewRange()[0], (0.2, 0.8)
+        )
+        for _ in range(5):
+            APP.processEvents()
+        assert np.allclose(
+            window.value_plot.vb.viewRange()[0], (0.2, 0.8)
+        )
+        assert np.allclose(
+            window.loss_plot.vb.viewRange()[0], (0.2, 0.8)
+        )
+        assert_aligned("after x-range sync")
+
+        # Window/plot resize keeps the aligned edges.
+        rect_before_resize = assert_aligned("before resize")
+        window.resize(960, 680)
+        for _ in range(5):
+            APP.processEvents()
+        resized_rect = assert_aligned("after resize")
+        assert resized_rect.width() != rect_before_resize.width()
+
+        # Landscape is a single plot; natural and fixed widths stay coherent
+        # across quantity/label changes.
+        result = {
+            "param": "Sp4",
+            "values": [0.5, 1.0, 1.5],
+            "losses": [1.0, 0.0, 1.0],
+            "gradients": [-2.0, 0.0, 2.0],
+            "hessians": [4.0, 4.0, 4.0],
+            "center": 1.0,
+            "true_value": 1.0,
+            "min": 0.5,
+            "max": 1.5,
+            "points": 3,
+            "step": 0.5,
+            "spacing": "linear",
+        }
+        window._on_loss_scan_finished(7, result)
+        for _ in range(5):
+            APP.processEvents()
+        assert window._view_key == "landscape"
+        scan_rect = _plot_viewport_rect(
+            window.loss_scan_widget, window.loss_scan_plot
+        )
+        assert scan_rect.width() > 0
+        scan_axis = window.loss_scan_plot.getAxis("left")
+        if scan_axis.fixedWidth is not None:
+            assert abs(
+                scan_axis.fixedWidth - axis_natural_width(scan_axis)
+            ) <= 1
+
+        window.loss_scan_quantity_combo.setCurrentIndex(
+            window.loss_scan_quantity_combo.findData("hessian")
+        )
+        for _ in range(5):
+            APP.processEvents()
+        assert "d²L/dp²" in scan_axis.labelText
+        if scan_axis.fixedWidth is not None:
+            assert abs(
+                scan_axis.fixedWidth - axis_natural_width(scan_axis)
+            ) <= 1
+        assert _plot_viewport_rect(
+            window.loss_scan_widget, window.loss_scan_plot
+        ).width() > 0
+    finally:
+        window.close()
+        APP.processEvents()
+
+
+def test_filament_inverse_rows_align_plot_areas():
+    base_offsets = {0: 0.0, 1: 1e6}
+    role_offsets = {"truth": 0.0, "guess": 0.1, "inferred": 0.2}
+
+    def handler(payload):
+        if "jobs" in payload:
+            traces = []
+            for job in payload["jobs"]:
+                row = int(job.get("row_index", 0) or 0)
+                role = str(job.get("role") or "")
+                w0 = float((job.get("ext_params") or {}).get("w0", 0.0))
+                static = w0 == 0.0
+                traces.append(_filament_fake_trace(
+                    1 if static else 4,
+                    static=static,
+                    offset=base_offsets.get(row, 0.0)
+                    + role_offsets.get(role, 0.3),
+                ))
+            return traces
+        return _filament_fake_trace(2, static=False, offset=123456.0)
+
+    plugin = _FilamentJobRunnerPlugin(handler)
+    window = InverseWindow(plugin)
+    try:
+        window.show()
+        APP.processEvents()
+        window._populate_results({
+            "results_summary": _filament_result_entries()
+        })
+        APP.processEvents()
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("filament")
+        )
+        for _ in range(5):
+            APP.processEvents()
+        view = window._plugin_views["filament"]
+        rows = view.rows
+        assert len(rows) == 2
+        if rows[1].playing:
+            rows[1].toggle_play()
+
+        def assert_rows_aligned(label):
+            rects = [
+                _plot_viewport_rect(row.plot_widget, row.plot)
+                for row in rows
+            ]
+            for rect in rects:
+                assert rect.width() > 0, label
+            for rect in rects[1:]:
+                assert abs(rect.left() - rects[0].left()) <= 1, label
+                assert abs(rect.right() - rects[0].right()) <= 1, label
+            widths = [
+                row.plot.getAxis("left").fixedWidth for row in rows
+            ]
+            assert all(width is not None for width in widths), label
+            assert max(widths) - min(widths) <= 1, label
+            return rects
+
+        initial_rects = assert_rows_aligned("initial render")
+        initial_width = rows[0].plot.getAxis("left").fixedWidth
+
+        # Snapshot overlay changes the scale/ticks of its row only, while the
+        # shared row alignment grows both plot areas together.
+        view.snapshot_pass_combo.setCurrentIndex(0)
+        APP.processEvents()
+        view.snapshot_iteration_spin.setValue(1)
+        view.snapshot_add_button.click()
+        for _ in range(5):
+            APP.processEvents()
+        assert len(rows[0].snapshot_curves) == 1
+        assert len(rows[1].snapshot_curves) == 0
+        assert_rows_aligned("after snapshot")
+        snapshot_width = rows[0].plot.getAxis("left").fixedWidth
+        assert snapshot_width > initial_width
+
+        view.snapshot_clear_button.click()
+        for _ in range(5):
+            APP.processEvents()
+        assert all(row.snapshot_curves == [] for row in rows)
+        assert_rows_aligned("after clear snapshots")
+
+        # Direct range changes recompute the common axis width.
+        width_before_range = rows[0].plot.getAxis("left").fixedWidth
+        rows[0].plot.vb.setRange(
+            xRange=(-1e5, 1e5),
+            yRange=(-1e5, 1e5),
+            padding=0,
+        )
+        for _ in range(5):
+            APP.processEvents()
+        assert_rows_aligned("after range change")
+        range_width = rows[0].plot.getAxis("left").fixedWidth
+        assert range_width > width_before_range
+
+        # Window/row resize keeps all row plot areas aligned.
+        rect_before_resize = assert_rows_aligned("before resize")
+        window.resize(960, 680)
+        for _ in range(5):
+            APP.processEvents()
+        resized_rects = assert_rows_aligned("after resize")
+        assert resized_rects[0].width() != rect_before_resize[0].width()
+    finally:
+        window.close()
+        APP.processEvents()
+
+
 def test_filament_inverse_view_state_and_segment_helpers():
     from types import SimpleNamespace
 

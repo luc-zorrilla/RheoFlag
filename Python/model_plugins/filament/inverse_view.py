@@ -39,7 +39,6 @@ from gui_common.theme import (
     BLUE,
     BORDER,
     MUTED,
-    ORANGE,
     PLOT_BG,
     PURPLE,
     SKY,
@@ -50,11 +49,11 @@ from gui_common.ui import NoWheelComboBox, pause_icon, play_icon
 from gui_common.workers import BackendJobController
 from model_plugins.filament.adapter import FILAMENT_SNAPSHOT_BACKEND_ENTRY
 
-TRUTH_COLOR = ORANGE
+TRUTH_COLOR = "#FFFFFF"
 GUESS_COLOR = SKY
 INFERRED_COLOR = PURPLE
 # Iteration overlays progress from blue through violet to pink.  Ground truth
-# uses thick orange, while the initial guess uses a pre-iteration sky
+# uses a thick white trace, while the initial guess uses a pre-iteration sky
 # blue matching the iteration-colour family.
 SNAPSHOT_GRADIENT = (
     BLUE,
@@ -1168,7 +1167,7 @@ class FilamentInverseRow(QWidget):
 
         self.curves = {}
         curve_specs = (
-            ("truth", TRUTH_COLOR, 4.5, 180, Qt.PenStyle.DashLine),
+            ("truth", TRUTH_COLOR, 5.0, 180, Qt.PenStyle.DashLine),
             ("guess", GUESS_COLOR, 2.0, 255, Qt.PenStyle.DashLine),
             ("inferred", INFERRED_COLOR, 2.5, 190, Qt.PenStyle.SolidLine),
         )

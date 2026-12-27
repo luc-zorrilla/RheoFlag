@@ -548,6 +548,147 @@ QLabel#plotSettingsHint {{
     color: {MUTED};
     font-size: 12px;
 }}
+
+/* Right-side Inspector, collapsible rail and detail card. */
+QWidget#inspectorHost {{
+    background-color: transparent;
+}}
+
+QWidget#inspectorPanel {{
+    background-color: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+
+QWidget#inspectorRail {{
+    background-color: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+
+QLabel#inspectorTitle {{
+    color: {TEXT};
+    background: transparent;
+    font-size: 13px;
+    font-weight: 700;
+}}
+
+QPushButton#inspectorToggleButton {{
+    background-color: {SURFACE};
+    color: {MUTED};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 0;
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+    font-size: 14px;
+    font-weight: 700;
+}}
+
+QPushButton#inspectorToggleButton:hover {{
+    background-color: {SURFACE_HOVER};
+    color: {TEXT};
+    border-color: {BORDER_HOVER};
+}}
+
+QPushButton#inspectorToggleButton:pressed {{
+    background-color: {SURFACE_PRESSED};
+}}
+
+QPushButton#inspectorRailButton {{
+    background-color: transparent;
+    color: {MUTED};
+    border: none;
+    border-radius: 6px;
+    padding: 4px 0;
+    font-size: 11px;
+    font-weight: 700;
+}}
+
+QPushButton#inspectorRailButton:hover {{
+    background-color: {SURFACE_HOVER};
+    color: {TEXT};
+}}
+
+QLabel#inspectorRailBadge {{
+    color: {AMBER};
+    background-color: {SURFACE};
+    border: 1px solid {AMBER};
+    border-radius: 9px;
+    font-size: 10px;
+    font-weight: 700;
+}}
+
+QTabWidget#inspectorTabs::pane {{
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    background-color: {PANEL};
+    top: -1px;
+}}
+
+QWidget#inspectorResultsPage {{
+    background: transparent;
+}}
+
+QWidget#inspectorDetailCard {{
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+
+QLabel#inspectorDetailName {{
+    background: transparent;
+    color: {TEXT};
+    font-size: 14px;
+    font-weight: 700;
+}}
+
+QLabel#inspectorDetailPass {{
+    background: transparent;
+    color: {MUTED};
+    font-size: 11px;
+}}
+
+QLabel#inspectorDetailKey {{
+    background: transparent;
+    color: {MUTED};
+    font-size: 11px;
+}}
+
+QLabel#inspectorDetailValue {{
+    background: transparent;
+    color: {TEXT};
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+QTreeWidget#inspectorResultsTree {{
+    background-color: {INPUT_BG};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    selection-background-color: {SELECTION};
+    selection-color: {PRIMARY_TEXT};
+    alternate-background-color: {PANEL};
+    outline: 0;
+}}
+
+QTreeWidget#inspectorResultsTree::item {{
+    padding: 2px 3px;
+}}
+
+QTreeWidget#inspectorResultsTree::item:hover {{
+    background-color: {SURFACE_HOVER};
+}}
+
+QTextEdit#inspectorLogEdit {{
+    background-color: {INPUT_BG};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+}}
 """
 
 

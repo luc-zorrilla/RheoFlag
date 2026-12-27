@@ -1790,6 +1790,7 @@ class FilamentInverseViewController:
         self._row_modes: dict[int, str] = {}
         self._selected_row_index = -1
         self._aligning_rows = False
+        self._applying_inspector_selection = False
 
         self.context_controls = QWidget()
         context_layout = QHBoxLayout(self.context_controls)
@@ -1975,6 +1976,92 @@ class FilamentInverseViewController:
         self._update_mode_badge_for_row(int(index))
         self._schedule_row_alignment()
         self._notify_plot_target_changed()
+        if not self._applying_inspector_selection:
+            self._notify_inspector_selection(int(index))
+
+    def _notify_inspector_selection(self, index: int) -> None:
+        callback = getattr(self.host, "on_view_selection_changed", None)
+        if not callable(callback):
+            return
+        selection = {
+            "entry_index": int(index),
+            "row_index": int(index),
+        }
+        if 0 <= index < len(self._descriptors):
+            descriptor = self._descriptors[index]
+            if descriptor.get("pass_index") is not None:
+                selection["pass_index"] = descriptor.get("pass_index")
+            if descriptor.get("pass_name") is not None:
+                selection["pass_name"] = descriptor.get("pass_name")
+        try:
+            callback(self.key, selection)
+        except Exception:
+            pass
+
+    def _descriptor_index_for_selection(self, selection) -> int:
+        if not self._descriptors:
+            return -1
+        if isinstance(selection, dict):
+            for key in ("entry_index", "entry_idx", "row_index"):
+                raw = selection.get(key)
+                if raw is None:
+                    continue
+                try:
+                    index = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= index < len(self.rows):
+                    return index
+            pass_index = selection.get("pass_index")
+            pass_name = selection.get("pass_name")
+            for index, descriptor in enumerate(self._descriptors):
+                if pass_index is not None:
+                    try:
+                        if int(descriptor.get("pass_index")) != int(
+                            pass_index
+                        ):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                if pass_name:
+                    d_name = str(descriptor.get("pass_name") or "")
+                    if d_name and d_name != str(pass_name):
+                        continue
+                if pass_index is not None or pass_name:
+                    return index
+        else:
+            try:
+                index = int(selection)
+            except (TypeError, ValueError):
+                return -1
+            if 0 <= index < len(self.rows):
+                return index
+        return -1
+
+    def apply_inspector_selection(self, selection) -> bool:
+        """Select the pass described by the shell Inspector selection."""
+        if selection is None:
+            return False
+        index = self._descriptor_index_for_selection(selection)
+        if not (0 <= index < len(self.rows)):
+            return False
+        if (
+            index == self._selected_row_index
+            and self.pass_combo.currentIndex() == index
+        ):
+            return True
+        previous = self._applying_inspector_selection
+        self._applying_inspector_selection = True
+        try:
+            self.pass_combo.blockSignals(True)
+            try:
+                self.pass_combo.setCurrentIndex(index)
+            finally:
+                self.pass_combo.blockSignals(False)
+            self._on_pass_selected(index)
+        finally:
+            self._applying_inspector_selection = previous
+        return True
 
     def _schedule_row_alignment(self, *_args) -> None:
         timer = getattr(self, "_row_align_timer", None)

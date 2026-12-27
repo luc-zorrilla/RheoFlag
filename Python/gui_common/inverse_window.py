@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
 )
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -39,11 +39,14 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QStyledItemDelegate,
     QTabBar,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -75,6 +78,7 @@ from .plot_settings import (
 )
 from .theme import (
     AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG,
+    GREEN, RED,
     LOSS_PALETTE, PARAMETER_PALETTE, SCAN_PASS_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
@@ -113,6 +117,17 @@ _RUN_BUSY_STYLE = STOP_ACTION_STYLE
 
 _BATCH_EXACT_ROLE = int(Qt.ItemDataRole.UserRole)
 _BATCH_DISPLAY_ROLE = _BATCH_EXACT_ROLE + 1
+_INSPECTOR_GROUP_ROLE = int(Qt.ItemDataRole.UserRole) + 101
+
+
+class _InspectorResultsDelegate(RichTextItemDelegate):
+    """Rich parameter cells with plain-text pass group headers."""
+
+    def paint(self, painter, option, index):
+        if bool(index.data(_INSPECTOR_GROUP_ROLE)):
+            QStyledItemDelegate.paint(self, painter, option, index)
+            return
+        super().paint(painter, option, index)
 
 
 @lru_cache(maxsize=128)
@@ -158,6 +173,12 @@ class InverseWindow(QMainWindow):
 
     _PLOT_PARAM_KEY = "trajectory::parameters"
     _PLOT_LOSS_KEY = "trajectory::loss"
+    _INSPECTOR_MIN_WIDTH = 230
+    _INSPECTOR_MAX_WIDTH = 520
+    _INSPECTOR_DEFAULT_WIDTH = 320
+    _INSPECTOR_RAIL_WIDTH = 34
+    _INSPECTOR_NARROW_WIDTH = 1240
+    _INSPECTOR_DIM_OPACITY = 0.30
     _SECTION_FORMATS = {
         "ground_truth": "rheoflag.inverse.ground_truth.v1",
         "experimental": "rheoflag.inverse.experimental_parameters.v1",
@@ -228,6 +249,15 @@ class InverseWindow(QMainWindow):
         self._legend_corners = {}
         self._live_mode = False
         self._result_param_keys = []
+        self._result_tree_items = {}
+        self._inspector_requested_open = False
+        self._inspector_pending_open = False
+        self._inspector_effective_open = False
+        self._inspector_width = self._INSPECTOR_DEFAULT_WIDTH
+        self._inspector_log_unread = False
+        self._inspector_layout_syncing = False
+        self._inspector_tree_syncing = False
+        self._inspector_selection_syncing = False
         self._optimizer_panel = None
         self.opt_panel = None
         self.optimizer_panel = None
@@ -890,54 +920,19 @@ class InverseWindow(QMainWindow):
             lambda *args: self._position_legends()
         )
 
-        self.details_tabs = QTabWidget()
-        self.results_table = QTableWidget()
-        self.results_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.NoEditTriggers
+        self.inspector_host = self._build_inspector()
+        self.inspector_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.inspector_splitter.setHandleWidth(8)
+        self.inspector_splitter.setChildrenCollapsible(False)
+        self.inspector_splitter.addWidget(plot_container)
+        self.inspector_splitter.addWidget(self.inspector_host)
+        self.inspector_splitter.setStretchFactor(0, 1)
+        self.inspector_splitter.setStretchFactor(1, 0)
+        self.inspector_splitter.splitterMoved.connect(
+            self._on_inspector_splitter_moved
         )
-        self.results_table.setSelectionBehavior(
-            QAbstractItemView.SelectionBehavior.SelectRows
-        )
-        self.results_table.setSelectionMode(
-            QAbstractItemView.SelectionMode.SingleSelection
-        )
-        self.results_table.setToolTip(
-            "Select a parameter row to inspect its pass trajectory in the "
-            "linked plots."
-        )
-        self._results_parameter_delegate = RichTextItemDelegate(
-            self.results_table,
-            symbols=self._parameter_symbols,
-            include_single_letter=True,
-            parameter_cell=True,
-        )
-        self.results_table.setItemDelegateForColumn(
-            0, self._results_parameter_delegate
-        )
-
-        self.log_edit = QTextEdit()
-        self.log_edit.setReadOnly(True)
-        self.details_tabs.addTab(self.results_table, "Results")
-        self.details_tabs.addTab(self.log_edit, "Log")
-
-        self.right_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.right_splitter.setHandleWidth(8)
-        self.right_splitter.setChildrenCollapsible(True)
-        self.right_splitter.addWidget(plot_container)
-        self.right_splitter.addWidget(self.details_tabs)
-        self.right_splitter.setStretchFactor(0, 1)
-        self.right_splitter.setStretchFactor(1, 0)
-        self.right_splitter.splitterMoved.connect(
-            self._on_details_splitter_moved
-        )
-        self._details_target_rows = 0
-        self._details_visible = False
-        self._details_user_sized = False
-        self._details_user_height = None
-        self._details_initial_size_applied = False
-        self._details_setting_sizes = False
-        self.details_tabs.setVisible(False)
-        right_layout.addWidget(self.right_splitter, 1)
+        right_layout.addWidget(self.inspector_splitter, 1)
+        self._set_inspector_effective_open(False)
         self.plot_settings = PlotSettingsController(
             self,
             axis_color=AXIS_COLOR,
@@ -1062,6 +1057,177 @@ class InverseWindow(QMainWindow):
             left_panel_width, max(480, 1500 - left_panel_width)
         ])
 
+    def _build_inspector(self):
+        """Build the collapsible right-side Inspector panel and rail."""
+        self.inspector_panel = QWidget()
+        self.inspector_panel.setObjectName("inspectorPanel")
+        self.inspector_panel.setMinimumWidth(0)
+        panel_layout = QVBoxLayout(self.inspector_panel)
+        panel_layout.setContentsMargins(6, 6, 6, 6)
+        panel_layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
+        self.inspector_title = QLabel("Inspector")
+        self.inspector_title.setObjectName("inspectorTitle")
+        header.addWidget(self.inspector_title, 1)
+        self.inspector_collapse_button = QPushButton("\u203a")
+        self.inspector_collapse_button.setObjectName("inspectorToggleButton")
+        self.inspector_collapse_button.setFixedSize(24, 24)
+        self.inspector_collapse_button.setToolTip("Collapse Inspector")
+        self.inspector_collapse_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        header.addWidget(self.inspector_collapse_button, 0)
+        panel_layout.addLayout(header)
+
+        self.inspector_tabs = QTabWidget()
+        self.inspector_tabs.setObjectName("inspectorTabs")
+        self.inspector_tabs.setMinimumWidth(0)
+        self.inspector_tabs.setDocumentMode(True)
+
+        results_page = QWidget()
+        results_page.setObjectName("inspectorResultsPage")
+        results_layout = QVBoxLayout(results_page)
+        results_layout.setContentsMargins(4, 6, 4, 4)
+        results_layout.setSpacing(6)
+
+        self.inspector_detail_card = QWidget()
+        self.inspector_detail_card.setObjectName("inspectorDetailCard")
+        card_layout = QVBoxLayout(self.inspector_detail_card)
+        card_layout.setContentsMargins(8, 7, 8, 7)
+        card_layout.setSpacing(4)
+        self.inspector_detail_name = QLabel("No parameter selected")
+        self.inspector_detail_name.setObjectName("inspectorDetailName")
+        self.inspector_detail_name.setTextFormat(Qt.TextFormat.RichText)
+        self.inspector_detail_name.setWordWrap(True)
+        card_layout.addWidget(self.inspector_detail_name)
+        self.inspector_detail_pass = QLabel("")
+        self.inspector_detail_pass.setObjectName("inspectorDetailPass")
+        self.inspector_detail_pass.setWordWrap(True)
+        card_layout.addWidget(self.inspector_detail_pass)
+        detail_grid = QGridLayout()
+        detail_grid.setContentsMargins(0, 2, 0, 0)
+        detail_grid.setHorizontalSpacing(8)
+        detail_grid.setVerticalSpacing(2)
+        detail_grid.setColumnStretch(1, 1)
+        self.inspector_detail_labels = {}
+        for row, (key, caption) in enumerate((
+            ("true", "True"),
+            ("inferred", "Inferred"),
+            ("error", "Error"),
+            ("sigma", "\u03c3"),
+            ("converged", "Converged"),
+        )):
+            key_label = QLabel(caption)
+            key_label.setObjectName("inspectorDetailKey")
+            value_label = QLabel("\u2014")
+            value_label.setObjectName("inspectorDetailValue")
+            value_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
+            detail_grid.addWidget(key_label, row, 0)
+            detail_grid.addWidget(value_label, row, 1)
+            self.inspector_detail_labels[key] = value_label
+        card_layout.addLayout(detail_grid)
+        results_layout.addWidget(self.inspector_detail_card, 0)
+
+        self.results_tree = QTreeWidget()
+        self.results_tree.setObjectName("inspectorResultsTree")
+        self.results_tree.setColumnCount(3)
+        self.results_tree.setHeaderHidden(True)
+        self.results_tree.setRootIsDecorated(True)
+        self.results_tree.setUniformRowHeights(True)
+        self.results_tree.setIndentation(12)
+        self.results_tree.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.results_tree.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.results_tree.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.results_tree.setToolTip(
+            "Select a parameter row to inspect its pass trajectory in the "
+            "linked plots."
+        )
+        self.results_tree.setMinimumWidth(0)
+        tree_header = self.results_tree.header()
+        tree_header.setStretchLastSection(False)
+        tree_header.setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+        tree_header.setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Fixed
+        )
+        tree_header.setSectionResizeMode(
+            2, QHeaderView.ResizeMode.Fixed
+        )
+        self.results_tree.setColumnWidth(1, 58)
+        self.results_tree.setColumnWidth(2, 24)
+        self._results_parameter_delegate = _InspectorResultsDelegate(
+            self.results_tree,
+            symbols=self._parameter_symbols,
+            include_single_letter=True,
+            parameter_cell=True,
+        )
+        self.results_tree.setItemDelegateForColumn(
+            0, self._results_parameter_delegate
+        )
+        results_layout.addWidget(self.results_tree, 1)
+
+        self.log_edit = QTextEdit()
+        self.log_edit.setObjectName("inspectorLogEdit")
+        self.log_edit.setReadOnly(True)
+        self.log_edit.setMinimumWidth(0)
+
+        self.inspector_results_tab_index = self.inspector_tabs.addTab(
+            results_page, "Results"
+        )
+        self.inspector_log_tab_index = self.inspector_tabs.addTab(
+            self.log_edit, "Log"
+        )
+        panel_layout.addWidget(self.inspector_tabs, 1)
+
+        self.inspector_rail = QWidget()
+        self.inspector_rail.setObjectName("inspectorRail")
+        self.inspector_rail.setFixedWidth(self._INSPECTOR_RAIL_WIDTH)
+        rail_layout = QVBoxLayout(self.inspector_rail)
+        rail_layout.setContentsMargins(2, 5, 2, 5)
+        rail_layout.setSpacing(4)
+        self.inspector_rail_badge = QLabel("")
+        self.inspector_rail_badge.setObjectName("inspectorRailBadge")
+        self.inspector_rail_badge.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
+        self.inspector_rail_badge.setFixedHeight(18)
+        self.inspector_rail_badge.setVisible(False)
+        rail_layout.addWidget(self.inspector_rail_badge, 0)
+        self.inspector_rail_button = QPushButton(
+            "\n".join("Inspector")
+        )
+        self.inspector_rail_button.setObjectName("inspectorRailButton")
+        self.inspector_rail_button.setFlat(True)
+        self.inspector_rail_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.inspector_rail_button.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        self.inspector_rail_button.setToolTip("Open Inspector")
+        rail_layout.addWidget(self.inspector_rail_button, 1)
+
+        host = QWidget()
+        host.setObjectName("inspectorHost")
+        host_layout = QHBoxLayout(host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(0)
+        host_layout.addWidget(self.inspector_panel, 1)
+        host_layout.addWidget(self.inspector_rail, 0)
+        return host
+
     def _connect_controls(self):
         if getattr(self, "setup_mode_toggle", None) is not None:
             self.setup_mode_toggle.changed.connect(
@@ -1071,9 +1237,21 @@ class InverseWindow(QMainWindow):
         self.run_button.clicked.connect(self._on_run_clicked)
         self.btn_add_pass.clicked.connect(self._add_pass_row)
         self.btn_rem_pass.clicked.connect(self._remove_pass_row)
-        self.results_table.itemSelectionChanged.connect(
+        self.results_tree.itemSelectionChanged.connect(
             self._on_result_selection_changed
         )
+        self.inspector_collapse_button.clicked.connect(
+            self._collapse_inspector
+        )
+        self.inspector_rail_button.clicked.connect(
+            self._toggle_inspector
+        )
+        self.inspector_tabs.currentChanged.connect(
+            self._on_inspector_tab_changed
+        )
+        scene = self.plot_widget.scene()
+        if scene is not None:
+            scene.sigMouseClicked.connect(self._on_steps_plot_clicked)
         self.reset_button.clicked.connect(self._reset_all)
         self.btn_save_preset.clicked.connect(self._save_preset)
         self.true_panel.valueChanged.connect(self._on_panel_values_changed)
@@ -1542,6 +1720,7 @@ class InverseWindow(QMainWindow):
                     view_obj, "render", self, key, result
                 )
                 if handled:
+                    self._apply_inspector_selection_to_view(key)
                     return
             except Exception as exc:
                 self._append_log(
@@ -1561,7 +1740,9 @@ class InverseWindow(QMainWindow):
                         (),
                     ],
                 )
-                if not handled:
+                if handled:
+                    self._apply_inspector_selection_to_view(key)
+                else:
                     self._append_log(
                         f"ERROR: Inverse view {key!r} render hook "
                         "signature is incompatible."
@@ -5258,6 +5439,8 @@ class InverseWindow(QMainWindow):
             pen=self._trajectory_reference_pen("#FFFFFF", 2.0, alpha=115),
         )
         line._trace_role = "reference"
+        line._trace_kind = "reference"
+        line._trace_param = None
         plot.addItem(line)
         return line
 
@@ -6041,7 +6224,9 @@ class InverseWindow(QMainWindow):
         return np.abs(values - float(true_value)) / abs(float(true_value))
 
     def _plot_curve(self, plot, x, y, color, style, line_width,
-                    marker_size, name, endpoint_index=None, dimmed=False):
+                    marker_size, name, endpoint_index=None, dimmed=False,
+                    trace_kind=None, trace_param=None,
+                    trace_entry_index=None):
         x = np.asarray(x, dtype=float)
         y = np.asarray(y, dtype=float)
         if x.size == 0 or y.size == 0:
@@ -6070,6 +6255,9 @@ class InverseWindow(QMainWindow):
             name=name,
         )
         curve._trace_role = "dimmed" if dimmed else "standard"
+        curve._trace_kind = trace_kind
+        curve._trace_param = trace_param
+        curve._trace_entry_index = trace_entry_index
         curve.setDynamicRangeLimit(None)
         if (
             not dimmed
@@ -6088,6 +6276,9 @@ class InverseWindow(QMainWindow):
                 name=f"{name} \u00b7 global endpoint",
             )
             marker._trace_role = "standard"
+            marker._trace_kind = trace_kind
+            marker._trace_param = trace_param
+            marker._trace_entry_index = trace_entry_index
             marker.setDynamicRangeLimit(None)
         return curve
 
@@ -6314,6 +6505,7 @@ class InverseWindow(QMainWindow):
             apply_plot_trace_style(plot, state)
             prune_all_nan_scatters(plot)
             self.plot_settings.prepare(key)
+        self._apply_inspector_emphasis()
         self._schedule_plot_axis_alignment()
 
     # ---------------------------------------------------------- draw results
@@ -6514,6 +6706,9 @@ class InverseWindow(QMainWindow):
                             f"{param} \u00b7 {run_label}",
                             endpoint_index=segment.get("endpoint_index"),
                             dimmed=dimmed,
+                            trace_kind="parameter",
+                            trace_param=param,
+                            trace_entry_index=run_idx,
                         )
                         if np.any(np.isfinite(y)):
                             top_has_data = True
@@ -6540,6 +6735,9 @@ class InverseWindow(QMainWindow):
                         "t1",
                         top_marker,
                         f"{param} \u00b7 {run_label} \u00b7 initial guess",
+                        trace_kind="parameter",
+                        trace_param=param,
+                        trace_entry_index=run_idx,
                     )
                     if marker is not None and np.isfinite(init_y):
                         top_has_data = True
@@ -6564,6 +6762,8 @@ class InverseWindow(QMainWindow):
                     f"{run_label} \u00b7 loss",
                     endpoint_index=segment.get("endpoint_index"),
                     dimmed=dimmed,
+                    trace_kind="loss",
+                    trace_entry_index=run_idx,
                 )
 
         if self._plot_mode == "value":
@@ -6576,6 +6776,8 @@ class InverseWindow(QMainWindow):
                     ),
                 )
                 line._trace_role = "reference"
+                line._trace_kind = "reference"
+                line._trace_param = param
                 self.value_plot.addItem(line)
         elif top_has_data:
             line = pg.InfiniteLine(
@@ -6584,6 +6786,8 @@ class InverseWindow(QMainWindow):
                 pen=self._trajectory_reference_pen(MUTED, 3.0),
             )
             line._trace_role = "reference"
+            line._trace_kind = "reference"
+            line._trace_param = None
             self.value_plot.addItem(line)
 
         self._schedule_plot_styles()
@@ -6634,6 +6838,8 @@ class InverseWindow(QMainWindow):
                 row = dict(entry)
                 row.update({
                     "param": param,
+                    "entry_idx": entry_idx,
+                    "entry_index": entry_idx,
                     "pass_index": pass_index,
                     "pass_name": pass_name,
                     "true": entry.get(f"{param}_true"),
@@ -6664,6 +6870,123 @@ class InverseWindow(QMainWindow):
     def _render_selected_result(self, row):
         """Compatibility hook for plugin-specific selected-row updates."""
 
+    @staticmethod
+    def _format_rel_error(rel):
+        if rel is None:
+            return "\u2014"
+        try:
+            value = float(rel)
+        except (TypeError, ValueError):
+            return "\u2014"
+        if not math.isfinite(value):
+            return "\u2014"
+        return f"{format_inverse_number(value * 100.0)}%"
+
+    def _current_result_row(self):
+        rows = getattr(self, "_result_rows", [])
+        index = int(getattr(self, "_active_result_index", -1))
+        if 0 <= index < len(rows):
+            return rows[index]
+        return None
+
+    def _populate_results_tree(self, flat):
+        tree = self.results_tree
+        self._inspector_tree_syncing = True
+        tree.blockSignals(True)
+        try:
+            tree.clear()
+            self._result_tree_items = {}
+            groups = {}
+            for row_index, row in enumerate(flat):
+                entry_index = row.get("entry_index", row.get("entry_idx"))
+                try:
+                    entry_key = int(entry_index)
+                except (TypeError, ValueError):
+                    entry_key = row_index
+                group_key = (
+                    entry_key,
+                    row.get("pass_index"),
+                    str(row.get("pass_name") or ""),
+                )
+                group = groups.get(group_key)
+                if group is None:
+                    label = self._result_row_label(row)
+                    group = QTreeWidgetItem([label, "", ""])
+                    group.setFirstColumnSpanned(True)
+                    group.setFlags(
+                        group.flags() & ~Qt.ItemFlag.ItemIsSelectable
+                    )
+                    group.setData(0, _INSPECTOR_GROUP_ROLE, True)
+                    font = group.font(0)
+                    font.setBold(True)
+                    group.setFont(0, font)
+                    group.setForeground(0, QBrush(QColor(MUTED)))
+                    tree.addTopLevelItem(group)
+                    group.setExpanded(True)
+                    groups[group_key] = group
+                param = str(row.get("param", "\u2014"))
+                converged = row.get("converged")
+                if converged is None:
+                    conv_text = "\u2014"
+                    conv_color = MUTED
+                elif bool(converged):
+                    conv_text = "\u2713"
+                    conv_color = GREEN
+                else:
+                    conv_text = "\u2717"
+                    conv_color = RED
+                item = QTreeWidgetItem([
+                    param,
+                    self._format_rel_error(row.get("rel_error")),
+                    conv_text,
+                ])
+                item.setData(0, Qt.ItemDataRole.UserRole, int(row_index))
+                item.setTextAlignment(
+                    1,
+                    Qt.AlignmentFlag.AlignRight
+                    | Qt.AlignmentFlag.AlignVCenter,
+                )
+                item.setTextAlignment(
+                    2,
+                    Qt.AlignmentFlag.AlignCenter
+                    | Qt.AlignmentFlag.AlignVCenter,
+                )
+                item.setForeground(2, QBrush(QColor(conv_color)))
+                item.setToolTip(
+                    0,
+                    parameter_html(
+                        param,
+                        self._parameter_symbols,
+                        font_px=12,
+                        include_single_letter=True,
+                    ),
+                )
+                group.addChild(item)
+                self._result_tree_items[int(row_index)] = item
+        finally:
+            tree.blockSignals(False)
+            self._inspector_tree_syncing = False
+
+    def _select_tree_item(self, row_index, *, scroll=False):
+        item = self._result_tree_items.get(int(row_index))
+        if item is None:
+            return
+        tree = self.results_tree
+        previous = getattr(self, "_inspector_tree_syncing", False)
+        self._inspector_tree_syncing = True
+        tree.blockSignals(True)
+        try:
+            tree.clearSelection()
+            item.setSelected(True)
+            tree.setCurrentItem(item)
+            if scroll:
+                tree.scrollToItem(
+                    item, QAbstractItemView.ScrollHint.PositionAtCenter
+                )
+        finally:
+            tree.blockSignals(False)
+            self._inspector_tree_syncing = previous
+
     def _populate_results(self, result):
         rs = list(result.get("results_summary", []) or [])
         self._live_buffers = {}
@@ -6678,62 +7001,10 @@ class InverseWindow(QMainWindow):
         self._active_result_index = 0 if flat else -1
 
         self._sync_parameter_tabs(param_keys)
-
-        cols = [
-            "Parameter", "True", "Inferred", "Err%", "σ",
-            "Pass", "Converged",
-        ]
-        self.results_table.blockSignals(True)
-        self.results_table.clearContents()
-        self.results_table.setColumnCount(len(cols))
-        self.results_table.setHorizontalHeaderLabels(cols)
-        self.results_table.setRowCount(len(flat))
-        for i, r in enumerate(flat):
-            rel = r.get("rel_error")
-            if rel is None:
-                err_text = "—"
-            else:
-                try:
-                    rel_val = float(rel)
-                    err_text = format_inverse_number(rel_val * 100.0)
-                    if math.isfinite(rel_val):
-                        err_text += "%"
-                except (TypeError, ValueError):
-                    err_text = "—"
-            pass_name = str(
-                r.get("pass_name") or r.get("pass") or ""
-            ).strip()
-            pass_text = pass_name or "—"
-            converged = r.get("converged")
-            values = [
-                str(r.get("param", "—")),
-                self._format_value(r.get("true")),
-                self._format_value(r.get("inferred")),
-                err_text,
-                self._format_value(r.get("sigma"), sigma=True),
-                pass_text,
-                "—" if converged is None else str(bool(converged)),
-            ]
-            for col, value in enumerate(values):
-                self.results_table.setItem(
-                    i, col, QTableWidgetItem(value)
-                )
-        self._fit_results_table_columns(cols)
+        self._populate_results_tree(flat)
         if flat:
-            self.details_tabs.setCurrentWidget(self.results_table)
-            self._show_details_panel(len(flat), force_fit=True)
-        elif (
-            self.log_edit.toPlainText().strip()
-            or str(result.get("log") or "").strip()
-        ):
-            self._show_details_panel(1, force_fit=True)
-        else:
-            self._details_target_rows = 0
-            self._details_visible = False
-            self._update_details_section_height(0)
-        if flat:
-            self.results_table.selectRow(0)
-        self.results_table.blockSignals(False)
+            self._select_tree_item(0, scroll=True)
+        self._update_inspector_detail_card()
 
         populate_hook = getattr(
             self.plugin, "populate_result_views", None
@@ -6746,7 +7017,7 @@ class InverseWindow(QMainWindow):
         for key in self._result_view_keys:
             self.plot_settings.prepare(key)
         if flat:
-            self._set_active_result(0)
+            self._set_active_result(0, sync_tree=False, sync_view=False)
         else:
             self._reset_trajectory_empty()
         self._last_view_result = result
@@ -6756,211 +7027,657 @@ class InverseWindow(QMainWindow):
             self._ensure_plugin_view(current_key)
         for key in list(getattr(self, "_plugin_views", {}).keys()):
             self._render_plugin_view(key, result)
+        self._open_inspector_for_results()
 
-    def _details_section_height(self, row_count):
-        """Height needed to show *row_count* Results rows without scrolling."""
-        tabs = self.details_tabs
-        table = self.results_table
-        rows = int(row_count)
-        if rows <= 0:
-            return 0
-        tab_bar = tabs.tabBar()
-        tab_height = (
-            tab_bar.sizeHint().height() if tab_bar is not None else 0
-        )
-        header = table.horizontalHeader()
-        vertical_header = table.verticalHeader()
-        header_height = max(
-            header.sizeHint().height(),
-            vertical_header.defaultSectionSize(),
-        )
-        frame = 2 * table.frameWidth() + 4
-        if table.rowCount() >= rows:
-            rows_height = sum(
-                vertical_header.sectionSize(i) for i in range(rows)
-            )
-        else:
-            rows_height = rows * max(
-                1, vertical_header.defaultSectionSize()
-            )
-        return int(tab_height + header_height + frame + rows_height + 8)
+    # ----------------------------------------------------------- inspector
+    def _inspector_is_narrow(self):
+        try:
+            width = int(self.width())
+        except Exception:
+            width = 0
+        return width > 0 and width < self._INSPECTOR_NARROW_WIDTH
 
-    def _show_details_panel(self, row_count=None, *, force_fit=False):
-        if force_fit:
-            self._details_user_sized = False
-            self._details_user_height = None
-            self._details_initial_size_applied = False
-        if row_count is not None:
-            self._details_target_rows = max(1, int(row_count))
-        elif getattr(self, "_details_target_rows", 0) <= 0:
-            self._details_target_rows = 1
-        self._details_visible = True
-        self._update_details_section_height()
+    def _set_inspector_effective_open(self, open_state):
+        open_state = bool(open_state)
+        self._inspector_effective_open = open_state
+        panel = getattr(self, "inspector_panel", None)
+        if panel is not None:
+            panel.setVisible(open_state)
+        rail = getattr(self, "inspector_rail", None)
+        if rail is not None:
+            rail.setVisible(not open_state)
+        self._update_inspector_splitter_handle()
+        self._update_inspector_rail_badge()
+        self._apply_inspector_emphasis()
+        self._apply_inspector_splitter_sizes()
 
-    def _append_log(self, text):
-        self.log_edit.append(text)
-        self._show_details_panel(max(
-            1,
-            int(self.results_table.rowCount()),
-            int(getattr(self, "_details_target_rows", 0)),
-        ))
-
-    def _clear_log(self):
-        self.log_edit.clear()
-        self._loss_scan_logged_minima.clear()
-        if self.results_table.rowCount() <= 0:
-            self._details_target_rows = 0
-            self._details_visible = False
-            self._update_details_section_height(0)
-
-    def _on_details_splitter_moved(self, pos, index):
-        if getattr(self, "_details_setting_sizes", False):
+    def _update_inspector_splitter_handle(self):
+        splitter = getattr(self, "inspector_splitter", None)
+        if splitter is None:
             return
-        splitter = getattr(self, "right_splitter", None)
+        handle = splitter.handle(1)
+        if handle is None:
+            return
+        opened = bool(getattr(self, "_inspector_effective_open", False))
+        handle.setEnabled(opened)
+        handle.setCursor(
+            Qt.CursorShape.SplitHCursor
+            if opened else Qt.CursorShape.ArrowCursor
+        )
+
+    def _set_inspector_open_intent(self, requested):
+        requested = bool(requested)
+        self._inspector_requested_open = requested
+        narrow = self._inspector_is_narrow()
+        self._inspector_pending_open = bool(requested and narrow)
+        self._set_inspector_effective_open(bool(requested and not narrow))
+        QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
+
+    def _open_inspector_for_results(self):
+        tabs = getattr(self, "inspector_tabs", None)
+        if tabs is not None:
+            index = int(self.inspector_results_tab_index)
+            if index >= 0 and tabs.currentIndex() != index:
+                tabs.blockSignals(True)
+                try:
+                    tabs.setCurrentIndex(index)
+                finally:
+                    tabs.blockSignals(False)
+        self._set_inspector_open_intent(True)
+
+    def _collapse_inspector(self):
+        self._inspector_requested_open = False
+        self._inspector_pending_open = False
+        self._set_inspector_effective_open(False)
+
+    def _toggle_inspector(self):
+        if self._inspector_requested_open:
+            self._collapse_inspector()
+            return
+        self._set_inspector_open_intent(True)
+
+    def _apply_inspector_responsive_state(self):
+        if not hasattr(self, "inspector_splitter"):
+            return
+        narrow = self._inspector_is_narrow()
+        requested = bool(getattr(self, "_inspector_requested_open", False))
+        self._inspector_pending_open = bool(requested and narrow)
+        self._set_inspector_effective_open(bool(requested and not narrow))
+
+    def _apply_inspector_splitter_sizes(self):
+        splitter = getattr(self, "inspector_splitter", None)
+        if splitter is None:
+            return
+        if getattr(self, "_inspector_layout_syncing", False):
+            return
+        sizes = splitter.sizes()
+        total = int(sum(sizes)) if sizes else 0
+        if total <= 0:
+            total = int(splitter.width()) - int(splitter.handleWidth())
+        if total <= 0:
+            return
+        if self._inspector_effective_open:
+            plot_min = 360
+            max_inspector = max(
+                self._INSPECTOR_MIN_WIDTH, total - plot_min
+            )
+            desired = int(getattr(
+                self, "_inspector_width", self._INSPECTOR_DEFAULT_WIDTH
+            ))
+            desired = max(
+                self._INSPECTOR_MIN_WIDTH,
+                min(self._INSPECTOR_MAX_WIDTH, desired),
+            )
+            desired = max(1, min(desired, max_inspector))
+            target = [max(1, total - desired), desired]
+        else:
+            rail_width = int(self._INSPECTOR_RAIL_WIDTH)
+            rail_width = max(1, min(rail_width, max(1, total - 1)))
+            target = [max(1, total - rail_width), rail_width]
+        current = splitter.sizes()
+        if (
+            len(current) == 2
+            and abs(int(current[0]) - target[0]) <= 1
+            and abs(int(current[1]) - target[1]) <= 1
+        ):
+            return
+        self._inspector_layout_syncing = True
+        try:
+            splitter.setSizes(target)
+        finally:
+            self._inspector_layout_syncing = False
+
+    def _on_inspector_splitter_moved(self, pos, index):
+        if getattr(self, "_inspector_layout_syncing", False):
+            return
+        if not self._inspector_effective_open:
+            QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
+            return
+        splitter = getattr(self, "inspector_splitter", None)
         if splitter is None:
             return
         sizes = splitter.sizes()
         if len(sizes) < 2:
             return
-        self._details_user_sized = True
-        self._details_user_height = max(0, int(sizes[1]))
-
-    def _details_content_total(self):
-        splitter = getattr(self, "right_splitter", None)
-        if splitter is None:
-            return 0
-        sizes = splitter.sizes()
-        if len(sizes) >= 2 and sum(sizes) > 0:
-            return max(1, int(sum(sizes)))
-        height = int(splitter.height())
-        if height <= 0:
-            return 0
-        return max(1, height - int(splitter.handleWidth()))
-
-    def _clamped_details_height(self, desired):
-        total = self._details_content_total()
-        if total <= 0:
-            return None
-        plot_min = 120
-        max_details = max(0, total - plot_min)
-        try:
-            want = int(desired)
-        except (TypeError, ValueError):
-            want = 0
-        return min(max(0, want), max_details)
-
-    def _apply_details_height(self, desired):
-        splitter = getattr(self, "right_splitter", None)
-        if splitter is None or not self.details_tabs.isVisible():
-            return False
-        total = self._details_content_total()
-        height = self._clamped_details_height(desired)
-        if total <= 0 or height is None:
-            return False
-        self._details_setting_sizes = True
-        try:
-            splitter.setSizes([max(1, total - height), int(height)])
-        finally:
-            self._details_setting_sizes = False
-        return True
-
-    def _ensure_details_panel_layout(self):
-        if not hasattr(self, "details_tabs") or not hasattr(
-            self, "right_splitter"
-        ):
+        width = int(sizes[1])
+        if width <= 0:
             return
-        if not self.details_tabs.isVisible():
-            return
-        if not getattr(self, "_details_initial_size_applied", False):
-            self._update_details_section_height()
-            return
-        if (
-            getattr(self, "_details_user_sized", False)
-            and getattr(self, "_details_user_height", None) is not None
-        ):
-            target = self._clamped_details_height(self._details_user_height)
-            sizes = self.right_splitter.sizes()
-            current = int(sizes[1]) if len(sizes) >= 2 else -1
-            if target is not None and abs(current - int(target)) > 1:
-                self._apply_details_height(self._details_user_height)
-
-    def _update_details_section_height(self, row_count=None):
-        if row_count is not None:
-            self._details_target_rows = max(0, int(row_count))
-        rows = max(0, int(getattr(self, "_details_target_rows", 0)))
-        visible = bool(getattr(self, "_details_visible", False)) and rows > 0
-        if not visible:
-            self._details_initial_size_applied = False
-            if self.details_tabs.isVisible():
-                self.details_tabs.setVisible(False)
-            return
-        if not self.details_tabs.isVisible():
-            self.details_tabs.setVisible(True)
-        if getattr(self, "_details_initial_size_applied", False):
-            return
-        if (
-            getattr(self, "_details_user_sized", False)
-            and getattr(self, "_details_user_height", None) is not None
-        ):
-            desired = self._details_user_height
-        else:
-            desired = self._details_section_height(rows)
-        if self._apply_details_height(desired):
-            self._details_initial_size_applied = True
-        else:
-            QTimer.singleShot(0, self._ensure_details_panel_layout)
+        clamped = max(
+            self._INSPECTOR_MIN_WIDTH,
+            min(self._INSPECTOR_MAX_WIDTH, width),
+        )
+        self._inspector_width = clamped
+        if clamped != width:
+            QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        QTimer.singleShot(0, self._ensure_details_panel_layout)
+        self._apply_inspector_responsive_state()
+        QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
         self._schedule_plot_axis_alignment()
 
     def showEvent(self, event):
         super().showEvent(event)
-        QTimer.singleShot(0, self._ensure_details_panel_layout)
+        self._apply_inspector_responsive_state()
+        QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
 
-    def _fit_results_table_columns(self, headers):
-        table = self.results_table
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        header.setStretchLastSection(False)
-        header_fm = header.fontMetrics()
-        cell_fm = table.fontMetrics()
-        for col in range(table.columnCount()):
-            header_item = table.horizontalHeaderItem(col)
-            header_text = (
-                header_item.text() if header_item is not None
-                else (headers[col] if col < len(headers) else "")
+    def _update_inspector_tab_labels(self):
+        tabs = getattr(self, "inspector_tabs", None)
+        if tabs is None:
+            return
+        index = int(getattr(self, "inspector_log_tab_index", -1))
+        if 0 <= index < tabs.count():
+            unread = bool(getattr(self, "_inspector_log_unread", False))
+            tabs.setTabText(index, "Log \u2022" if unread else "Log")
+
+    def _update_inspector_rail_badge(self):
+        badge = getattr(self, "inspector_rail_badge", None)
+        if badge is None:
+            return
+        pending = bool(getattr(self, "_inspector_pending_open", False))
+        unread = bool(getattr(self, "_inspector_log_unread", False))
+        if pending:
+            text = "\u25cf"
+            tip = "Pending: widen the window to open the Inspector."
+        elif unread:
+            text = "\u2022"
+            tip = "New log output available."
+        else:
+            text = ""
+            tip = ""
+        badge.setText(text)
+        badge.setToolTip(tip)
+        badge.setVisible(
+            bool(text) and not bool(self._inspector_effective_open)
+        )
+        button = getattr(self, "inspector_rail_button", None)
+        if button is not None:
+            if pending:
+                button.setToolTip(
+                    "Open Inspector (waiting for a wider window)"
+                )
+            elif unread:
+                button.setToolTip("Open Inspector (new log output)")
+            else:
+                button.setToolTip("Open Inspector")
+
+    def _on_inspector_tab_changed(self, index):
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            return
+        if index == int(getattr(self, "inspector_log_tab_index", -1)):
+            if getattr(self, "_inspector_log_unread", False):
+                self._inspector_log_unread = False
+                self._update_inspector_tab_labels()
+                self._update_inspector_rail_badge()
+
+    def _update_inspector_detail_card(self):
+        row = self._current_result_row()
+        labels = getattr(self, "inspector_detail_labels", {})
+        if row is None:
+            self.inspector_detail_name.setText("No parameter selected")
+            self.inspector_detail_pass.setText("")
+            for label in labels.values():
+                label.setText("\u2014")
+            return
+        param = str(row.get("param") or row.get("_param") or "")
+        if param:
+            self.inspector_detail_name.setText(parameter_html(
+                param,
+                self._parameter_symbols,
+                font_px=14,
+                include_single_letter=True,
+            ))
+        else:
+            self.inspector_detail_name.setText("No parameter selected")
+        self.inspector_detail_pass.setText(self._result_row_label(row))
+        if "true" in labels:
+            labels["true"].setText(self._format_value(row.get("true")))
+        if "inferred" in labels:
+            labels["inferred"].setText(
+                self._format_value(row.get("inferred"))
             )
-            width = header_fm.horizontalAdvance(header_text)
-            delegate = table.itemDelegateForColumn(col)
-            rich_delegate = (
-                delegate if isinstance(delegate, RichTextItemDelegate)
-                else None
+        if "error" in labels:
+            labels["error"].setText(
+                self._format_rel_error(row.get("rel_error"))
             )
-            for row in range(table.rowCount()):
-                item = table.item(row, col)
-                text = item.text() if item is not None else ""
-                if rich_delegate is not None:
-                    width = max(
-                        width,
-                        rich_delegate.rendered_width(
-                            text, font=table.font()
-                        ),
+        if "sigma" in labels:
+            labels["sigma"].setText(
+                self._format_value(row.get("sigma"), sigma=True)
+            )
+        if "converged" in labels:
+            converged = row.get("converged")
+            if converged is None:
+                text = "\u2014"
+            else:
+                text = "True" if bool(converged) else "False"
+            labels["converged"].setText(text)
+
+    def _current_inspector_selection(self):
+        row = self._current_result_row()
+        if row is None:
+            return None
+        entry_index = row.get("entry_index", row.get("entry_idx"))
+        selection = {
+            "row_index": int(self._active_result_index),
+            "param": row.get("param") or row.get("_param"),
+            "pass_index": row.get("pass_index"),
+            "pass_name": row.get("pass_name") or "",
+        }
+        if entry_index is not None:
+            try:
+                selection["entry_index"] = int(entry_index)
+            except (TypeError, ValueError):
+                pass
+        return selection
+
+    def _apply_inspector_selection_to_view(self, key):
+        key = str(key or "")
+        if key in ("", "steps", "landscape"):
+            return
+        view_obj = getattr(self, "_plugin_views", {}).get(key)
+        if view_obj is None:
+            return
+        method = getattr(view_obj, "apply_inspector_selection", None)
+        if not callable(method):
+            return
+        selection = self._current_inspector_selection()
+        previous = getattr(self, "_inspector_selection_syncing", False)
+        self._inspector_selection_syncing = True
+        try:
+            method(selection)
+        except Exception:
+            pass
+        finally:
+            self._inspector_selection_syncing = previous
+
+    def _resolve_inspector_row_for_view_selection(self, selection):
+        rows = list(getattr(self, "_result_rows", []) or [])
+        if not rows:
+            return None
+        if isinstance(selection, dict):
+            entry_index = selection.get(
+                "entry_index",
+                selection.get("entry_idx", selection.get("row_index")),
+            )
+            pass_index = selection.get("pass_index")
+            pass_name = selection.get("pass_name")
+        else:
+            entry_index = selection
+            pass_index = None
+            pass_name = None
+
+        def _matches(row):
+            if entry_index is not None:
+                try:
+                    row_entry = row.get(
+                        "entry_index", row.get("entry_idx")
                     )
+                    if row_entry is not None:
+                        return int(row_entry) == int(entry_index)
+                except (TypeError, ValueError):
+                    pass
+            if pass_index is not None:
+                try:
+                    if int(row.get("pass_index")) != int(pass_index):
+                        return False
+                except (TypeError, ValueError):
+                    return False
+                if pass_name:
+                    row_name = str(row.get("pass_name") or "")
+                    if row_name and row_name != str(pass_name):
+                        return False
+                return True
+            if pass_name:
+                return str(row.get("pass_name") or "") == str(pass_name)
+            return False
+
+        candidates = [
+            index for index, row in enumerate(rows) if _matches(row)
+        ]
+        if not candidates:
+            return None
+        current = self._current_result_row()
+        focused_param = None
+        if current is not None:
+            focused_param = current.get("param") or current.get("_param")
+        if focused_param:
+            for index in candidates:
+                row = rows[index]
+                if (
+                    row.get("param") or row.get("_param")
+                ) == focused_param:
+                    return index
+        return candidates[0]
+
+    def on_view_selection_changed(self, view_key, selection):
+        if getattr(self, "_inspector_selection_syncing", False):
+            return
+        if str(view_key or "") != self._current_view_key():
+            return
+        target = self._resolve_inspector_row_for_view_selection(selection)
+        if target is None:
+            return
+        previous = getattr(self, "_inspector_selection_syncing", False)
+        self._inspector_selection_syncing = True
+        try:
+            self._set_active_result(
+                target, sync_tree=True, sync_view=False
+            )
+        finally:
+            self._inspector_selection_syncing = previous
+
+    def _apply_inspector_emphasis(self):
+        row = (
+            self._current_result_row()
+            if (
+                getattr(self, "_inspector_effective_open", False)
+                and not getattr(self, "_live_mode", False)
+            )
+            else None
+        )
+        param = None
+        matching_entries = set()
+        if row is not None:
+            param = row.get("param") or row.get("_param")
+            if param:
+                for candidate in getattr(self, "_result_rows", []) or []:
+                    if (
+                        candidate.get("param")
+                        or candidate.get("_param")
+                    ) != param:
+                        continue
+                    entry_index = candidate.get(
+                        "entry_index", candidate.get("entry_idx")
+                    )
+                    try:
+                        matching_entries.add(int(entry_index))
+                    except (TypeError, ValueError):
+                        continue
+        plots = (
+            getattr(self, "value_plot", None),
+            getattr(self, "loss_plot", None),
+        )
+        dim = float(self._INSPECTOR_DIM_OPACITY)
+        for plot in plots:
+            if plot is None:
+                continue
+            for item in list(getattr(plot, "items", []) or []):
+                kind = getattr(item, "_trace_kind", None)
+                if kind is None:
+                    continue
+                if not param:
+                    opacity = 1.0
+                elif kind == "parameter":
+                    opacity = (
+                        1.0
+                        if getattr(item, "_trace_param", None) == param
+                        else dim
+                    )
+                elif kind == "loss":
+                    entry_index = getattr(
+                        item, "_trace_entry_index", None
+                    )
+                    try:
+                        matched = int(entry_index) in matching_entries
+                    except (TypeError, ValueError):
+                        matched = False
+                    opacity = 1.0 if matched else dim
+                elif kind == "reference":
+                    ref_param = getattr(item, "_trace_param", None)
+                    if ref_param is None:
+                        opacity = 1.0
+                    else:
+                        opacity = 1.0 if ref_param == param else dim
                 else:
-                    width = max(width, cell_fm.horizontalAdvance(text))
-            table.setColumnWidth(col, int(width + 24))
+                    opacity = 1.0
+                try:
+                    item.setOpacity(opacity)
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _point_segment_dist2(px, py, x1, y1, x2, y2):
+        vx = x2 - x1
+        vy = y2 - y1
+        wx = px - x1
+        wy = py - y1
+        length2 = vx * vx + vy * vy
+        if length2 <= 1e-12:
+            return wx * wx + wy * wy
+        t = (wx * vx + wy * vy) / length2
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+        dx = px - (x1 + t * vx)
+        dy = py - (y1 + t * vy)
+        return dx * dx + dy * dy
+
+    def _hit_test_trace(self, plot, scene_pos):
+        if plot is None:
+            return None
+        try:
+            vb = plot.vb
+            if not vb.sceneBoundingRect().contains(scene_pos):
+                return None
+        except Exception:
+            return None
+        best = None
+        best_dist2 = None
+        tolerance2 = 10.0 * 10.0
+        px = float(scene_pos.x())
+        py = float(scene_pos.y())
+        for item in list(getattr(plot, "items", []) or []):
+            kind = getattr(item, "_trace_kind", None)
+            if kind not in ("parameter", "loss"):
+                continue
+            try:
+                if not item.isVisible():
+                    continue
+                xs, ys = item.getData()
+            except Exception:
+                continue
+            if xs is None or ys is None:
+                continue
+            try:
+                x_arr = np.asarray(xs, dtype=float).ravel()
+                y_arr = np.asarray(ys, dtype=float).ravel()
+            except Exception:
+                continue
+            n = min(x_arr.size, y_arr.size)
+            if n <= 0:
+                continue
+            mask = np.isfinite(x_arr[:n]) & np.isfinite(y_arr[:n])
+            if not np.any(mask):
+                continue
+            previous = None
+            for index in range(n):
+                if not mask[index]:
+                    previous = None
+                    continue
+                try:
+                    scene_pt = vb.mapViewToScene(
+                        QPointF(
+                            float(x_arr[index]), float(y_arr[index])
+                        )
+                    )
+                except Exception:
+                    previous = None
+                    continue
+                sx = float(scene_pt.x())
+                sy = float(scene_pt.y())
+                if previous is None:
+                    dx = sx - px
+                    dy = sy - py
+                    dist2 = dx * dx + dy * dy
+                else:
+                    dist2 = self._point_segment_dist2(
+                        px, py, previous[0], previous[1], sx, sy
+                    )
+                previous = (sx, sy)
+                if best_dist2 is None or dist2 < best_dist2:
+                    best_dist2 = dist2
+                    best = item
+        if best is None or best_dist2 is None:
+            return None
+        if best_dist2 > tolerance2:
+            return None
+        return best
+
+    def _find_result_row_index(self, *, param, entry_index=None):
+        rows = getattr(self, "_result_rows", []) or []
+        target_entry = None
+        if entry_index is not None:
+            try:
+                target_entry = int(entry_index)
+            except (TypeError, ValueError):
+                target_entry = None
+        for index, row in enumerate(rows):
+            row_param = row.get("param") or row.get("_param")
+            if row_param != param:
+                continue
+            if target_entry is not None:
+                row_entry = row.get("entry_index", row.get("entry_idx"))
+                try:
+                    if int(row_entry) != target_entry:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            return index
+        return None
+
+    def _loss_click_row_index(self, entry_index):
+        rows = getattr(self, "_result_rows", []) or []
+        try:
+            target_entry = int(entry_index)
+        except (TypeError, ValueError):
+            return None
+        candidates = []
+        for index, row in enumerate(rows):
+            row_entry = row.get("entry_index", row.get("entry_idx"))
+            try:
+                if int(row_entry) == target_entry:
+                    candidates.append(index)
+            except (TypeError, ValueError):
+                continue
+        if not candidates:
+            return None
+        current = self._current_result_row()
+        focused_param = None
+        if current is not None:
+            focused_param = current.get("param") or current.get("_param")
+        if focused_param:
+            for index in candidates:
+                row = rows[index]
+                if (
+                    row.get("param") or row.get("_param")
+                ) == focused_param:
+                    return index
+        return candidates[0]
+
+    def _on_steps_plot_clicked(self, event):
+        try:
+            if not getattr(self, "_inspector_effective_open", False):
+                return
+            if event.button() != Qt.MouseButton.LeftButton:
+                return
+            if str(getattr(self, "_view_key", "steps")) != "steps":
+                return
+            if getattr(self, "_live_mode", False):
+                return
+            scene_pos = event.scenePos()
+        except Exception:
+            return
+        hit = None
+        for plot in (
+            getattr(self, "value_plot", None),
+            getattr(self, "loss_plot", None),
+        ):
+            hit = self._hit_test_trace(plot, scene_pos)
+            if hit is not None:
+                break
+        if hit is None:
+            return
+        kind = getattr(hit, "_trace_kind", None)
+        if kind == "parameter":
+            target = self._find_result_row_index(
+                param=getattr(hit, "_trace_param", None),
+                entry_index=getattr(hit, "_trace_entry_index", None),
+            )
+        elif kind == "loss":
+            target = self._loss_click_row_index(
+                getattr(hit, "_trace_entry_index", None)
+            )
+        else:
+            target = None
+        if target is not None:
+            self._set_active_result(target)
 
     def _on_result_selection_changed(self):
-        selection = self.results_table.selectionModel()
-        rows = selection.selectedRows() if selection is not None else []
-        if rows:
-            row = rows[0].row()
-        else:
-            row = self.results_table.currentRow()
-        if row >= 0:
-            self._set_active_result(row)
+        if getattr(self, "_inspector_tree_syncing", False):
+            return
+        rows = getattr(self, "_result_rows", []) or []
+        selected = self.results_tree.selectedItems()
+        row_index = None
+        for item in selected:
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            try:
+                data = int(data)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= data < len(rows):
+                row_index = data
+                break
+        if row_index is None:
+            active = int(getattr(self, "_active_result_index", -1))
+            if 0 <= active < len(rows):
+                self._select_tree_item(active)
+            return
+        self._set_active_result(row_index, sync_tree=False)
+
+    def _append_log(self, text):
+        if not hasattr(self, "log_edit"):
+            return
+        self.log_edit.append(str(text))
+        log_tab_active = bool(
+            getattr(self, "_inspector_effective_open", False)
+            and hasattr(self, "inspector_tabs")
+            and self.inspector_tabs.currentIndex()
+            == self.inspector_log_tab_index
+        )
+        self._inspector_log_unread = not log_tab_active
+        self._update_inspector_tab_labels()
+        self._update_inspector_rail_badge()
+
+    def _clear_log(self):
+        if hasattr(self, "log_edit"):
+            self.log_edit.clear()
+        self._loss_scan_logged_minima.clear()
+        self._inspector_log_unread = False
+        self._update_inspector_tab_labels()
+        self._update_inspector_rail_badge()
 
     def _reset_trajectory_empty(self):
         self._result_entries = []
@@ -6983,12 +7700,16 @@ class InverseWindow(QMainWindow):
         ):
             self._render_loss_scan_result()
 
-    def _set_active_result(self, index: int):
+    def _set_active_result(self, index, *, sync_tree=True, sync_view=True):
         rows = getattr(self, "_result_rows", [])
         if not rows:
             return
         index = min(max(int(index), 0), len(rows) - 1)
         self._active_result_index = index
+        if sync_tree:
+            self._select_tree_item(index, scroll=False)
+        self._update_inspector_detail_card()
+        self._apply_inspector_emphasis()
         row = rows[index]
         render_hook = getattr(
             self.plugin, "render_selected_result", None
@@ -6997,6 +7718,10 @@ class InverseWindow(QMainWindow):
             render_hook(self, row)
         else:
             self._render_selected_result(row)
+        if sync_view:
+            self._apply_inspector_selection_to_view(
+                self._current_view_key()
+            )
 
     # ------------------------------------------------------------------ live plots
     def _pass_initial_guess(self, spec):
@@ -7194,7 +7919,8 @@ class InverseWindow(QMainWindow):
         return value if np.isfinite(value) else None
 
     def _plot_marker(self, plot, x, y, color, symbol, marker_size, name,
-                     edge_color=None, edge_width=1.0):
+                     edge_color=None, edge_width=1.0, trace_kind=None,
+                     trace_param=None, trace_entry_index=None):
         try:
             x = float(x)
             y = float(y)
@@ -7217,6 +7943,9 @@ class InverseWindow(QMainWindow):
             name=name,
         )
         marker._trace_role = "standard"
+        marker._trace_kind = trace_kind
+        marker._trace_param = trace_param
+        marker._trace_entry_index = trace_entry_index
         marker.setDynamicRangeLimit(None)
         return marker
 

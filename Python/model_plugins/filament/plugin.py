@@ -56,6 +56,12 @@ from gui_common.plot_settings import (
     trace_marker_size,
 )
 from gui_common.ui import rich_label as _rich_label
+from model_api.schema import (
+    ChoiceParamSpec,
+    ParamSpec,
+    ParameterGroup,
+    ParameterSchema,
+)
 
 
 class FilamentForwardPlugin:
@@ -1174,14 +1180,13 @@ class FilamentInversePlugin:
                 "combine_mode": "one_to_one",
             },
             "batch": {
-                "label": "Batch (tau_b = 1; w0 = 0, 1, 2)",
+                "label": "Batch (tau_b = 1; w0 = 0, 1)",
                 "true_params": {"tau_b": 1.0},
                 "ext_batch_mode": "rows",
                 "ext_param_ranges": {},
                 "ext_param_rows": [
                     {"A": 1e-3, "w0": 0.0, "psi": psi},
                     {"A": 1e-3, "w0": 1.0, "psi": psi},
-                    {"A": 1e-3, "w0": 2.0, "psi": psi},
                 ],
                 "sim_batch_mode": "rows",
                 "sim_param_ranges": {},
@@ -1195,12 +1200,6 @@ class FilamentInversePlugin:
                     {
                         "T_min": 10.0,
                         "T_max": 20.0,
-                        "N_T": 101,
-                        "T_sim_max": 20.0,
-                    },
-                    {
-                        "T_min": 5.0,
-                        "T_max": 10.0,
                         "N_T": 101,
                         "T_sim_max": 20.0,
                     },
@@ -1349,6 +1348,230 @@ class FilamentInversePlugin:
             "slsqp_optimizer": "SLSQP",
         }
 
+    # ------------------------------------------------------ optimizer controls
+    _OPTIMIZER_GLOBAL_FIELDS = {
+        "basinhopping_optimizer": (
+            # (UI key, backend key, label, default, lo, hi, integer, log)
+            ("niter", "niter", "niter", 49.0, 1.0, 1_000_000.0, True, False),
+            ("ftol", "tol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "dual_annealing_optimizer": (
+            ("niter", "maxiter", "niter", 1000.0, 1.0, 1_000_000.0, True, False),
+            ("ftol", "tol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "dual_annealing_optimizer_three_pass": (
+            ("niter", "maxiter", "niter", 1000.0, 1.0, 1_000_000.0, True, False),
+            ("ftol", "tol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+    }
+    _LOCAL_MINIMIZER_METHODS = ("L-BFGS-B", "Nelder-Mead", "Powell", "SLSQP")
+    _LOCAL_MINIMIZER_FIELDS = {
+        "L-BFGS-B": (
+            ("niter", "maxiter", "niter", 15000.0, 1.0, 1_000_000.0, True, False),
+            ("ftol", "ftol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+            ("gtol", "gtol", "gtol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "Nelder-Mead": (
+            ("niter", "maxiter", "niter", 4000.0, 1.0, 1_000_000.0, True, False),
+            ("xatol", "xatol", "xatol", 1e-6, 1e-16, 1.0, False, True),
+            ("fatol", "fatol", "fatol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "Powell": (
+            ("niter", "maxiter", "niter", 2000.0, 1.0, 1_000_000.0, True, False),
+            ("xtol", "xtol", "xtol", 1e-6, 1e-16, 1.0, False, True),
+            ("ftol", "ftol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "SLSQP": (
+            ("niter", "maxiter", "niter", 500.0, 1.0, 1_000_000.0, True, False),
+            ("ftol", "ftol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+    }
+    _OPTIMIZER_LOCAL_FIELDS = {
+        "lbfgsb_optimizer": (
+            ("niter", "maxiter", "niter", 2000.0, 1.0, 1_000_000.0, True, False),
+            ("ftol", "ftol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+            ("gtol", "gtol", "gtol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "nelder_mead_optimizer": (
+            ("niter", "maxiter", "niter", 4000.0, 1.0, 1_000_000.0, True, False),
+            ("xatol", "xatol", "xatol", 1e-6, 1e-16, 1.0, False, True),
+            ("fatol", "fatol", "fatol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "powell_optimizer": (
+            ("niter", "maxiter", "niter", 2000.0, 1.0, 1_000_000.0, True, False),
+            ("xtol", "xtol", "xtol", 1e-6, 1e-16, 1.0, False, True),
+            ("ftol", "ftol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+        "slsqp_optimizer": (
+            ("niter", "maxiter", "niter", 500.0, 1.0, 1_000_000.0, True, False),
+            ("ftol", "ftol", "ftol", 1e-10, 1e-16, 1.0, False, True),
+        ),
+    }
+
+    @staticmethod
+    def _optimizer_numeric_spec(
+        key, group, label, default, lo, hi, integer=False, log=False
+    ):
+        return ParamSpec(
+            key=key,
+            group=group,
+            label=label,
+            lo=float(lo),
+            hi=float(hi),
+            default=float(default),
+            integer=bool(integer),
+            log=bool(log),
+        )
+
+    def _local_minimizer_methods_for(self, optimizer):
+        return self._LOCAL_MINIMIZER_FIELDS
+
+    def optimizer_parameter_schema(self, optimizer, local_minimizer=None):
+        """Declarative controls for one selected optimizer.
+
+        Global optimizers expose their global controls and a local-minimizer
+        selector whose visible controls depend on the selected method. Local
+        optimizers expose only their own supported controls.
+        """
+        optimizer = str(optimizer or "")
+        labels = self.optimizer_labels()
+        if optimizer in self._OPTIMIZER_GLOBAL_FIELDS:
+            specs = [
+                self._optimizer_numeric_spec(
+                    key, "main", label, default, lo, hi, integer, log
+                )
+                for key, _native, label, default, lo, hi, integer, log
+                in self._OPTIMIZER_GLOBAL_FIELDS[optimizer]
+            ]
+            method = str(local_minimizer or "L-BFGS-B")
+            if method not in self._LOCAL_MINIMIZER_FIELDS:
+                method = "L-BFGS-B"
+            specs.append(ChoiceParamSpec(
+                key="local_minimizer",
+                group="local",
+                label="method",
+                choices=tuple(self._LOCAL_MINIMIZER_METHODS),
+                default=method,
+                tooltip=(
+                    "Local minimizer used for refinement. Its controls "
+                    "below update to match the selected method."
+                ),
+            ))
+            for key, _native, label, default, lo, hi, integer, log in (
+                self._LOCAL_MINIMIZER_FIELDS[method]
+            ):
+                specs.append(self._optimizer_numeric_spec(
+                    f"local_{key}", "local", label, default, lo, hi,
+                    integer, log,
+                ))
+            return ParameterSchema(
+                specs=tuple(specs),
+                groups=(
+                    ParameterGroup("main", labels.get(optimizer, optimizer)),
+                    ParameterGroup("local", "Local minimizer"),
+                ),
+            )
+        if optimizer in self._OPTIMIZER_LOCAL_FIELDS:
+            specs = [
+                self._optimizer_numeric_spec(
+                    key, "main", label, default, lo, hi, integer, log
+                )
+                for key, _native, label, default, lo, hi, integer, log
+                in self._OPTIMIZER_LOCAL_FIELDS[optimizer]
+            ]
+            return ParameterSchema(
+                specs=tuple(specs),
+                groups=(
+                    ParameterGroup("main", labels.get(optimizer, optimizer)),
+                ),
+            )
+        return ParameterSchema()
+
+    def optimizer_parameter_values(self, optimizer, optimizer_kwargs=None):
+        """Map saved optimizer kwargs into the flat UI values."""
+        optimizer = str(optimizer or "")
+        kwargs = dict(optimizer_kwargs or {})
+        if optimizer in self._OPTIMIZER_GLOBAL_FIELDS:
+            local_kwargs = kwargs.get("local_minimizer_kwargs")
+            method = "L-BFGS-B"
+            if isinstance(local_kwargs, dict):
+                candidate = str(local_kwargs.get("method") or "")
+                if candidate in self._LOCAL_MINIMIZER_FIELDS:
+                    method = candidate
+            schema = self.optimizer_parameter_schema(optimizer, method)
+            values = schema.default_values()
+            global_kwargs = kwargs.get("global_minimizer_kwargs")
+            if not isinstance(global_kwargs, dict):
+                global_kwargs = {}
+            for key, native, *_ in self._OPTIMIZER_GLOBAL_FIELDS[optimizer]:
+                if native in global_kwargs:
+                    values[key] = global_kwargs[native]
+            local_options = (
+                local_kwargs.get("options")
+                if isinstance(local_kwargs, dict) else {}
+            )
+            if not isinstance(local_options, dict):
+                local_options = {}
+            for key, native, *_ in self._LOCAL_MINIMIZER_FIELDS[method]:
+                if native in local_options:
+                    values[f"local_{key}"] = local_options[native]
+            values["local_minimizer"] = method
+            return values
+        if optimizer in self._OPTIMIZER_LOCAL_FIELDS:
+            schema = self.optimizer_parameter_schema(optimizer)
+            values = schema.default_values()
+            options = kwargs.get("options")
+            if isinstance(options, dict):
+                for key, native, *_ in self._OPTIMIZER_LOCAL_FIELDS[optimizer]:
+                    if native in options:
+                        values[key] = options[native]
+            return values
+        return {}
+
+    def optimizer_parameter_kwargs(self, optimizer, values):
+        """Map flat UI values to partial backend optimizer kwargs."""
+        optimizer = str(optimizer or "")
+        values = dict(values or {})
+
+        def _number(key, default, integer=False):
+            try:
+                raw = float(values.get(key, default))
+            except (TypeError, ValueError):
+                raw = float(default)
+            if not math.isfinite(raw):
+                raw = float(default)
+            return int(round(raw)) if integer else float(raw)
+
+        if optimizer in self._OPTIMIZER_GLOBAL_FIELDS:
+            method = str(values.get("local_minimizer") or "L-BFGS-B")
+            if method not in self._LOCAL_MINIMIZER_FIELDS:
+                method = "L-BFGS-B"
+            local_options = {
+                native: _number(f"local_{key}", default, integer)
+                for key, native, _label, default, _lo, _hi, integer, _log
+                in self._LOCAL_MINIMIZER_FIELDS[method]
+            }
+            global_kwargs = {
+                native: _number(key, default, integer)
+                for key, native, _label, default, _lo, _hi, integer, _log
+                in self._OPTIMIZER_GLOBAL_FIELDS[optimizer]
+            }
+            return {
+                "global_minimizer_kwargs": global_kwargs,
+                "local_minimizer_kwargs": {
+                    "method": method,
+                    "options": local_options,
+                },
+            }
+        if optimizer in self._OPTIMIZER_LOCAL_FIELDS:
+            options = {
+                native: _number(key, default, integer)
+                for key, native, _label, default, _lo, _hi, integer, _log
+                in self._OPTIMIZER_LOCAL_FIELDS[optimizer]
+            }
+            return {"options": options}
+        return {}
+
     def default_initial_guess(self, param_keys):
         from model_plugins.filament.adapter import (
             filament_default_initial_guess,
@@ -1386,6 +1609,7 @@ class FilamentInversePlugin:
                     "name": "Viscous",
                     "params": ["tau_b"],
                     "data_filter": "w0_gt_0",
+                    "initial_guess": {"tau_b": 0.0},
                     "fixed_params": {},
                 },
             ],
@@ -1415,6 +1639,7 @@ class FilamentInversePlugin:
         initial_kind=None,
         compute_hessian=True,
         optimizer="basinhopping_optimizer",
+        optimizer_kwargs=None,
         checkpoint_str="./checkpoints_inverse",
         ground_truth_mode="synthetic",
         ground_truth_file="",
@@ -1568,7 +1793,7 @@ class FilamentInversePlugin:
             "sim_time_params": sim_time_params,
             "initial_guess": initial_guess,
             "optimizer": optimizer,
-            "optimizer_kwargs": None,
+            "optimizer_kwargs": optimizer_kwargs,
             "n_jobs_simulation": 1,
             "n_jobs_inference": 1,
             "n_jobs_per_pass": -1,

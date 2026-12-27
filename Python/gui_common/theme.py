@@ -56,8 +56,21 @@ CORAL = "#FF8C69"
 GOLD = "#F5C451"
 STEEL = "#89A7C7"
 
-# Loss curves are reserved purple so parameter and loss plots never collide.
+# Loss curves keep purple for the first pass and cycle per pass thereafter.
+# Loss colours are reserved exclusively for loss traces and must remain
+# disjoint from every colour in PARAMETER_PALETTE.
 LOSS_COLOR = PURPLE
+LOSS_COBALT = "#4D7CFF"
+LOSS_VIOLET = "#D65CFF"
+LOSS_ROSE = "#FF5C8A"
+LOSS_AZURE = "#00A6FF"
+LOSS_SEAFOAM = "#7CFFCB"
+LOSS_TANGERINE = "#FF8F3D"
+LOSS_PERIWINKLE = "#B3A1FF"
+LOSS_PALETTE = [
+    PURPLE, LOSS_COBALT, LOSS_VIOLET, LOSS_ROSE,
+    LOSS_AZURE, LOSS_SEAFOAM, LOSS_TANGERINE, LOSS_PERIWINKLE,
+]
 
 # Plot series cycle: orange/purple/blue/gold/teal/pink/lilac/cyan.
 PALETTE = [

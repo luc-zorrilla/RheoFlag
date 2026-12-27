@@ -520,6 +520,122 @@ def test_tau_b_inference_from_zero_converges_for_tiny_traces(optimizer):
     assert res.params["tau_b"] == pytest.approx(1.0, abs=1e-3)
 
 
+def test_resolve_optimizer_kwargs_deep_merges_and_sanitizes_local_methods():
+    import copy
+
+    from inference.engine import _resolve_optimizer_kwargs
+
+    def bounds_for(keys):
+        n = len(keys)
+        return Bounds(lb=[0.0] * n, ub=[10.0] * n)
+
+    supplied = {"global_minimizer_kwargs": {"niter": 123}}
+    resolved = _resolve_optimizer_kwargs(
+        basinhopping_optimizer, supplied, bounds_for, ("a", "b")
+    )
+    assert resolved["global_minimizer_kwargs"]["niter"] == 123
+    assert resolved["global_minimizer_kwargs"]["T"] == 1
+    assert resolved["global_minimizer_kwargs"]["tol"] == 1e-10
+    assert resolved["local_minimizer_kwargs"]["method"] == "L-BFGS-B"
+    assert resolved["local_minimizer_kwargs"]["jac"] == "3-point"
+    np.testing.assert_allclose(resolved["bounds"].lb, [0.0, 0.0])
+    np.testing.assert_allclose(resolved["bounds"].ub, [10.0, 10.0])
+    assert supplied == {"global_minimizer_kwargs": {"niter": 123}}
+
+    local_supplied = {
+        "local_minimizer_kwargs": {
+            "method": "Nelder-Mead",
+            "jac": "3-point",
+            "options": {
+                "maxiter": 222,
+                "xatol": 1e-5,
+                "ftol": 1e-7,
+                "gtol": 1e-9,
+                "eps": 1e-8,
+                "finite_diff_rel_step": None,
+            },
+        }
+    }
+    local_copy = copy.deepcopy(local_supplied)
+    resolved = _resolve_optimizer_kwargs(
+        basinhopping_optimizer, local_supplied, bounds_for, ("a",)
+    )
+    local = resolved["local_minimizer_kwargs"]
+    assert local["method"] == "Nelder-Mead"
+    assert "jac" not in local
+    assert local["options"] == {
+        "maxiter": 222,
+        "xatol": 1e-5,
+        "fatol": 1e-10,
+    }
+    assert local_supplied == local_copy
+
+    resolved = _resolve_optimizer_kwargs(
+        dual_annealing_optimizer,
+        {
+            "local_minimizer_kwargs": {
+                "method": "Powell",
+                "jac": "3-point",
+                "options": {
+                    "maxiter": 55,
+                    "ftol": 1e-7,
+                    "gtol": 1e-9,
+                    "eps": 1e-8,
+                },
+            }
+        },
+        bounds_for,
+        ("a",),
+    )
+    local = resolved["local_minimizer_kwargs"]
+    assert local["method"] == "Powell"
+    assert "jac" not in local
+    assert local["options"] == {
+        "maxiter": 55,
+        "xtol": 1e-6,
+        "ftol": 1e-7,
+    }
+
+    resolved = _resolve_optimizer_kwargs(
+        lbfgsb_optimizer,
+        {"options": {"maxiter": 333}},
+        bounds_for,
+        ("a",),
+    )
+    assert resolved["options"] == {
+        "maxiter": 333,
+        "ftol": 1e-10,
+        "gtol": 1e-10,
+    }
+
+
+def test_engine_applies_partial_local_method_override():
+    engine = InferenceEngine(
+        model_class=SimpleModel,
+        ground_truths=[np.array([15.0])],
+        loss_fn=_mse,
+        ext_params_list=[3],
+        sim_params_list=[None],
+        optimizer=basinhopping_optimizer,
+        optimizer_kwargs={
+            "global_minimizer_kwargs": {"niter": 2},
+            "local_minimizer_kwargs": {
+                "method": "Nelder-Mead",
+                "jac": "3-point",
+                "options": {"ftol": 1e-7},
+            },
+        },
+        compute_hessian=False,
+    )
+    res = engine.run(
+        initial_guess={"int_params": 1.0},
+        ground_truth_int_params={"int_params": 15.0},
+        param_keys_to_infer=["int_params"],
+    )
+    assert res.converged
+    assert res.params["int_params"] == pytest.approx(5.0, abs=1e-3)
+
+
 if __name__ == "__main__":
     test_single_pass_basic()
     test_compute_hessian_false()

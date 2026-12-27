@@ -1113,7 +1113,9 @@ def basinhopping_optimizer(
     
     # --- Extract local minimizer parameters ---
     method = local_minimizer_kwargs.pop('method', "L-BFGS-B")
-    jac = local_minimizer_kwargs.pop('jac', '3-point')
+    jac = local_minimizer_kwargs.pop(
+        'jac', '3-point' if method == "L-BFGS-B" else None
+    )
     options = local_minimizer_kwargs.pop(
         'options', {
             'ftol':1e-10, 

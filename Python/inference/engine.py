@@ -96,16 +96,11 @@ class InferenceEngine:
         param_keys = tuple(initial_guess.keys())
         x0 = np.array([initial_guess[k] for k in param_keys], dtype=float)
 
-        # Resolve optimizer kwargs: auto-generate defaults when not supplied, and
-        # rebuild bounds to match this run's parameter count.
-        optimizer_kwargs = (
-            dict(self.optimizer_kwargs)
-            if self.optimizer_kwargs
-            else _default_optimizer_kwargs(self.optimizer, self._bounds_for)
+        # Resolve partial optimizer overrides over method-specific defaults,
+        # always rebuilding bounds for this run's parameter count.
+        optimizer_kwargs = _resolve_optimizer_kwargs(
+            self.optimizer, self.optimizer_kwargs, self._bounds_for, param_keys
         )
-        bounds = optimizer_kwargs.get("bounds")
-        if bounds is not None and len(bounds.lb) != len(param_keys):
-            optimizer_kwargs["bounds"] = self._bounds_for(param_keys)
 
         # Build reduced model: only param_keys_to_infer are variable,
         # everything else is fixed at ground_truth_int_params.
@@ -286,14 +281,10 @@ class InferenceEngine:
             valid = [l for l in losses if np.isfinite(l)]
             return float(sum(valid)) if valid else np.inf
 
-        opt_kwargs = (
-            dict(self.optimizer_kwargs)
-            if self.optimizer_kwargs
-            else _default_optimizer_kwargs(self.optimizer, self._bounds_for)
+        opt_kwargs = _resolve_optimizer_kwargs(
+            self.optimizer, self.optimizer_kwargs, self._bounds_for, param_keys_t
         )
         bounds = opt_kwargs.get("bounds")
-        if bounds is not None and len(bounds.lb) != len(param_keys_t):
-            bounds = self._bounds_for(param_keys_t)
         try:
             vec_func = _VectorizeFunctional(objective, m=len(param_keys_t))
             if bounds is not None or sd_hessian is None:
@@ -372,14 +363,10 @@ class InferenceEngine:
             lambda x: objective(x), m=n_params,
         )
         # Resolve defaults and rebuild bounds to match this run's params
-        opt_kwargs = (
-            dict(self.optimizer_kwargs)
-            if self.optimizer_kwargs
-            else _default_optimizer_kwargs(self.optimizer, self._bounds_for)
+        opt_kwargs = _resolve_optimizer_kwargs(
+            self.optimizer, self.optimizer_kwargs, self._bounds_for, param_keys
         )
         bounds = opt_kwargs.get("bounds")
-        if bounds is not None and len(bounds.lb) != n_params:
-            bounds = self._bounds_for(param_keys)
         try:
             if bounds is not None or sd_hessian is None:
                 hessian = compute_hessian_bounded(
@@ -452,17 +439,162 @@ def _supports_trajectory_callback(optimizer) -> bool:
     )
 
 
+_GLOBAL_OPTIMIZER_NAMES = {
+    "basinhopping_optimizer",
+    "dual_annealing_optimizer",
+    "dual_annealing_optimizer_three_pass",
+}
+
+_LOCAL_MINIMIZER_DEFAULTS = {
+    "L-BFGS-B": {
+        "method": "L-BFGS-B",
+        "jac": "3-point",
+        "options": {
+            "maxiter": 15000, "ftol": 1e-10, "gtol": 1e-10,
+            "eps": 1e-8, "finite_diff_rel_step": None,
+        },
+    },
+    "Nelder-Mead": {
+        "method": "Nelder-Mead",
+        "options": {"maxiter": 4000, "xatol": 1e-6, "fatol": 1e-10},
+    },
+    "Powell": {
+        "method": "Powell",
+        "options": {"maxiter": 2000, "xtol": 1e-6, "ftol": 1e-10},
+    },
+    "SLSQP": {
+        "method": "SLSQP",
+        "options": {"maxiter": 500, "ftol": 1e-10},
+    },
+}
+
+_LOCAL_MINIMIZER_OPTION_KEYS = {
+    "L-BFGS-B": {
+        "maxiter", "maxfun", "maxcor", "ftol", "gtol", "eps", "maxls",
+        "iprint", "disp", "finite_diff_rel_step",
+    },
+    "Nelder-Mead": {
+        "maxiter", "maxfev", "xatol", "fatol", "adaptive",
+        "initial_simplex", "disp", "return_all",
+    },
+    "Powell": {
+        "maxiter", "maxfev", "xtol", "ftol", "disp", "return_all",
+        "finite_diff_rel_step",
+    },
+    "SLSQP": {
+        "maxiter", "ftol", "iprint", "disp", "eps",
+        "finite_diff_rel_step",
+    },
+}
+
+
+def _default_local_minimizer_kwargs(method: str = "L-BFGS-B") -> Dict[str, Any]:
+    """Return clean method-specific defaults for an inner local minimizer."""
+    method = str(method or "L-BFGS-B")
+    defaults = _LOCAL_MINIMIZER_DEFAULTS.get(method)
+    if defaults is None:
+        return {"method": method, "options": {"maxiter": 1000}}
+    return copy.deepcopy(defaults)
+
+
+def _normalize_local_minimizer_kwargs(
+    supplied: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Merge supplied local-minimizer overrides over the selected method.
+
+    L-BFGS-B-only entries (``jac``, ``eps``, ``gtol``, ...) are stripped when
+    the selected method does not accept them.
+    """
+    supplied = supplied if isinstance(supplied, dict) else {}
+    method = str(supplied.get("method") or "L-BFGS-B")
+    base = _default_local_minimizer_kwargs(method)
+    allowed_options = _LOCAL_MINIMIZER_OPTION_KEYS.get(method)
+    if allowed_options is None:
+        # Unknown/custom method: preserve explicit options, merge with base.
+        raw_options = supplied.get("options")
+        override = {
+            key: copy.deepcopy(value)
+            for key, value in supplied.items()
+            if key not in ("method", "options")
+        }
+        override["options"] = (
+            copy.deepcopy(raw_options) if isinstance(raw_options, dict) else {}
+        )
+        return _deep_merge(base, override)
+
+    override: Dict[str, Any] = {}
+    for key, value in supplied.items():
+        if key in ("method", "options", "bounds", "callback"):
+            # Bounds and callbacks are runtime-managed.
+            continue
+        if key == "jac":
+            # Gradient finite-difference settings apply only to L-BFGS-B.
+            if method == "L-BFGS-B":
+                override["jac"] = copy.deepcopy(value)
+            continue
+        # Ignore solver-specific keys not part of the curated schema.
+    raw_options = supplied.get("options")
+    if isinstance(raw_options, dict):
+        override["options"] = {
+            key: copy.deepcopy(value)
+            for key, value in raw_options.items()
+            if key in allowed_options
+        }
+    override["method"] = method
+    return _deep_merge(base, override)
+
+
+def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """Recursively merge nested override dicts over defaults."""
+    merged = copy.deepcopy(base)
+    for key, value in (override or {}).items():
+        current = merged.get(key)
+        if isinstance(value, dict) and isinstance(current, dict):
+            merged[key] = _deep_merge(current, value)
+        elif value is None and isinstance(current, dict):
+            # None means "use the default" for nested option groups.
+            continue
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _resolve_optimizer_kwargs(
+    optimizer,
+    supplied: Optional[Dict[str, Any]],
+    bounds_builder,
+    param_keys,
+) -> Dict[str, Any]:
+    """Resolve partial optimizer overrides over clean method defaults.
+
+    Bounds are always rebuilt for the current parameter count. For global
+    optimizers the selected inner method's defaults are used before applying
+    partial overrides, so changing method drops incompatible solver options.
+    """
+    name = getattr(optimizer, "__name__", "")
+    defaults = _default_optimizer_kwargs(optimizer, bounds_builder)
+    override = copy.deepcopy(supplied) if isinstance(supplied, dict) else {}
+    local_override = None
+    if name in _GLOBAL_OPTIMIZER_NAMES:
+        local_override = override.pop("local_minimizer_kwargs", None)
+        if not isinstance(local_override, dict):
+            local_override = None
+    resolved = _deep_merge(defaults, override)
+    if name in _GLOBAL_OPTIMIZER_NAMES and local_override is not None:
+        resolved["local_minimizer_kwargs"] = (
+            _normalize_local_minimizer_kwargs(local_override)
+        )
+    if name != "identity_optimizer":
+        resolved["bounds"] = bounds_builder(tuple(param_keys))
+    return resolved
+
+
 def _default_optimizer_kwargs(optimizer, bounds_builder=None) -> Dict[str, Any]:
     """Build default optimizer kwargs for known optimizers (mirrors the old
     ``make_optimizer_kwargs``). Bounds use a 1-element placeholder; callers
     that need a specific count rebuild via the configured bounds builder."""
     name = getattr(optimizer, "__name__", "")
-    local = {
-        "method": "L-BFGS-B",
-        "jac": "3-point",
-        "options": {"ftol": 1e-10, "gtol": 1e-10, "eps": 1e-8,
-                    "finite_diff_rel_step": None},
-    }
+    local = _default_local_minimizer_kwargs("L-BFGS-B")
     basinhopping_kwargs = {
         "niter": 49, "T": 1, "stepsize": 10,
         "stepwise_factor": 1 - 1e-16, "tol": 1e-10,
@@ -485,7 +617,7 @@ def _default_optimizer_kwargs(optimizer, bounds_builder=None) -> Dict[str, Any]:
                 "global_minimizer_kwargs": basinhopping_kwargs}
     if name in ("dual_annealing_optimizer", "dual_annealing_optimizer_three_pass"):
         return {"bounds": _placeholder(),
-                "local_minimizer_kwargs": local,
+                "local_minimizer_kwargs": copy.deepcopy(local),
                 "global_minimizer_kwargs": dual_annealing_kwargs}
     if name == "lbfgsb_optimizer":
         return {

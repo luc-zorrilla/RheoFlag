@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QButtonGroup,
     QHBoxLayout,
@@ -44,7 +44,15 @@ class SegmentedToggle(QWidget):
         ):
             button.setCheckable(True)
             metrics = QFontMetrics(button.font())
-            button.setMinimumWidth(metrics.horizontalAdvance(label) + 32)
+            checked_font = QFont(button.font())
+            checked_font.setBold(True)
+            checked_metrics = QFontMetrics(checked_font)
+            # QSS adds 12px horizontal padding on each side plus borders.
+            text_width = max(
+                metrics.horizontalAdvance(label),
+                checked_metrics.horizontalAdvance(label),
+            )
+            button.setMinimumWidth(text_width + 34)
             button.setMinimumHeight(32)
             button.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed

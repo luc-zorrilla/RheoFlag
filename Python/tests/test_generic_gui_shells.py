@@ -10,14 +10,19 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QScrollArea
 
 from gui_common.forward_window import ForwardWindow
 from gui_common.inverse_window import InverseWindow
 from gui_common.plot_settings import padded_range, series_bounds
 from gui_common.theme import (
+    BLUE,
     LOSS_COLOR,
+    LOSS_PALETTE,
     ORANGE,
     PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE,
@@ -396,8 +401,20 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert window.opt_combo.currentText() == "fake_optimizer"
         assert "configure_true_panel" in plugin.calls
         assert window._active_plot_target == "trajectory::parameters"
-        assert window.plot_mode_toggle.left_button.text() == "Inferred value"
-        assert window.plot_mode_toggle.right_button.text() == "Relative error"
+        assert window.plot_mode_toggle.left_button.text() == "Value"
+        assert window.plot_mode_toggle.right_button.text() == "Error"
+        for button in (
+            window.plot_mode_toggle.left_button,
+            window.plot_mode_toggle.right_button,
+        ):
+            checked_font = QFont(button.font())
+            checked_font.setBold(True)
+            text_width = QFontMetrics(checked_font).horizontalAdvance(
+                button.text()
+            )
+            assert button.width() >= text_width + 26
+            assert button.width() >= button.sizeHint().width()
+            assert button.height() >= button.sizeHint().height()
         assert window.value_plot.titleLabel.text == ""
         assert window.loss_plot.titleLabel.text == ""
         assert window.value_plot.getAxis("left").labelText == "inferred value"
@@ -457,7 +474,12 @@ def test_generic_inverse_shell_uses_fake_plugin():
         assert window._live_mode is False
         assert window.value_plot.titleLabel.text == ""
         assert window.loss_plot.titleLabel.text == ""
-        assert _legend_labels(window) == ["Main (loss)", "x"]
+        assert _parameter_legend_labels(window) == ["x"]
+        assert _loss_legend_labels(window) == ["Main"]
+        assert "x" in window.parameter_legend_label.text()
+        assert "Main" in window.loss_legend_label.text()
+        assert "(loss)" not in window.parameter_legend_label.text()
+        assert "(loss)" not in window.loss_legend_label.text()
         assert _named_curves(window.value_plot, "x · Main")
         assert _named_curves(window.loss_plot, "Main · loss")
         window._set_active_result(0)
@@ -717,15 +739,15 @@ def test_filament_inverse_batch_editors_and_validation():
         assert window.ext_rows_widget.isVisible()
         assert not window.sim_product_widget.isVisible()
         assert window.sim_rows_widget.isVisible()
-        assert window.ext_rows_table.rowCount() == 3
-        assert window.sim_rows_table.rowCount() == 3
-        assert "3 condition(s)" in window.ext_batch_summary.text()
-        assert "3 condition(s)" in window.sim_batch_summary.text()
-        assert "3 condition(s)" in window.combine_summary.text()
+        assert window.ext_rows_table.rowCount() == 2
+        assert window.sim_rows_table.rowCount() == 2
+        assert "2 condition(s)" in window.ext_batch_summary.text()
+        assert "2 condition(s)" in window.sim_batch_summary.text()
+        assert "2 condition(s)" in window.combine_summary.text()
 
         ext_rows = window._parse_batch_rows("ext")
         assert [row["w0"] for row in ext_rows] == pytest.approx(
-            [0.0, 1.0, 2.0]
+            [0.0, 1.0]
         )
         for row in ext_rows:
             assert row["A"] == pytest.approx(1e-3)
@@ -733,7 +755,6 @@ def test_filament_inverse_batch_editors_and_validation():
         expected_sim = [
             (0.0, 10.0, 200, 20.0),
             (10.0, 20.0, 101, 20.0),
-            (5.0, 10.0, 101, 20.0),
         ]
         sim_rows = window._parse_batch_rows("sim")
         for row, (t_min, t_max, n_t, wall) in zip(
@@ -749,8 +770,8 @@ def test_filament_inverse_batch_editors_and_validation():
         assert default_cfg["sim_batch_mode"] == "rows"
         assert default_cfg["ext_param_ranges"] == {}
         assert default_cfg["sim_param_ranges"] == {}
-        assert len(default_cfg["ext_param_rows"]) == 3
-        assert len(default_cfg["sim_param_rows"]) == 3
+        assert len(default_cfg["ext_param_rows"]) == 2
+        assert len(default_cfg["sim_param_rows"]) == 2
         assert default_cfg["true_params"]["tau_b"] == pytest.approx(1.0)
         assert [p["name"] for p in default_cfg["passes"]] == [
             "Elastic", "Viscous",
@@ -821,18 +842,18 @@ def test_filament_inverse_batch_editors_and_validation():
         assert window.ext_batch_toggle.value() == "rows"
         assert window.ext_rows_widget.isVisible()
         assert not window.ext_product_widget.isVisible()
-        assert window.ext_rows_table.rowCount() == 3
+        assert window.ext_rows_table.rowCount() == 2
         window.ext_add_row_btn.click()
         APP.processEvents()
-        assert window.ext_rows_table.rowCount() == 4
+        assert window.ext_rows_table.rowCount() == 3
         window.ext_remove_row_btn.click()
         APP.processEvents()
-        assert window.ext_rows_table.rowCount() == 3
+        assert window.ext_rows_table.rowCount() == 2
 
         # Simulation rows validate time grid, integer N_T and positive wall time.
         window.sim_batch_toggle.right_button.click()
         APP.processEvents()
-        assert window.sim_rows_table.rowCount() == 3
+        assert window.sim_rows_table.rowCount() == 2
 
         def _cell(table, row, col):
             item = table.item(row, col)
@@ -877,8 +898,8 @@ def test_filament_inverse_batch_editors_and_validation():
         cfg = window._build_config()
         assert cfg["ext_batch_mode"] == "rows"
         assert cfg["sim_batch_mode"] == "rows"
-        assert len(cfg["ext_param_rows"]) == 4
-        assert len(cfg["sim_param_rows"]) == 3
+        assert len(cfg["ext_param_rows"]) == 3
+        assert len(cfg["sim_param_rows"]) == 2
         assert cfg["combine_mode"] == "cross_product"
     finally:
         window.close()
@@ -901,14 +922,14 @@ def test_filament_inverse_ground_truth_presets():
         assert window.ext_batch_toggle.value() == "rows"
         assert window.sim_batch_toggle.value() == "rows"
         assert window.combine_toggle.value() == "one_to_one"
-        assert window.ext_rows_table.rowCount() == 3
-        assert window.sim_rows_table.rowCount() == 3
-        assert "3 condition(s)" in window.ext_batch_summary.text()
-        assert "3 condition(s)" in window.sim_batch_summary.text()
-        assert "3 condition(s)" in window.combine_summary.text()
+        assert window.ext_rows_table.rowCount() == 2
+        assert window.sim_rows_table.rowCount() == 2
+        assert "2 condition(s)" in window.ext_batch_summary.text()
+        assert "2 condition(s)" in window.sim_batch_summary.text()
+        assert "2 condition(s)" in window.combine_summary.text()
 
         ext_rows = window._parse_batch_rows("ext")
-        assert [row["w0"] for row in ext_rows] == pytest.approx([0, 1, 2])
+        assert [row["w0"] for row in ext_rows] == pytest.approx([0, 1])
         for row in ext_rows:
             assert row["A"] == pytest.approx(1e-3)
             assert row["psi"] == pytest.approx(0.5 * np.pi)
@@ -916,7 +937,6 @@ def test_filament_inverse_ground_truth_presets():
         expected_sim = [
             (0.0, 10.0, 200, 20.0),
             (10.0, 20.0, 101, 20.0),
-            (5.0, 10.0, 101, 20.0),
         ]
         for row, (t_min, t_max, n_t, wall) in zip(sim_rows, expected_sim):
             assert row["T_min"] == pytest.approx(t_min)
@@ -930,8 +950,8 @@ def test_filament_inverse_ground_truth_presets():
         assert batch_cfg["combine_mode"] == "one_to_one"
         assert batch_cfg["ext_param_ranges"] == {}
         assert batch_cfg["sim_param_ranges"] == {}
-        assert len(batch_cfg["ext_param_rows"]) == 3
-        assert len(batch_cfg["sim_param_rows"]) == 3
+        assert len(batch_cfg["ext_param_rows"]) == 2
+        assert len(batch_cfg["sim_param_rows"]) == 2
         for row, (t_min, t_max, n_t, wall) in zip(
             batch_cfg["sim_param_rows"], expected_sim
         ):
@@ -1118,11 +1138,11 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         assert window.ext_batch_toggle.value() == "rows"
         assert window.sim_batch_toggle.value() == "rows"
         assert window.combine_toggle.value() == "one_to_one"
-        assert window.ext_rows_table.rowCount() == 3
-        assert window.sim_rows_table.rowCount() == 3
+        assert window.ext_rows_table.rowCount() == 2
+        assert window.sim_rows_table.rowCount() == 2
         reset_ext = window._parse_batch_rows("ext")
         assert [row["w0"] for row in reset_ext] == pytest.approx(
-            [0.0, 1.0, 2.0]
+            [0.0, 1.0]
         )
         reset_sim = window._parse_batch_rows("sim")
         assert [
@@ -1131,7 +1151,6 @@ def test_filament_inverse_reset_and_preset_roundtrip(tmp_path):
         ] == pytest.approx([
             (0.0, 10.0, 200, 20.0),
             (10.0, 20.0, 101, 20.0),
-            (5.0, 10.0, 101, 20.0),
         ])
 
         with patch(
@@ -1236,6 +1255,20 @@ def _legend_labels(window):
     ]
 
 
+def _parameter_legend_labels(window):
+    return [
+        str(entry.get("label", ""))
+        for entry in getattr(window, "_plot_parameter_legend_entries", [])
+    ]
+
+
+def _loss_legend_labels(window):
+    return [
+        str(entry.get("label", ""))
+        for entry in getattr(window, "_plot_loss_legend_entries", [])
+    ]
+
+
 def _named_curves(plot, name):
     return [
         item for item in plot.listDataItems()
@@ -1250,6 +1283,12 @@ def test_filament_inverse_pass_initial_guess_editing_and_validation():
         APP.processEvents()
         two_pass_idx = window.pass_preset_combo.findData("two_pass")
         assert two_pass_idx > 0
+        assert window.plugin.pass_presets()["two_pass"][1][
+            "initial_guess"
+        ] == {"tau_b": 0.0}
+        assert window.config.passes == window.plugin.pass_presets()[
+            "two_pass"
+        ]
         window.pass_preset_combo.setCurrentIndex(two_pass_idx)
         APP.processEvents()
         assert window._table_to_passes()[0]["initial_guess"] == {
@@ -1394,11 +1433,23 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         assert window.loss_plot.getAxis("left").labelText == "loss"
         assert window.loss_plot.getAxis("bottom").labelText == "optimizer step"
         assert window.loss_plot.vb.linkedView(0) is window.value_plot.vb
-        assert _legend_labels(window) == [
-            "Elastic (loss)", "Sp4", "Coupled (loss)", "tau_b",
-        ]
-        for label in ("Elastic (loss)", "Sp4", "Coupled (loss)", "tau_b"):
-            assert label in window.shared_legend_label.text()
+        assert _parameter_legend_labels(window) == ["Sp4", "tau_b"]
+        assert _loss_legend_labels(window) == ["Elastic", "Coupled"]
+        for label in ("Sp4", "tau_b"):
+            assert label in window.parameter_legend_label.text()
+            assert label not in window.loss_legend_label.text()
+        for label in ("Elastic", "Coupled"):
+            assert label in window.loss_legend_label.text()
+            assert label not in window.parameter_legend_label.text()
+            assert f"{label} (loss)" not in window.loss_legend_label.text()
+        assert "(loss)" not in window.parameter_legend_label.text()
+        assert "(loss)" not in window.loss_legend_label.text()
+        assert not _named_curves(
+            window.value_plot, "Sp4 · Elastic · initial guess"
+        )
+        assert not _named_curves(
+            window.value_plot, "tau_b · Coupled · initial guess"
+        )
 
         # All passes/parameters are aggregated on the same two plots.
         elastic_sp4 = _named_curves(window.value_plot, "Sp4 · Elastic")
@@ -1443,8 +1494,8 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         np.testing.assert_allclose(
             coupled_loss[0].getData()[1], [1.5, 0.5]
         )
-        # Loss curves are always purple; Sp4 is anchored orange and other
-        # parameter colours avoid the loss colour.
+        # Loss curves start purple and change colour for each new pass; all
+        # data traces are solid, while truth references are dashed and 3 px.
         assert elastic_sp4[0].opts["pen"].color().name().upper() == (
             ORANGE.upper()
         )
@@ -1454,10 +1505,35 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         assert coupled_tau[0].opts["pen"].color().name().upper() != (
             PURPLE.upper()
         )
-        for loss_curve in elastic_loss + coupled_loss:
-            assert loss_curve.opts["pen"].color().name().upper() == (
-                LOSS_COLOR.upper()
-            )
+        assert elastic_loss[0].opts["pen"].color().name().upper() == (
+            LOSS_PALETTE[0].upper()
+        )
+        assert coupled_loss[0].opts["pen"].color().name().upper() == (
+            LOSS_PALETTE[1].upper()
+        )
+        assert LOSS_PALETTE[1].upper() != LOSS_PALETTE[0].upper()
+        for curve in (
+            elastic_sp4 + coupled_sp4 + coupled_tau
+            + elastic_loss + coupled_loss
+        ):
+            assert curve.opts["pen"].style() == Qt.PenStyle.SolidLine
+        truth_lines = [
+            item for item in window.value_plot.items
+            if isinstance(item, pg.InfiniteLine)
+        ]
+        assert len(truth_lines) == 2
+        truth_by_pos = {
+            round(float(line.value()), 6): line for line in truth_lines
+        }
+        sp4_truth = truth_by_pos[1.0]
+        tau_truth = truth_by_pos[0.5]
+        assert sp4_truth.pen.color().name().upper() == ORANGE.upper()
+        assert tau_truth.pen.color().name().upper() == (
+            window._param_color("tau_b").upper()
+        )
+        for line in (sp4_truth, tau_truth):
+            assert line.pen.style() == Qt.PenStyle.DashLine
+            assert line.pen.widthF() == pytest.approx(3.0)
         assert window.step_slider.maximum() == 2
 
         # Relative-error mode plots stepwise error per optimizer step.
@@ -1495,7 +1571,8 @@ def test_filament_inverse_results_table_plots_and_dynamic_targets():
         assert window.plot_settings.target_keys() == [
             "trajectory::parameters", "trajectory::loss",
         ]
-        assert _legend_labels(window) == ["Elastic (loss)", "Sp4"]
+        assert _parameter_legend_labels(window) == ["Sp4"]
+        assert _loss_legend_labels(window) == ["Elastic"]
         assert _named_curves(window.value_plot, "Sp4 · Elastic")
         assert not _named_curves(window.value_plot, "Sp4 · Coupled")
         assert not _named_curves(window.value_plot, "tau_b · Coupled")
@@ -1670,6 +1747,62 @@ def test_inverse_initial_marker_stays_for_flat_trajectory_start():
         window.close()
 
 
+def test_inverse_initial_marker_hidden_without_local_start_after_final():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        base = {
+            "int_idx": 0,
+            "pass_index": 1,
+            "pass_name": "Elastic",
+            "param_keys": ["Sp4"],
+            "Sp4_true": 1.0,
+            "Sp4_inferred": 0.3,
+            "Sp4_rel_error": 0.7,
+            "Sp4_sigma": 0.05,
+            "initial_guess": {"Sp4": 0.1},
+        }
+        global_only = dict(base)
+        global_only["trajectory"] = {
+            "X_global": [[0.1], [0.2], [0.3]],
+            "F_global": [4.0, 2.0, 1.0],
+        }
+        window._populate_results({"results_summary": [global_only]})
+        APP.processEvents()
+        assert not _named_curves(
+            window.value_plot, "Sp4 · Elastic · initial guess"
+        )
+
+        local_elsewhere = dict(base)
+        local_elsewhere["trajectory"] = {
+            "X_local": [[0.2], [0.3]],
+            "F_local": [3.0, 1.0],
+            "X_global": [[0.1], [0.2]],
+            "F_global": [4.0, 2.5],
+        }
+        window._populate_results({"results_summary": [local_elsewhere]})
+        APP.processEvents()
+        assert not _named_curves(
+            window.value_plot, "Sp4 · Elastic · initial guess"
+        )
+
+        local_from_guess = dict(base)
+        local_from_guess["trajectory"] = {
+            "X_local": [[0.1], [0.2], [0.3]],
+            "F_local": [4.0, 2.0, 1.0],
+        }
+        window._populate_results({"results_summary": [local_from_guess]})
+        APP.processEvents()
+        markers = _named_curves(
+            window.value_plot, "Sp4 · Elastic · initial guess"
+        )
+        assert len(markers) == 1
+        np.testing.assert_allclose(markers[0].getData()[1], [0.1])
+    finally:
+        window.close()
+
+
 def test_inverse_parameter_palette_is_long_and_loss_only_purple():
     assert LOSS_COLOR == PURPLE
     assert PARAMETER_PALETTE[0] == ORANGE
@@ -1787,7 +1920,8 @@ def _plot_snapshot(window):
     return {
         "value": _items(window.value_plot),
         "loss": _items(window.loss_plot),
-        "legend": _legend_labels(window),
+        "parameter_legend": _parameter_legend_labels(window),
+        "loss_legend": _loss_legend_labels(window),
     }
 
 
@@ -1814,7 +1948,8 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
         assert window.value_plot.titleLabel.text == ""
         assert window.loss_plot.titleLabel.text == ""
         assert window._live_mode is True
-        assert _legend_labels(window) == ["Sp4 (loss)", "Sp4"]
+        assert _parameter_legend_labels(window) == ["Sp4"]
+        assert _loss_legend_labels(window) == ["Sp4"]
         sp4_init = _named_curves(
             window.value_plot, "Sp4 · Sp4 · initial guess"
         )
@@ -1852,7 +1987,8 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
         })
         APP.processEvents()
 
-        assert _legend_labels(window) == ["Sp4 (loss)", "Sp4"]
+        assert _parameter_legend_labels(window) == ["Sp4"]
+        assert _loss_legend_labels(window) == ["Sp4"]
         curves = _named_curves(window.value_plot, "Sp4 · Sp4")
         assert len(curves) == 1
         np.testing.assert_allclose(curves[0].getData()[0], [0.0, 1.0])
@@ -1934,7 +2070,8 @@ def test_filament_inverse_live_initial_and_evaluation_rendering():
         assert window.plot_settings.target_keys() == [
             "trajectory::parameters", "trajectory::loss",
         ]
-        assert _legend_labels(window) == ["Sp4 (loss)", "Sp4"]
+        assert _parameter_legend_labels(window) == ["Sp4"]
+        assert _loss_legend_labels(window) == ["Sp4"]
         final_curve = _named_curves(window.value_plot, "Sp4 · Sp4")
         assert len(final_curve) == 1
         np.testing.assert_allclose(
@@ -2015,22 +2152,22 @@ def test_filament_inverse_payload_batch_fields_and_legacy_kwargs():
         combine_mode=cfg.combine_mode,
     )
     simple = plugin.build_workflow_payload(**kwargs)
+    assert simple["optimizer_kwargs"] is None
     assert simple["ext_batch_mode"] == "rows"
     assert simple["ext_param_ranges"] == {}
-    assert len(simple["ext_param_rows"]) == 3
+    assert len(simple["ext_param_rows"]) == 2
     assert [
         row["w0"] for row in simple["ext_param_rows"]
-    ] == pytest.approx([0.0, 1.0, 2.0])
+    ] == pytest.approx([0.0, 1.0])
     for row in simple["ext_param_rows"]:
         assert row["A"] == pytest.approx(1e-3)
         assert row["psi"] == pytest.approx(0.5 * np.pi)
     assert simple["sim_batch_mode"] == "rows"
     assert simple["sim_param_ranges"] == {}
-    assert len(simple["sim_param_rows"]) == 3
+    assert len(simple["sim_param_rows"]) == 2
     expected_sim_rows = [
         (0.0, 10.0, 200, 20.0),
         (10.0, 20.0, 101, 20.0),
-        (5.0, 10.0, 101, 20.0),
     ]
     for row, (t_min, t_max, n_t, wall) in zip(
         simple["sim_param_rows"], expected_sim_rows
@@ -2066,8 +2203,10 @@ def test_filament_inverse_payload_batch_fields_and_legacy_kwargs():
         sim_param_rows=sim_rows,
         combine_mode="cross_product",
         int_param_ranges={"Sp4": [1.0]},
+        optimizer_kwargs={"options": {"maxiter": 333}},
     )
     custom = plugin.build_workflow_payload(**custom_kwargs)
+    assert custom["optimizer_kwargs"] == {"options": {"maxiter": 333}}
     assert custom["ext_batch_mode"] == "rows"
     assert custom["ext_param_ranges"] == {}
     assert custom["ext_param_rows"] == ext_rows
@@ -2275,3 +2414,310 @@ def test_forward_output_transformation_dropdown_sizes_to_widest_item():
         assert combo.width() == baseline
     finally:
         window.close()
+
+def test_loss_palette_is_disjoint_from_parameter_palette():
+    def _key(color):
+        return QColor(str(color)).name().upper()
+
+    loss = {_key(color) for color in LOSS_PALETTE}
+    params = {_key(color) for color in PARAMETER_PALETTE}
+    assert len(loss) == len(LOSS_PALETTE)
+    assert len(params) == len(PARAMETER_PALETTE)
+    assert not (loss & params)
+    assert _key(LOSS_PALETTE[0]) == _key(LOSS_COLOR) == _key(PURPLE)
+
+
+def test_inverse_loss_colours_avoid_parameter_colours_with_fallback():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        # Even if every theme loss colour were reserved, deterministic
+        # fallbacks never collide with parameter or truth-reference colours.
+        forbidden = {
+            window._color_key(color)
+            for color in list(LOSS_PALETTE) + list(PARAMETER_PALETTE)
+        }
+        assigned = {}
+        colours = [
+            window._loss_color_for(
+                {"pass_index": idx}, idx, assigned, forbidden
+            )
+            for idx in range(5)
+        ]
+        keys = [window._color_key(color) for color in colours]
+        assert not (set(keys) & forbidden)
+        assert len(set(keys)) == len(keys)
+
+        # A custom loss palette that overlaps active parameter colours is
+        # filtered per rendered trajectory pass.
+        with patch(
+            "gui_common.inverse_window.LOSS_PALETTE", [ORANGE, BLUE]
+        ):
+            entries = [
+                {
+                    "int_idx": 0,
+                    "pass_index": idx + 1,
+                    "pass_name": name,
+                    "param_keys": ["Sp4", "tau_b"],
+                    "Sp4_true": 1.0,
+                    "tau_b_true": 0.5,
+                    "trajectory": {
+                        "X_local": [[0.4, 0.1], [0.2, 0.4]],
+                        "F_local": [2.0, 1.0],
+                    },
+                }
+                for idx, name in enumerate(("Elastic", "Coupled"))
+            ]
+            window._render_trajectory_entries(
+                entries, ["Sp4", "tau_b"]
+            )
+            APP.processEvents()
+            reserved = {
+                window._color_key(window._param_color(param))
+                for param in ("Sp4", "tau_b")
+            }
+            loss_curves = [
+                _named_curves(window.loss_plot, "Elastic · loss")[0],
+                _named_curves(window.loss_plot, "Coupled · loss")[0],
+            ]
+            loss_colours = [
+                curve.opts["pen"].color().name().upper()
+                for curve in loss_curves
+            ]
+            assert not (set(loss_colours) & reserved)
+            assert len(set(loss_colours)) == 2
+    finally:
+        window.close()
+
+
+def test_inverse_optimizer_panel_is_curated_and_conditional():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+
+        def _keys():
+            return [
+                spec.key for spec in window._optimizer_panel.schema.specs
+            ]
+
+        def _select_method(method):
+            combo = window._optimizer_panel._rows["local_minimizer"]["combo"]
+            combo.setCurrentText(method)
+            APP.processEvents()
+
+        assert window._current_optimizer() == "basinhopping_optimizer"
+        assert _keys() == [
+            "niter", "ftol", "local_minimizer",
+            "local_niter", "local_ftol", "local_gtol",
+        ]
+        all_keys = set(_keys())
+        assert not (all_keys & {"seed", "T", "stepsize", "maxfun", "eps"})
+
+        window._optimizer_panel.set_values(
+            {
+                "niter": 123,
+                "ftol": 1e-8,
+                "local_niter": 456,
+                "local_ftol": 1e-7,
+                "local_gtol": 1e-9,
+            },
+            emit=True,
+        )
+        APP.processEvents()
+        assert window._current_optimizer_kwargs() == {
+            "global_minimizer_kwargs": {"niter": 123, "tol": 1e-8},
+            "local_minimizer_kwargs": {
+                "method": "L-BFGS-B",
+                "options": {
+                    "maxiter": 456,
+                    "ftol": 1e-7,
+                    "gtol": 1e-9,
+                },
+            },
+        }
+
+        expected_fields = {
+            "Nelder-Mead": ["local_xatol", "local_fatol"],
+            "Powell": ["local_xtol", "local_ftol"],
+            "SLSQP": ["local_ftol"],
+        }
+        for method, local_fields in expected_fields.items():
+            _select_method(method)
+            assert _keys() == [
+                "niter", "ftol", "local_minimizer",
+                "local_niter", *local_fields,
+            ]
+            kwargs = window._current_optimizer_kwargs()
+            local = kwargs["local_minimizer_kwargs"]
+            assert local["method"] == method
+            assert "jac" not in local
+            assert "eps" not in local["options"]
+            if method == "Nelder-Mead":
+                assert set(local["options"]) == {
+                    "maxiter", "xatol", "fatol"
+                }
+            elif method == "Powell":
+                assert set(local["options"]) == {
+                    "maxiter", "xtol", "ftol"
+                }
+            else:
+                assert set(local["options"]) == {"maxiter", "ftol"}
+
+        # Local-only optimizers expose only their own supported controls.
+        for optimizer, expected in {
+            "lbfgsb_optimizer": ["niter", "ftol", "gtol"],
+            "nelder_mead_optimizer": ["niter", "xatol", "fatol"],
+            "powell_optimizer": ["niter", "xtol", "ftol"],
+            "slsqp_optimizer": ["niter", "ftol"],
+        }.items():
+            window._select_optimizer(optimizer)
+            APP.processEvents()
+            assert _keys() == expected
+            assert "local_minimizer" not in _keys()
+
+        window._select_optimizer("nelder_mead_optimizer")
+        APP.processEvents()
+        window._optimizer_panel.set_values(
+            {"niter": 321, "xatol": 1e-4}, emit=True
+        )
+        APP.processEvents()
+        window._select_optimizer("slsqp_optimizer")
+        APP.processEvents()
+        assert _keys() == ["niter", "ftol"]
+        window._select_optimizer("nelder_mead_optimizer")
+        APP.processEvents()
+        assert window._optimizer_panel.value("niter") == pytest.approx(
+            321.0
+        )
+        assert window._optimizer_panel.value("xatol") == pytest.approx(
+            1e-4
+        )
+    finally:
+        window.close()
+
+
+def test_filament_inverse_optimizer_controls_preset_roundtrip(tmp_path):
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        window._select_optimizer("dual_annealing_optimizer")
+        APP.processEvents()
+        assert [
+            spec.key for spec in window._optimizer_panel.schema.specs
+        ] == [
+            "niter", "ftol", "local_minimizer",
+            "local_niter", "local_ftol", "local_gtol",
+        ]
+        window._optimizer_panel.set_values(
+            {"niter": 321, "ftol": 1e-8}, emit=True
+        )
+        combo = window._optimizer_panel._rows["local_minimizer"]["combo"]
+        combo.setCurrentText("Powell")
+        APP.processEvents()
+        window._optimizer_panel.set_values(
+            {
+                "local_niter": 777,
+                "local_xtol": 1e-4,
+                "local_ftol": 1e-9,
+            },
+            emit=True,
+        )
+        APP.processEvents()
+        expected = {
+            "global_minimizer_kwargs": {"maxiter": 321, "tol": 1e-8},
+            "local_minimizer_kwargs": {
+                "method": "Powell",
+                "options": {
+                    "maxiter": 777,
+                    "xtol": 1e-4,
+                    "ftol": 1e-9,
+                },
+            },
+        }
+        assert window._current_optimizer_kwargs() == expected
+
+        preset_path = tmp_path / "optimizer_preset.json"
+        with patch(
+            "gui_common.inverse_window.QFileDialog.getSaveFileName",
+            return_value=(str(preset_path), ""),
+        ):
+            window._save_preset()
+        saved = json.loads(preset_path.read_text())
+        assert saved["optimizer"] == "dual_annealing_optimizer"
+        assert saved["optimizer_kwargs"] == expected
+
+        window._reset_all()
+        APP.processEvents()
+        assert window._current_optimizer() == "basinhopping_optimizer"
+        assert window._optimizer_panel_method == "L-BFGS-B"
+        assert window._optimizer_panel.value("niter") == pytest.approx(49)
+
+        with patch(
+            "gui_common.inverse_window.QFileDialog.getOpenFileName",
+            return_value=(str(preset_path), ""),
+        ):
+            window._load_preset()
+        APP.processEvents()
+        assert window._current_optimizer() == "dual_annealing_optimizer"
+        assert window._optimizer_panel_method == "Powell"
+        assert [
+            spec.key for spec in window._optimizer_panel.schema.specs
+        ] == [
+            "niter", "ftol", "local_minimizer",
+            "local_niter", "local_xtol", "local_ftol",
+        ]
+        assert window._optimizer_panel.value("niter") == pytest.approx(
+            321
+        )
+        assert window._optimizer_panel.value("local_niter") == pytest.approx(
+            777
+        )
+        assert window._optimizer_panel.value("local_xtol") == pytest.approx(
+            1e-4
+        )
+        assert window._current_optimizer_kwargs() == expected
+    finally:
+        window.close()
+
+
+def test_filament_inverse_optimizer_parameter_hooks():
+    plugin = FilamentInversePlugin()
+    schema = plugin.optimizer_parameter_schema(
+        "basinhopping_optimizer", "Powell"
+    )
+    assert [spec.key for spec in schema.specs] == [
+        "niter", "ftol", "local_minimizer",
+        "local_niter", "local_xtol", "local_ftol",
+    ]
+    values = plugin.optimizer_parameter_values(
+        "dual_annealing_optimizer",
+        {
+            "global_minimizer_kwargs": {"maxiter": 432, "tol": 1e-7},
+            "local_minimizer_kwargs": {
+                "method": "Nelder-Mead",
+                "options": {"maxiter": 654, "xatol": 1e-5},
+            },
+        },
+    )
+    assert values["niter"] == pytest.approx(432)
+    assert values["ftol"] == pytest.approx(1e-7)
+    assert values["local_minimizer"] == "Nelder-Mead"
+    assert values["local_niter"] == pytest.approx(654)
+    assert values["local_xatol"] == pytest.approx(1e-5)
+    kwargs = plugin.optimizer_parameter_kwargs(
+        "dual_annealing_optimizer", values
+    )
+    assert kwargs == {
+        "global_minimizer_kwargs": {"maxiter": 432, "tol": 1e-7},
+        "local_minimizer_kwargs": {
+            "method": "Nelder-Mead",
+            "options": {
+                "maxiter": 654,
+                "xatol": 1e-5,
+                "fatol": 1e-10,
+            },
+        },
+    }
+    local_schema = plugin.optimizer_parameter_schema("slsqp_optimizer")
+    assert [spec.key for spec in local_schema.specs] == ["niter", "ftol"]

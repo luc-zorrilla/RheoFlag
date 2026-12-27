@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtWidgets import QMenu
 
+from model_api.schema import ParameterSchema
 from model_plugins import get_inverse_plugin
 
 from .markdown_math import md_latex
@@ -54,7 +56,7 @@ from .plot_settings import (
 )
 from .theme import (
     AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE,
-    LOSS_COLOR, PARAMETER_PALETTE,
+    LOSS_PALETTE, PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
 from .ui import rich_label as _rich_label
@@ -107,6 +109,14 @@ class InverseWindow(QMainWindow):
         self._plot_mode = "value"
         self._live_mode = False
         self._result_param_keys = []
+        self._optimizer_panel = None
+        self.opt_panel = None
+        self.optimizer_panel = None
+        self._optimizer_panel_optimizer = ""
+        self._optimizer_panel_method = None
+        self._optimizer_panel_syncing = False
+        self._optimizer_values_cache = {}
+        self._optimizer_local_cache = {}
 
         self.controller = BackendJobController(
             str(self.plugin.backend_entry), self
@@ -451,6 +461,7 @@ class InverseWindow(QMainWindow):
         opt_row.addWidget(self.compute_hess_cb)
         opt_row.addStretch(1)
         opt_layout.addLayout(opt_row)
+        self.opt_layout = opt_layout
         inference_layout.addWidget(opt_box, 0)
 
         body.addWidget(self.inference_box, 0)
@@ -503,8 +514,8 @@ class InverseWindow(QMainWindow):
         plot_controls.setContentsMargins(0, 0, 0, 0)
         plot_controls.setSpacing(6)
         self.plot_mode_toggle = SegmentedToggle(
-            "Inferred value",
-            "Relative error",
+            "Value",
+            "Error",
             left_value="value",
             right_value="error",
         )
@@ -537,13 +548,17 @@ class InverseWindow(QMainWindow):
         self.traj_ax = self.loss_plot
         plot_container_layout.addWidget(self.plot_widget, 1)
 
-        self.shared_legend_label = QLabel("")
-        self.shared_legend_label.setTextFormat(Qt.TextFormat.RichText)
-        self.shared_legend_label.setWordWrap(True)
-        self.shared_legend_label.setStyleSheet(
-            f"color: {TEXT}; font-size: 10pt;"
-        )
-        plot_container_layout.addWidget(self.shared_legend_label)
+        self.parameter_legend_label = QLabel("")
+        self.loss_legend_label = QLabel("")
+        for legend_label in (
+            self.parameter_legend_label, self.loss_legend_label
+        ):
+            legend_label.setTextFormat(Qt.TextFormat.RichText)
+            legend_label.setWordWrap(True)
+            legend_label.setStyleSheet(
+                f"color: {TEXT}; font-size: 10pt;"
+            )
+            plot_container_layout.addWidget(legend_label)
 
         step_row = QHBoxLayout()
         step_row.setContentsMargins(0, 0, 0, 0)
@@ -640,6 +655,10 @@ class InverseWindow(QMainWindow):
         self.btn_save_preset.clicked.connect(self._save_preset)
         self.btn_load_preset.clicked.connect(self._load_preset)
         self.true_panel.valueChanged.connect(self._on_panel_values_changed)
+        if getattr(self, "opt_combo", None) is not None:
+            self.opt_combo.currentIndexChanged.connect(
+                self._on_optimizer_combo_changed
+            )
         if getattr(self, "pass_preset_combo", None) is not None:
             self.pass_preset_combo.currentIndexChanged.connect(
                 self._on_pass_preset_selected
@@ -1518,6 +1537,220 @@ class InverseWindow(QMainWindow):
         text_width = max([fm.horizontalAdvance(t) for t in texts] or [0])
         combo.setFixedWidth(int(text_width + 36))
 
+    # ------------------------------------------------------- optimizer panel
+    def _plugin_optimizer_schema(self, optimizer, local_minimizer=None):
+        hook = getattr(self.plugin, "optimizer_parameter_schema", None)
+        if not callable(hook):
+            return None
+        optimizer = str(optimizer or "")
+        try:
+            if local_minimizer is not None:
+                schema = hook(
+                    optimizer, local_minimizer=str(local_minimizer)
+                )
+            else:
+                schema = hook(optimizer)
+        except TypeError:
+            try:
+                schema = hook(optimizer)
+            except Exception:
+                return None
+        except Exception:
+            return None
+        if isinstance(schema, ParameterSchema):
+            return schema
+        if schema is None:
+            return None
+        return schema
+
+    def _clear_optimizer_panel(self):
+        panel = getattr(self, "_optimizer_panel", None)
+        if panel is not None:
+            try:
+                panel.valueChanged.disconnect(
+                    self._on_optimizer_panel_changed
+                )
+            except Exception:
+                pass
+            layout = getattr(self, "opt_layout", None)
+            if layout is not None:
+                layout.removeWidget(panel)
+            panel.setParent(None)
+            panel.deleteLater()
+            self._optimizer_panel = None
+            self.opt_panel = None
+            self.optimizer_panel = None
+        self._optimizer_panel_optimizer = ""
+        self._optimizer_panel_method = None
+
+    def _cache_optimizer_panel_values(self):
+        panel = getattr(self, "_optimizer_panel", None)
+        optimizer = getattr(self, "_optimizer_panel_optimizer", "")
+        if panel is None or not optimizer:
+            return {}
+        values = dict(panel.values())
+        self._optimizer_values_cache[optimizer] = dict(values)
+        method = values.get("local_minimizer")
+        if method:
+            self._optimizer_local_cache[
+                (optimizer, str(method))
+            ] = dict(values)
+        return values
+
+    def _rebuild_optimizer_panel(
+        self, optimizer=None, local_minimizer=None, values=None
+    ):
+        optimizer = str(optimizer or self._current_optimizer() or "")
+        cached = self._optimizer_values_cache.get(optimizer)
+        if local_minimizer is None and isinstance(values, dict):
+            local_minimizer = values.get("local_minimizer")
+        if local_minimizer is None and isinstance(cached, dict):
+            local_minimizer = cached.get("local_minimizer")
+        schema = self._plugin_optimizer_schema(optimizer, local_minimizer)
+        self._clear_optimizer_panel()
+        self._optimizer_panel_optimizer = optimizer
+        specs = tuple(getattr(schema, "specs", ()) or ()) if schema else ()
+        if not specs:
+            return
+        panel = ParameterPanel(schema, compact=True)
+        self._optimizer_panel = panel
+        self.opt_panel = panel
+        self.optimizer_panel = panel
+        method = None
+        for spec in specs:
+            if getattr(spec, "key", "") == "local_minimizer":
+                method = str(
+                    getattr(spec, "default", "") or "L-BFGS-B"
+                )
+                break
+        self._optimizer_panel_method = method
+        base = dict(panel.values())
+        source = values if isinstance(values, dict) else cached
+        if isinstance(source, dict):
+            for key, value in source.items():
+                if key in base:
+                    base[key] = value
+        panel.set_values(base, emit=False)
+        panel.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        layout = getattr(self, "opt_layout", None)
+        if layout is not None:
+            layout.addWidget(panel)
+        else:
+            panel.setParent(self.opt_box)
+            panel.show()
+        panel.valueChanged.connect(self._on_optimizer_panel_changed)
+        final_values = dict(panel.values())
+        self._optimizer_values_cache[optimizer] = dict(final_values)
+        if method:
+            self._optimizer_local_cache[(optimizer, method)] = (
+                dict(final_values)
+            )
+
+    def _on_optimizer_combo_changed(self, *_args):
+        if getattr(self, "_optimizer_panel_syncing", False):
+            return
+        self._cache_optimizer_panel_values()
+        self._rebuild_optimizer_panel(self._current_optimizer())
+
+    def _on_optimizer_panel_changed(self, values):
+        if getattr(self, "_optimizer_panel_syncing", False):
+            return
+        values = dict(values or {})
+        optimizer = getattr(self, "_optimizer_panel_optimizer", "")
+        old_method = getattr(self, "_optimizer_panel_method", None)
+        new_method = values.get("local_minimizer")
+        method_changed = bool(
+            optimizer
+            and old_method is not None
+            and new_method is not None
+            and str(new_method) != str(old_method)
+        )
+        if optimizer:
+            previous = self._optimizer_values_cache.get(optimizer)
+            if method_changed:
+                # Keep the edited controls of the method we are leaving.
+                if isinstance(previous, dict):
+                    self._optimizer_local_cache[
+                        (optimizer, str(old_method))
+                    ] = dict(previous)
+            elif old_method:
+                self._optimizer_local_cache[
+                    (optimizer, str(old_method))
+                ] = dict(values)
+            self._optimizer_values_cache[optimizer] = dict(values)
+        if method_changed:
+            method = str(new_method)
+            self._optimizer_panel_syncing = True
+            try:
+                schema = self._plugin_optimizer_schema(optimizer, method)
+                base = (
+                    dict(schema.default_values())
+                    if schema is not None else {}
+                )
+                # Preserve global optimizer controls while swapping the
+                # method-specific local minimizer controls.
+                for key, value in values.items():
+                    if (
+                        key in base
+                        and key != "local_minimizer"
+                        and not str(key).startswith("local_")
+                    ):
+                        base[key] = value
+                if "local_minimizer" in base:
+                    base["local_minimizer"] = method
+                cached_method = self._optimizer_local_cache.get(
+                    (optimizer, method)
+                )
+                if isinstance(cached_method, dict):
+                    for key, value in cached_method.items():
+                        if (
+                            key in base
+                            and key != "local_minimizer"
+                            and str(key).startswith("local_")
+                        ):
+                            base[key] = value
+                self._rebuild_optimizer_panel(
+                    optimizer, method, values=base
+                )
+            finally:
+                self._optimizer_panel_syncing = False
+
+    def _apply_optimizer_panel_config(self, optimizer, optimizer_kwargs):
+        optimizer = str(optimizer or self._current_optimizer() or "")
+        if not optimizer:
+            return
+        values = None
+        hook = getattr(self.plugin, "optimizer_parameter_values", None)
+        if callable(hook):
+            try:
+                raw = hook(optimizer, optimizer_kwargs)
+            except Exception:
+                raw = None
+            if isinstance(raw, dict):
+                values = dict(raw)
+        method = values.get("local_minimizer") if values else None
+        self._rebuild_optimizer_panel(optimizer, method, values=values)
+
+    def _current_optimizer_kwargs(self):
+        panel = getattr(self, "_optimizer_panel", None)
+        if panel is None:
+            return None
+        optimizer = self._current_optimizer()
+        if optimizer != getattr(self, "_optimizer_panel_optimizer", ""):
+            return None
+        hook = getattr(self.plugin, "optimizer_parameter_kwargs", None)
+        if not callable(hook):
+            return None
+        try:
+            payload = hook(optimizer, dict(panel.values()))
+        except Exception:
+            return None
+        if not isinstance(payload, dict) or not payload:
+            return None
+        return payload
+
     def _clear_table(self):
         self.passes_table.setColumnCount(0)
         self._fit_passes_table_height()
@@ -1826,6 +2059,7 @@ class InverseWindow(QMainWindow):
             "initial_kind": initial_kind,
             "compute_hessian": bool(self.compute_hess_cb.isChecked()),
             "optimizer": self._current_optimizer(),
+            "optimizer_kwargs": self._current_optimizer_kwargs(),
             "checkpoint_str": (
                 self._checkpoint_str.strip() or self._default_checkpoint
             ),
@@ -1875,7 +2109,6 @@ class InverseWindow(QMainWindow):
             "base_ext_params": base_ext,
             "sim_time_params": sim_time,
             "initial_guess": None,
-            "optimizer_kwargs": None,
             "n_jobs_simulation": 1,
             "n_jobs_inference": 1,
             "n_jobs_per_pass": -1,
@@ -1946,6 +2179,8 @@ class InverseWindow(QMainWindow):
         return self._load_preset()
 
     def _apply_config_to_ui(self, cfg):
+        self._optimizer_values_cache.clear()
+        self._optimizer_local_cache.clear()
         values_hook = getattr(self.plugin, "config_to_panel_values", None)
         if callable(values_hook):
             panel_vals = dict(values_hook(cfg) or {})
@@ -1962,9 +2197,18 @@ class InverseWindow(QMainWindow):
         self.true_panel.set_values(panel_vals, emit=False)
 
         optimizer = str(getattr(cfg, "optimizer", "") or "")
-        if optimizer:
-            self._select_optimizer(optimizer)
-        self._fit_optimizer_combo()
+        self._optimizer_panel_syncing = True
+        try:
+            if optimizer:
+                self._select_optimizer(optimizer)
+            else:
+                optimizer = self._current_optimizer()
+            self._fit_optimizer_combo()
+        finally:
+            self._optimizer_panel_syncing = False
+        self._apply_optimizer_panel_config(
+            optimizer, getattr(cfg, "optimizer_kwargs", None)
+        )
         self.compute_hess_cb.setChecked(
             bool(getattr(cfg, "compute_hessian", True))
         )
@@ -2213,13 +2457,7 @@ class InverseWindow(QMainWindow):
         return label
 
     # ---------------------------------------------------------------- plots
-    _RUN_PEN_STYLES = (
-        Qt.PenStyle.SolidLine,
-        Qt.PenStyle.DashLine,
-        Qt.PenStyle.DotLine,
-        Qt.PenStyle.DashDotLine,
-        Qt.PenStyle.DashDotDotLine,
-    )
+    _RUN_PEN_STYLES = (Qt.PenStyle.SolidLine,)
 
     def _set_value_plot_label(self, mode):
         label = "relative error" if mode == "error" else "inferred value"
@@ -2545,6 +2783,7 @@ class InverseWindow(QMainWindow):
                     local.get("vectors") or [],
                     local.get("losses") or [],
                     None,
+                    local_optimization=True,
                 )
                 if segment is not None:
                     segments.append(segment)
@@ -2556,6 +2795,62 @@ class InverseWindow(QMainWindow):
     def _run_style_for(self, run_idx):
         styles = self._run_styles()
         return styles[int(run_idx) % len(styles)]
+
+    @staticmethod
+    def _pass_identity(entry, run_idx):
+        pass_name = str(
+            entry.get("pass_name") or entry.get("pass") or ""
+        ).strip()
+        pass_index = entry.get("pass_index")
+        if pass_name or pass_index is not None:
+            return (pass_index, pass_name)
+        return ("entry", int(run_idx))
+
+    @staticmethod
+    def _color_key(color):
+        qcolor = QColor(str(color))
+        if qcolor.isValid():
+            return qcolor.name().upper()
+        return str(color).strip().upper()
+
+    def _loss_color_for(
+        self, entry, run_idx, assigned, forbidden_colors=None
+    ):
+        key = self._pass_identity(entry, run_idx)
+        if key in assigned:
+            return assigned[key]
+        forbidden = {
+            self._color_key(color)
+            for color in (forbidden_colors or ())
+        }
+        candidates = [
+            color for color in LOSS_PALETTE
+            if self._color_key(color) not in forbidden
+        ]
+        if candidates:
+            assigned[key] = candidates[len(assigned) % len(candidates)]
+            return assigned[key]
+
+        # All theme loss colours collide with active parameter colours (for
+        # example a model plugin supplying a custom palette). Generate a
+        # deterministic colour that is guaranteed not to be reserved.
+        used = {self._color_key(color) for color in assigned.values()}
+        for offset in range(360):
+            hue = (len(assigned) * 47 + offset * 7) % 360
+            candidate = QColor.fromHsv(hue, 225, 255).name().upper()
+            if candidate not in forbidden and candidate not in used:
+                assigned[key] = candidate
+                return candidate
+        # Every hue was reserved or already used; strip saturation to obtain a
+        # fallback outside typical saturated parameter palettes.
+        for offset in range(360):
+            hue = (len(assigned) * 47 + offset * 7) % 360
+            candidate = QColor.fromHsv(hue, 120, 255).name().upper()
+            if candidate not in forbidden:
+                assigned[key] = candidate
+                return candidate
+        assigned[key] = LOSS_PALETTE[0]
+        return assigned[key]
 
     def _param_color(self, param):
         param = str(param)
@@ -2609,22 +2904,56 @@ class InverseWindow(QMainWindow):
         return best_idx
 
     @classmethod
+    def _successful_local_start_segment(cls, entry, segments):
+        """Return the local trajectory segment used by the finished fit."""
+        local_segments = [
+            segment for segment in (segments or [])
+            if segment.get("local_optimization")
+        ]
+        if local_segments:
+            best_idx = cls._best_local_segment_index(segments)
+            if best_idx is None:
+                return None
+            return segments[best_idx]
+        trajectory = entry.get("trajectory")
+        if not isinstance(trajectory, dict):
+            return None
+        _, raw_locals = cls._local_trajectory_segments(trajectory)
+        candidates = []
+        for local in raw_locals:
+            segment = cls._make_trajectory_segment(
+                local.get("vectors") or [],
+                local.get("losses") or [],
+                None,
+                local_optimization=True,
+            )
+            if segment is not None:
+                candidates.append(segment)
+        if not candidates:
+            return None
+        best_idx = cls._best_local_segment_index(candidates)
+        return candidates[best_idx] if best_idx is not None else None
+
+    @classmethod
     def _initial_guess_in_segment(
-        cls, entry, segments, param_index, initial_value
+        cls, entry, segments, param_index, initial_value,
+        completed=False,
     ):
-        """Return True when the initial guess belongs to the successful local
-        optimization (or there is no trajectory yet to compare against)."""
-        if not segments:
-            return True
+        """Return True when the initial guess starts the successful local
+        optimization (or when an unfinished live preview has no trajectory)."""
         if param_index is None:
             return False
         trajectory = entry.get("trajectory")
-        local_idx = None
-        if isinstance(trajectory, dict):
-            local_idx = cls._best_local_segment_index(segments)
-        if local_idx is not None:
-            segment = segments[local_idx]
-        else:
+        has_trajectory = isinstance(trajectory, dict) and bool(
+            cls._flatten_vector_items(trajectory.get("X_local"))
+            or cls._flatten_vector_items(trajectory.get("X_global"))
+        )
+        if not segments:
+            return not completed and not has_trajectory
+        segment = cls._successful_local_start_segment(entry, segments)
+        if segment is None:
+            if completed:
+                return False
             segment = segments[0]
         vectors = segment.get("vectors") or []
         if not vectors:
@@ -2766,16 +3095,10 @@ class InverseWindow(QMainWindow):
             marker.setDynamicRangeLimit(None)
         return curve
 
-    def _render_shared_legend(self, entries):
-        self._plot_legend_entries = list(entries or [])
-        label = getattr(self, "shared_legend_label", None)
-        if label is None:
-            return
-        if not entries:
-            label.setText("")
-            return
+    @staticmethod
+    def _legend_rich_text(entries):
         chunks = []
-        for entry in entries:
+        for entry in entries or []:
             color = str(entry.get("color") or TEXT)
             text = str(entry.get("label") or "")
             marker = str(entry.get("marker") or "\u25ac")
@@ -2788,7 +3111,22 @@ class InverseWindow(QMainWindow):
                 f"<span style='color:{color}; font-weight:bold;'>"
                 f"{marker}</span>&nbsp;{escaped}"
             )
-        label.setText("&nbsp;&nbsp;&nbsp; ".join(chunks))
+        return "&nbsp;&nbsp;&nbsp; ".join(chunks)
+
+    def _render_legends(self, parameter_entries, loss_entries):
+        parameter_entries = list(parameter_entries or [])
+        loss_entries = list(loss_entries or [])
+        self._plot_parameter_legend_entries = parameter_entries
+        self._plot_loss_legend_entries = loss_entries
+        self._plot_legend_entries = parameter_entries + loss_entries
+        parameter_label = getattr(self, "parameter_legend_label", None)
+        if parameter_label is not None:
+            parameter_label.setText(
+                self._legend_rich_text(parameter_entries)
+            )
+        loss_label = getattr(self, "loss_legend_label", None)
+        if loss_label is not None:
+            loss_label.setText(self._legend_rich_text(loss_entries))
 
     def _schedule_plot_styles(self):
         for key, plot in (
@@ -2884,10 +3222,19 @@ class InverseWindow(QMainWindow):
         loss_lw = trace_line_width(loss_state, "standard")
         top_marker = trace_marker_size(top_state)
         loss_marker = trace_marker_size(loss_state)
-        legend_entries = []
-        seen_legend = set()
+        parameter_legend_entries = []
+        loss_legend_entries = []
+        seen_parameters = set()
+        seen_losses = set()
+        loss_colors = {}
         true_refs = []
         top_has_data = False
+
+        forbidden_loss_colors = {
+            self._color_key(self._param_color(param))
+            for param in list(self._param_order) + list(param_keys)
+            if str(param)
+        }
 
         for run_idx, entry in enumerate(entries):
             param_names = self._entry_param_names(entry, param_keys)
@@ -2915,22 +3262,23 @@ class InverseWindow(QMainWindow):
                 else None
             )
             run_label = self._run_label_for(entry, run_idx)
-            run_color = LOSS_COLOR
+            run_color = self._loss_color_for(
+                entry, run_idx, loss_colors, forbidden_loss_colors
+            )
             run_style = self._run_style_for(run_idx)
-            run_key = ("run", run_label, run_idx)
-            if run_key not in seen_legend:
-                seen_legend.add(run_key)
-                legend_entries.append({
-                    "label": f"{run_label} (loss)",
+            if run_label not in seen_losses:
+                seen_losses.add(run_label)
+                loss_legend_entries.append({
+                    "label": run_label,
                     "color": run_color,
                     "marker": "\u25ac",
                 })
 
             for param in param_names:
                 pcolor = self._param_color(param)
-                if ("param", param) not in seen_legend:
-                    seen_legend.add(("param", param))
-                    legend_entries.append({
+                if param not in seen_parameters:
+                    seen_parameters.add(param)
+                    parameter_legend_entries.append({
                         "label": param,
                         "color": pcolor,
                         "marker": "\u25cf",
@@ -2983,7 +3331,8 @@ class InverseWindow(QMainWindow):
                 if (
                     initial_value is not None
                     and self._initial_guess_in_segment(
-                        entry, segments, p_idx, initial_value
+                        entry, segments, p_idx, initial_value,
+                        completed=shade_non_best,
                     )
                 ):
                     if self._plot_mode == "error":
@@ -3025,13 +3374,13 @@ class InverseWindow(QMainWindow):
                 )
 
         if self._plot_mode == "value":
-            for _param, true_value in true_refs:
+            for param, true_value in true_refs:
                 line = pg.InfiniteLine(
                     pos=float(true_value),
                     angle=0,
                     pen=pg.mkPen(
-                        MUTED,
-                        width=max(0.8, top_lw * 0.65),
+                        self._param_color(param),
+                        width=3.0,
                         style=Qt.PenStyle.DashLine,
                     ),
                 )
@@ -3043,7 +3392,7 @@ class InverseWindow(QMainWindow):
                 angle=0,
                 pen=pg.mkPen(
                     MUTED,
-                    width=max(0.8, top_lw * 0.65),
+                    width=3.0,
                     style=Qt.PenStyle.DashLine,
                 ),
             )
@@ -3051,7 +3400,9 @@ class InverseWindow(QMainWindow):
             self.value_plot.addItem(line)
 
         self._schedule_plot_styles()
-        self._render_shared_legend(legend_entries)
+        self._render_legends(
+            parameter_legend_entries, loss_legend_entries
+        )
         self._active_plot_target = top_key
 
     def _render_result_plots(self):
@@ -3246,7 +3597,7 @@ class InverseWindow(QMainWindow):
         self._set_value_plot_label(self._plot_mode)
         self.loss_plot.setLabel("bottom", "optimizer step")
         self.loss_plot.setLabel("left", "loss")
-        self._render_shared_legend([])
+        self._render_legends([], [])
         self._schedule_plot_styles()
         self.step_slider.blockSignals(True)
         self.step_slider.setRange(0, 0)

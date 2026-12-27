@@ -2495,21 +2495,6 @@ class InverseWindow(QMainWindow):
             )
 
         for run_label, run_color, geometry in plot_entries:
-            guess_value = geometry.get("guess_value")
-            if guess_value is not None and np.isfinite(float(guess_value)):
-                add_vertical(
-                    guess_value,
-                    f"{run_label} · guess "
-                    f"{param}={self._format_scan_value(guess_value)}",
-                    f"{parameter_text(run_label, self._parameter_symbols)}"
-                    f" · guess {param_latex}="
-                    f"{self._format_scan_value(guess_value)}",
-                    run_color,
-                    pen=self._trajectory_reference_pen(
-                        run_color, 2.0, alpha=150
-                    ),
-                    show_legend=False,
-                )
             inferred_value = geometry.get("inferred_value")
             if inferred_value is not None and np.isfinite(
                 float(inferred_value)

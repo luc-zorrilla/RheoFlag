@@ -4020,12 +4020,10 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
             item for item in plot.items
             if getattr(item, "_trace_role", "") == "reference"
         ]
-        # Central, truth and the live pass initial-guess reference lines.
-        assert len(reference_lines) == 3
+        # Central and truth reference lines; guesses have no vertical line.
+        assert len(reference_lines) == 2
         positions = sorted(float(line.value()) for line in reference_lines)
-        assert positions[0] == pytest.approx(0.1)
-        assert positions[1] == pytest.approx(1.0)
-        assert positions[2] == pytest.approx(1.0)
+        assert positions == pytest.approx([1.0, 1.0])
         central_lines = [
             line for line in reference_lines
             if line.pen.color().alpha() == 255
@@ -4063,9 +4061,7 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         log_positions = sorted(
             float(line.value()) for line in log_reference_lines
         )
-        assert log_positions == pytest.approx(
-            sorted([np.log10(2.0), np.log10(0.1)])
-        )
+        assert log_positions == pytest.approx([np.log10(2.0)])
 
         # Returning to Inference steps keeps both trajectory subplots intact.
         window.view_combo.setCurrentIndex(
@@ -4297,7 +4293,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
             float(line.value()) for line in plot.items
             if getattr(line, "_trace_role", "") == "reference"
         )
-        assert reference_positions == pytest.approx([0.2, 1.0, 1.0, 1.05])
+        assert reference_positions == pytest.approx([1.0, 1.0, 1.05])
         legend_labels = [
             entry["label"] for entry in window._loss_scan_legend_entries
         ]
@@ -4338,7 +4334,7 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
             float(line.value()) for line in plot.items
             if getattr(line, "_trace_role", "") == "reference"
             and not getattr(line, "_zero_gradient_line", False)
-        ) == pytest.approx([0.2, 1.0, 1.0, 1.05])
+        ) == pytest.approx([1.0, 1.0, 1.05])
 
         quantity_combo.setCurrentIndex(quantity_combo.findData("hessian"))
         APP.processEvents()

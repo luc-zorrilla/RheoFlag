@@ -629,6 +629,30 @@ QLabel#inspectorRailBadge {{
     font-weight: 700;
 }}
 
+QTabBar#inspectorHeaderTabs::tab {{
+    background-color: {SURFACE};
+    color: {MUTED};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 2px 9px;
+    margin-left: 2px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+QTabBar#inspectorHeaderTabs::tab:hover {{
+    background-color: {SURFACE_HOVER};
+    color: {TEXT};
+    border-color: {BORDER_HOVER};
+}}
+
+QTabBar#inspectorHeaderTabs::tab:selected {{
+    background-color: {SELECTION};
+    color: {PRIMARY_TEXT};
+    border-color: {ACCENT_LIGHT};
+    font-weight: 700;
+}}
+
 QTabWidget#inspectorTabs::pane {{
     border: 1px solid {BORDER};
     border-radius: 8px;

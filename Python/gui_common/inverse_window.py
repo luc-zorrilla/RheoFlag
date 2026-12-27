@@ -130,6 +130,39 @@ class _InspectorResultsDelegate(RichTextItemDelegate):
         super().paint(painter, option, index)
 
 
+class _InspectorPanel(QWidget):
+    """Inspector container reporting content-aware compact height hints."""
+
+    def __init__(self):
+        super().__init__()
+        self._minimum_height_provider = None
+        self._size_hint_height_provider = None
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        provider = self._minimum_height_provider
+        if callable(provider):
+            try:
+                height = int(provider())
+            except Exception:
+                height = 0
+            if height > 0:
+                hint.setHeight(height)
+        return hint
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        provider = self._size_hint_height_provider
+        if callable(provider):
+            try:
+                height = int(provider())
+            except Exception:
+                height = 0
+            if height > 0:
+                hint.setHeight(height)
+        return hint
+
+
 @lru_cache(maxsize=128)
 def _inferred_legend_marker_html(color: str, square: bool) -> str:
     """Build a crisp legend icon for an inferred vertical reference line."""
@@ -173,9 +206,10 @@ class InverseWindow(QMainWindow):
 
     _PLOT_PARAM_KEY = "trajectory::parameters"
     _PLOT_LOSS_KEY = "trajectory::loss"
-    _INSPECTOR_MIN_HEIGHT = 300
+    _INSPECTOR_MIN_HEIGHT = 120
     _INSPECTOR_MAX_HEIGHT = 620
     _INSPECTOR_DEFAULT_HEIGHT = 380
+    _INSPECTOR_TREE_MIN_HEIGHT = 44
     _INSPECTOR_RAIL_HEIGHT = 32
     _INSPECTOR_NARROW_WIDTH = 1240
     _INSPECTOR_DIM_OPACITY = 0.30
@@ -256,6 +290,7 @@ class InverseWindow(QMainWindow):
         self._inspector_pending_open = False
         self._inspector_effective_open = False
         self._inspector_height = self._INSPECTOR_DEFAULT_HEIGHT
+        self._inspector_user_sized = False
         self._inspector_log_unread = False
         self._inspector_layout_syncing = False
         self._inspector_tree_syncing = False
@@ -1134,7 +1169,7 @@ class InverseWindow(QMainWindow):
 
     def _build_inspector(self):
         """Build the collapsible bottom Inspector panel and rail."""
-        self.inspector_panel = QWidget()
+        self.inspector_panel = _InspectorPanel()
         self.inspector_panel.setObjectName("inspectorPanel")
         self.inspector_panel.setMinimumWidth(0)
         panel_layout = QVBoxLayout(self.inspector_panel)
@@ -1146,7 +1181,19 @@ class InverseWindow(QMainWindow):
         header.setSpacing(4)
         self.inspector_title = QLabel("Inspector")
         self.inspector_title.setObjectName("inspectorTitle")
-        header.addWidget(self.inspector_title, 1)
+        header.addWidget(self.inspector_title, 0)
+        header.addStretch(1)
+        self.inspector_header_tabs = QTabBar()
+        self.inspector_header_tabs.setObjectName("inspectorHeaderTabs")
+        self.inspector_header_tabs.setDrawBase(False)
+        self.inspector_header_tabs.setExpanding(False)
+        self.inspector_header_tabs.setUsesScrollButtons(False)
+        self.inspector_header_tabs.addTab("Results")
+        self.inspector_header_tabs.addTab("Log")
+        header.addWidget(
+            self.inspector_header_tabs, 0,
+            Qt.AlignmentFlag.AlignVCenter,
+        )
         self.inspector_collapse_button = QPushButton("\u25be")
         self.inspector_collapse_button.setObjectName("inspectorToggleButton")
         self.inspector_collapse_button.setFixedSize(24, 24)
@@ -1161,6 +1208,7 @@ class InverseWindow(QMainWindow):
         self.inspector_tabs.setObjectName("inspectorTabs")
         self.inspector_tabs.setMinimumWidth(0)
         self.inspector_tabs.setDocumentMode(True)
+        self.inspector_tabs.tabBar().hide()
 
         results_page = QWidget()
         results_page.setObjectName("inspectorResultsPage")
@@ -1241,7 +1289,9 @@ class InverseWindow(QMainWindow):
             "linked plots."
         )
         self.results_tree.setMinimumWidth(0)
-        self.results_tree.setMinimumHeight(90)
+        self.results_tree.setMinimumHeight(
+            self._INSPECTOR_TREE_MIN_HEIGHT
+        )
         self.results_tree.setTextElideMode(Qt.TextElideMode.ElideNone)
         tree_header = self.results_tree.header()
         tree_header.setStretchLastSection(False)
@@ -1316,6 +1366,12 @@ class InverseWindow(QMainWindow):
         host_layout.setSpacing(0)
         host_layout.addWidget(self.inspector_panel, 1)
         host_layout.addWidget(self.inspector_rail, 0)
+        self.inspector_panel._minimum_height_provider = (
+            self._inspector_minimum_height
+        )
+        self.inspector_panel._size_hint_height_provider = (
+            self._inspector_size_hint_height
+        )
         return host
 
     def _connect_controls(self):
@@ -1330,11 +1386,20 @@ class InverseWindow(QMainWindow):
         self.results_tree.itemSelectionChanged.connect(
             self._on_result_selection_changed
         )
+        self.results_tree.itemExpanded.connect(
+            self._on_inspector_tree_toggled
+        )
+        self.results_tree.itemCollapsed.connect(
+            self._on_inspector_tree_toggled
+        )
         self.inspector_collapse_button.clicked.connect(
             self._collapse_inspector
         )
         self.inspector_rail_button.clicked.connect(
             self._toggle_inspector
+        )
+        self.inspector_header_tabs.currentChanged.connect(
+            self._on_inspector_header_tab_changed
         )
         self.parameter_collapse_button.clicked.connect(
             self._collapse_parameter_panel
@@ -7087,6 +7152,7 @@ class InverseWindow(QMainWindow):
         rs = list(result.get("results_summary", []) or [])
         self._live_buffers = {}
         self._result_entries = rs
+        self._inspector_user_sized = False
         keys_hook = getattr(self.plugin, "result_param_keys", None)
         if callable(keys_hook):
             param_keys = list(keys_hook(rs) or [])
@@ -7098,6 +7164,7 @@ class InverseWindow(QMainWindow):
 
         self._sync_parameter_tabs(param_keys)
         self._populate_results_tree(flat)
+        self._sync_results_tree_minimum_height()
         if flat:
             self._select_tree_item(0, scroll=True)
         self._update_inspector_detail_card()
@@ -7124,6 +7191,7 @@ class InverseWindow(QMainWindow):
         for key in list(getattr(self, "_plugin_views", {}).keys()):
             self._render_plugin_view(key, result)
         self._open_inspector_for_results()
+        QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
 
     # --------------------------------------------------------- parameters
     def _update_parameter_splitter_handle(self):
@@ -7224,6 +7292,7 @@ class InverseWindow(QMainWindow):
             splitter.setSizes(target)
         finally:
             self._parameter_layout_syncing = False
+        QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
 
     def _on_main_splitter_moved(self, pos, index):
         if getattr(self, "_parameter_layout_syncing", False):
@@ -7248,6 +7317,7 @@ class InverseWindow(QMainWindow):
         self._parameter_width = clamped
         if clamped != width:
             QTimer.singleShot(0, self._apply_parameter_splitter_sizes)
+        QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
 
     # ----------------------------------------------------------- inspector
     def _inspector_is_narrow(self):
@@ -7263,6 +7333,9 @@ class InverseWindow(QMainWindow):
         panel = getattr(self, "inspector_panel", None)
         if panel is not None:
             panel.setVisible(open_state)
+        header_tabs = getattr(self, "inspector_header_tabs", None)
+        if header_tabs is not None:
+            header_tabs.setVisible(open_state)
         rail = getattr(self, "inspector_rail", None)
         if rail is not None:
             rail.setVisible(not open_state)
@@ -7295,14 +7368,25 @@ class InverseWindow(QMainWindow):
 
     def _open_inspector_for_results(self):
         tabs = getattr(self, "inspector_tabs", None)
-        if tabs is not None:
-            index = int(self.inspector_results_tab_index)
-            if index >= 0 and tabs.currentIndex() != index:
-                tabs.blockSignals(True)
-                try:
-                    tabs.setCurrentIndex(index)
-                finally:
-                    tabs.blockSignals(False)
+        header_tabs = getattr(self, "inspector_header_tabs", None)
+        index = int(getattr(self, "inspector_results_tab_index", 0))
+        if tabs is not None or header_tabs is not None:
+            widgets = [
+                widget for widget in (tabs, header_tabs)
+                if widget is not None
+            ]
+            for widget in widgets:
+                widget.blockSignals(True)
+            try:
+                if tabs is not None and index >= 0:
+                    if tabs.currentIndex() != index:
+                        tabs.setCurrentIndex(index)
+                if header_tabs is not None and index >= 0:
+                    if header_tabs.currentIndex() != index:
+                        header_tabs.setCurrentIndex(index)
+            finally:
+                for widget in widgets:
+                    widget.blockSignals(False)
         self._set_inspector_open_intent(True)
 
     def _collapse_inspector(self):
@@ -7324,6 +7408,240 @@ class InverseWindow(QMainWindow):
         self._inspector_pending_open = bool(requested and narrow)
         self._set_inspector_effective_open(bool(requested and not narrow))
 
+    def _inspector_header_height(self):
+        layout = getattr(self, "inspector_panel", None)
+        layout = layout.layout() if layout is not None else None
+        height = 0
+        if layout is not None and layout.count() > 0:
+            item = layout.itemAt(0)
+            if item is not None:
+                try:
+                    height = int(item.sizeHint().height())
+                except Exception:
+                    height = 0
+                try:
+                    height = max(height, int(item.geometry().height()))
+                except Exception:
+                    pass
+        if height <= 0:
+            header_tabs = getattr(self, "inspector_header_tabs", None)
+            title = getattr(self, "inspector_title", None)
+            button = getattr(self, "inspector_collapse_button", None)
+            for widget in (title, header_tabs, button):
+                if widget is not None:
+                    try:
+                        height = max(
+                            height, int(widget.sizeHint().height())
+                        )
+                    except Exception:
+                        pass
+        return max(1, height or 24)
+
+    def _inspector_tabs_chrome(self):
+        tabs = getattr(self, "inspector_tabs", None)
+        page = tabs.currentWidget() if tabs is not None else None
+        if (
+            tabs is not None
+            and page is not None
+            and tabs.width() > 0
+            and page.width() > 0
+            and tabs.height() > 0
+            and page.height() > 0
+        ):
+            width = int(tabs.width()) - int(page.width())
+            height = int(tabs.height()) - int(page.height())
+            if 0 <= width <= 8 and 0 <= height <= 8:
+                return width, height
+        return 2, 1
+
+    def _results_tree_row_height(self):
+        tree = self.results_tree
+        if tree.topLevelItemCount() > 0:
+            item = tree.topLevelItem(0)
+            index = tree.indexFromItem(item)
+            height = 0
+            if index.isValid():
+                try:
+                    height = int(tree.sizeHintForIndex(index).height())
+                except Exception:
+                    height = 0
+            if height <= 0:
+                try:
+                    height = int(tree.sizeHintForRow(0))
+                except Exception:
+                    height = 0
+            if height > 0:
+                return height
+        return max(1, int(tree.fontMetrics().height()) + 8)
+
+    def _results_tree_visible_row_count(self):
+        tree = self.results_tree
+        count = 0
+        for top_index in range(tree.topLevelItemCount()):
+            top = tree.topLevelItem(top_index)
+            if top is None or top.isHidden():
+                continue
+            count += 1
+            if not top.isExpanded():
+                continue
+            for child_index in range(top.childCount()):
+                child = top.child(child_index)
+                if child is not None and not child.isHidden():
+                    count += 1
+        return count
+
+    def _results_tree_frame_height(self):
+        tree = self.results_tree
+        try:
+            width = max(1, int(tree.frameWidth()))
+        except Exception:
+            width = 1
+        return width * 2
+
+    def _sync_results_tree_minimum_height(self):
+        tree = getattr(self, "results_tree", None)
+        if tree is None:
+            return
+        rows = self._results_tree_visible_row_count()
+        row_height = self._results_tree_row_height()
+        frame = self._results_tree_frame_height()
+        minimum = min(
+            max(1, rows) * row_height + frame,
+            2 * row_height + frame,
+        )
+        minimum = max(frame + 1, int(minimum))
+        if int(tree.minimumHeight()) != minimum:
+            tree.setMinimumHeight(minimum)
+
+    def _results_tree_minimum_height(self):
+        tree = self.results_tree
+        return max(
+            1,
+            int(tree.minimumHeight()),
+            self._results_tree_frame_height(),
+        )
+
+    def _results_tree_content_height(self):
+        rows = self._results_tree_visible_row_count()
+        row_height = self._results_tree_row_height()
+        frame = self._results_tree_frame_height()
+        if rows <= 0:
+            return self._results_tree_minimum_height()
+        return max(
+            self._results_tree_minimum_height(),
+            rows * row_height + frame,
+        )
+
+    @staticmethod
+    def _widget_required_height(widget, width):
+        if widget is None:
+            return 0
+        if width > 0:
+            try:
+                if widget.hasHeightForWidth():
+                    height = int(widget.heightForWidth(int(width)))
+                    if height > 0:
+                        return height
+            except Exception:
+                pass
+        try:
+            height = int(widget.sizeHint().height())
+            if height > 0:
+                return height
+        except Exception:
+            pass
+        return max(0, int(widget.height()))
+
+    def _inspector_results_page_height(self, *, full_rows):
+        tabs = getattr(self, "inspector_tabs", None)
+        if tabs is None:
+            return 0
+        page = tabs.widget(int(getattr(
+            self, "inspector_results_tab_index", 0
+        )))
+        if page is None or page.layout() is None:
+            return 0
+        page_layout = page.layout()
+        page_margins = page_layout.contentsMargins()
+        panel = self.inspector_panel
+        panel_width = int(panel.width())
+        if panel_width <= 0:
+            panel_width = int(self.inspector_splitter.width())
+        if panel_width <= 0:
+            panel_width = int(self.right_panel.width())
+        if panel_width <= 0:
+            panel_width = 1038
+        panel_margins = panel.layout().contentsMargins()
+        tabs_width_chrome, _ = self._inspector_tabs_chrome()
+        page_width = max(
+            1,
+            panel_width
+            - panel_margins.left()
+            - panel_margins.right()
+            - tabs_width_chrome,
+        )
+        card_width = max(
+            1,
+            page_width
+            - page_margins.left()
+            - page_margins.right(),
+        )
+        card_height = self._widget_required_height(
+            self.inspector_detail_card, card_width
+        )
+        tree_height = (
+            self._results_tree_content_height()
+            if full_rows
+            else self._results_tree_minimum_height()
+        )
+        spacing = int(page_layout.spacing())
+        if spacing < 0:
+            spacing = 0
+        return int(
+            page_margins.top()
+            + page_margins.bottom()
+            + card_height
+            + spacing
+            + tree_height
+        )
+
+    def _inspector_required_height(self, *, full_rows):
+        panel = getattr(self, "inspector_panel", None)
+        if panel is None or panel.layout() is None:
+            return int(self._INSPECTOR_MIN_HEIGHT)
+        panel_layout = panel.layout()
+        margins = panel_layout.contentsMargins()
+        spacing = int(panel_layout.spacing())
+        if spacing < 0:
+            spacing = 0
+        _, tabs_height_chrome = self._inspector_tabs_chrome()
+        return int(
+            margins.top()
+            + margins.bottom()
+            + self._inspector_header_height()
+            + spacing
+            + tabs_height_chrome
+            + self._inspector_results_page_height(full_rows=full_rows)
+        )
+
+    def _inspector_minimum_height(self):
+        return max(
+            int(self._INSPECTOR_MIN_HEIGHT),
+            self._inspector_required_height(full_rows=False),
+        )
+
+    def _inspector_auto_height(self):
+        return max(
+            self._inspector_minimum_height(),
+            self._inspector_required_height(full_rows=True),
+        )
+
+    def _inspector_size_hint_height(self):
+        return min(
+            self._inspector_auto_height(),
+            int(self._INSPECTOR_MAX_HEIGHT),
+        )
+
     def _apply_inspector_splitter_sizes(self):
         splitter = getattr(self, "inspector_splitter", None)
         if splitter is None:
@@ -7337,27 +7655,24 @@ class InverseWindow(QMainWindow):
         if total <= 0:
             return
         if self._inspector_effective_open:
-            panel = getattr(self, "inspector_panel", None)
-            panel_min = int(self._INSPECTOR_MIN_HEIGHT)
-            if panel is not None:
-                try:
-                    panel_min = max(
-                        panel_min,
-                        int(panel.minimumSizeHint().height()),
-                    )
-                except Exception:
-                    pass
+            min_height = self._inspector_minimum_height()
+            if getattr(self, "_inspector_user_sized", False):
+                desired = int(getattr(
+                    self, "_inspector_height",
+                    self._INSPECTOR_DEFAULT_HEIGHT,
+                ))
+            else:
+                desired = self._inspector_auto_height()
             plot_min = 220
-            max_inspector = max(panel_min, total - plot_min)
-            desired = int(getattr(
-                self, "_inspector_height", self._INSPECTOR_DEFAULT_HEIGHT
-            ))
-            desired = max(
-                panel_min,
-                min(self._INSPECTOR_MAX_HEIGHT, desired),
+            max_height = min(
+                int(self._INSPECTOR_MAX_HEIGHT),
+                max(min_height, total - plot_min),
             )
-            desired = max(1, min(desired, max_inspector))
+            max_height = max(min_height, max_height)
+            desired = max(min_height, min(desired, max_height))
             desired = min(desired, max(1, total - 1))
+            if not getattr(self, "_inspector_user_sized", False):
+                self._inspector_height = desired
             target = [max(1, total - desired), desired]
         else:
             rail_height = int(self._INSPECTOR_RAIL_HEIGHT)
@@ -7391,20 +7706,12 @@ class InverseWindow(QMainWindow):
         height = int(sizes[1])
         if height <= 0:
             return
-        min_height = int(self._INSPECTOR_MIN_HEIGHT)
-        panel = getattr(self, "inspector_panel", None)
-        if panel is not None:
-            try:
-                min_height = max(
-                    min_height,
-                    int(panel.minimumSizeHint().height()),
-                )
-            except Exception:
-                pass
+        min_height = self._inspector_minimum_height()
         clamped = max(
             min_height,
             min(self._INSPECTOR_MAX_HEIGHT, height),
         )
+        self._inspector_user_sized = True
         self._inspector_height = clamped
         if clamped != height:
             QTimer.singleShot(0, self._apply_inspector_splitter_sizes)
@@ -7423,13 +7730,18 @@ class InverseWindow(QMainWindow):
         QTimer.singleShot(0, self._apply_parameter_splitter_sizes)
 
     def _update_inspector_tab_labels(self):
+        unread = bool(getattr(self, "_inspector_log_unread", False))
+        label = "Log \u2022" if unread else "Log"
         tabs = getattr(self, "inspector_tabs", None)
-        if tabs is None:
-            return
-        index = int(getattr(self, "inspector_log_tab_index", -1))
-        if 0 <= index < tabs.count():
-            unread = bool(getattr(self, "_inspector_log_unread", False))
-            tabs.setTabText(index, "Log \u2022" if unread else "Log")
+        if tabs is not None:
+            index = int(getattr(self, "inspector_log_tab_index", -1))
+            if 0 <= index < tabs.count():
+                tabs.setTabText(index, label)
+        header_tabs = getattr(self, "inspector_header_tabs", None)
+        if header_tabs is not None:
+            index = int(getattr(self, "inspector_log_tab_index", -1))
+            if 0 <= index < header_tabs.count():
+                header_tabs.setTabText(index, label)
 
     def _update_inspector_rail_badge(self):
         badge = getattr(self, "inspector_rail_badge", None)
@@ -7462,16 +7774,51 @@ class InverseWindow(QMainWindow):
             else:
                 button.setToolTip("Open Inspector")
 
+    def _on_inspector_header_tab_changed(self, index):
+        tabs = getattr(self, "inspector_tabs", None)
+        if tabs is None:
+            return
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            return
+        if 0 <= index < tabs.count() and tabs.currentIndex() != index:
+            tabs.setCurrentIndex(index)
+
     def _on_inspector_tab_changed(self, index):
         try:
             index = int(index)
         except (TypeError, ValueError):
             return
+        header_tabs = getattr(self, "inspector_header_tabs", None)
+        if (
+            header_tabs is not None
+            and 0 <= index < header_tabs.count()
+            and header_tabs.currentIndex() != index
+        ):
+            header_tabs.blockSignals(True)
+            try:
+                header_tabs.setCurrentIndex(index)
+            finally:
+                header_tabs.blockSignals(False)
         if index == int(getattr(self, "inspector_log_tab_index", -1)):
             if getattr(self, "_inspector_log_unread", False):
                 self._inspector_log_unread = False
                 self._update_inspector_tab_labels()
                 self._update_inspector_rail_badge()
+
+    def _on_inspector_tree_toggled(self, _item):
+        QTimer.singleShot(0, self._update_inspector_tree_height)
+
+    def _update_inspector_tree_height(self):
+        self._sync_results_tree_minimum_height()
+        host = getattr(self, "inspector_host", None)
+        if host is not None and host.layout() is not None:
+            host.layout().invalidate()
+            host.layout().activate()
+        self.inspector_panel.updateGeometry()
+        if not getattr(self, "_inspector_user_sized", False):
+            self._apply_inspector_splitter_sizes()
 
     def _update_inspector_detail_card(self):
         row = self._current_result_row()

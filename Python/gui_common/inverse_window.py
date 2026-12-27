@@ -1170,25 +1170,31 @@ class InverseWindow(QMainWindow):
 
         self.inspector_detail_card = QWidget()
         self.inspector_detail_card.setObjectName("inspectorDetailCard")
-        card_layout = QVBoxLayout(self.inspector_detail_card)
-        card_layout.setContentsMargins(8, 7, 8, 7)
-        card_layout.setSpacing(4)
+        card_layout = QHBoxLayout(self.inspector_detail_card)
+        card_layout.setContentsMargins(8, 6, 8, 6)
+        card_layout.setSpacing(12)
+
+        detail_identity = QVBoxLayout()
+        detail_identity.setContentsMargins(0, 0, 0, 0)
+        detail_identity.setSpacing(2)
         self.inspector_detail_name = QLabel("No parameter selected")
         self.inspector_detail_name.setObjectName("inspectorDetailName")
         self.inspector_detail_name.setTextFormat(Qt.TextFormat.RichText)
         self.inspector_detail_name.setWordWrap(True)
-        card_layout.addWidget(self.inspector_detail_name)
+        detail_identity.addWidget(self.inspector_detail_name)
         self.inspector_detail_pass = QLabel("")
         self.inspector_detail_pass.setObjectName("inspectorDetailPass")
         self.inspector_detail_pass.setWordWrap(True)
-        card_layout.addWidget(self.inspector_detail_pass)
+        detail_identity.addWidget(self.inspector_detail_pass)
+        detail_identity.addStretch(1)
+        card_layout.addLayout(detail_identity, 1)
+
         detail_grid = QGridLayout()
-        detail_grid.setContentsMargins(0, 2, 0, 0)
-        detail_grid.setHorizontalSpacing(8)
-        detail_grid.setVerticalSpacing(2)
-        detail_grid.setColumnStretch(1, 1)
+        detail_grid.setContentsMargins(0, 0, 0, 0)
+        detail_grid.setHorizontalSpacing(12)
+        detail_grid.setVerticalSpacing(3)
         self.inspector_detail_labels = {}
-        for row, (key, caption) in enumerate((
+        for col, (key, caption) in enumerate((
             ("true", "True"),
             ("inferred", "Inferred"),
             ("error", "Error"),
@@ -1204,10 +1210,11 @@ class InverseWindow(QMainWindow):
             value_label.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
             )
-            detail_grid.addWidget(key_label, row, 0)
-            detail_grid.addWidget(value_label, row, 1)
+            detail_grid.addWidget(key_label, 0, col)
+            detail_grid.addWidget(value_label, 1, col)
+            detail_grid.setColumnStretch(col, 1)
             self.inspector_detail_labels[key] = value_label
-        card_layout.addLayout(detail_grid)
+        card_layout.addLayout(detail_grid, 3)
         self.inspector_detail_card.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
         )

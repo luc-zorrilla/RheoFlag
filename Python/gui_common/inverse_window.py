@@ -2380,9 +2380,6 @@ class InverseWindow(QMainWindow):
             })
 
         curve_color = LOSS_PALETTE[0] if LOSS_PALETTE else TEXT
-        minimum_color = (
-            LOSS_PALETTE[1] if len(LOSS_PALETTE) > 1 else curve_color
-        )
         quantity_word = normalize_scan_quantity(quantity)
         if self._plot_curve(
             plot,
@@ -2407,10 +2404,7 @@ class InverseWindow(QMainWindow):
             for key in list(param_keys) + [param]
             if str(key)
         }
-        forbidden_colors.update({
-            self._color_key(curve_color),
-            self._color_key(minimum_color),
-        })
+        forbidden_colors.add(self._color_key(curve_color))
         loss_colors = {}
         plot_entries = []
         for run_idx, entry in enumerate(active_entries):
@@ -2589,19 +2583,6 @@ class InverseWindow(QMainWindow):
         if np.any(finite_mask):
             valid_idx = np.where(finite_mask)[0]
             best_local = int(valid_idx[int(np.argmin(y[finite_mask]))])
-            marker_color = minimum_color
-            marker = plot.plot(
-                [float(x[best_local])],
-                [float(y[best_local])],
-                pen=None,
-                symbol="d",
-                symbolSize=9.0,
-                symbolBrush=marker_color,
-                symbolPen=marker_color,
-                name=f"{param} · minimum",
-            )
-            marker._trace_role = "standard"
-            marker.setDynamicRangeLimit(None)
             min_value = self._format_scan_value(y[best_local])
             min_param = self._format_scan_value(x[best_local])
             minimum_text = (

@@ -52,7 +52,6 @@ from gui_common.workers import BackendJobController
 from model_plugins.filament.adapter import FILAMENT_SNAPSHOT_BACKEND_ENTRY
 
 TRUTH_COLOR = "#FFFFFF"
-GUESS_COLOR = SKY
 INFERRED_COLOR = PURPLE
 
 
@@ -1104,16 +1103,6 @@ class FilamentInverseRow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
 
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(4)
-        self.label = QLabel(self.label_text)
-        self.label.setStyleSheet(f"color: {TEXT}; font-weight: 600;")
-        self.title_label = self.label
-        header.addWidget(self.label)
-        header.addStretch(1)
-        layout.addLayout(header)
-
         self.playback_widget = QWidget(self)
         self.playback_widget.setObjectName("filamentPlaybackControls")
         playback = QGridLayout(self.playback_widget)
@@ -1190,7 +1179,6 @@ class FilamentInverseRow(QWidget):
         self.plot.setLabel("left", "y")
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.showGrid(x=True, y=True, alpha=0.18)
         layout.addWidget(self.plot_widget, 1)
         layout.addWidget(self.playback_widget, 0)
         self.plot.vb.sigResized.connect(self._notify_alignment_changed)
@@ -1209,7 +1197,6 @@ class FilamentInverseRow(QWidget):
         self.curves = {}
         curve_specs = (
             ("truth", TRUTH_COLOR, 5.0, 180, Qt.PenStyle.DashLine),
-            ("guess", GUESS_COLOR, 2.0, 255, Qt.PenStyle.DashLine),
             ("inferred", INFERRED_COLOR, 2.5, 190, Qt.PenStyle.SolidLine),
         )
         for role, color, width, alpha, style in curve_specs:
@@ -1225,7 +1212,6 @@ class FilamentInverseRow(QWidget):
             curve._trace_role = "standard"
             self.curves[role] = curve
         self.truth_curve = self.curves["truth"]
-        self.guess_curve = self.curves["guess"]
         self.inferred_curve = self.curves["inferred"]
         self.legend = self.plot.addLegend(
             offset=(8, 8),
@@ -1234,7 +1220,6 @@ class FilamentInverseRow(QWidget):
             labelTextColor=TEXT,
         )
         self.legend.addItem(self.truth_curve, "Truth")
-        self.legend.addItem(self.guess_curve, "Guess")
         self.legend.addItem(self.inferred_curve, "Inferred")
 
     # -- trace installation / geometry -----------------------------------
@@ -1279,11 +1264,15 @@ class FilamentInverseRow(QWidget):
 
     def _full_trace_bounds(self, log_x: bool = False, log_y: bool = False):
         series = []
-        for role in self.curves:
-            trace = self.traces.get(role)
-            if role == "inferred" and self._iterations_enabled():
-                if self._iteration_trace is not None:
-                    trace = self._iteration_trace
+        seen = set()
+        traces = list(self.traces.values()) + list(
+            self._iteration_traces.values()
+        )
+        for trace in traces:
+            marker = id(trace)
+            if marker in seen:
+                continue
+            seen.add(marker)
             coordinates = trace_all_frame_coordinates(trace)
             if coordinates is not None:
                 series.append(coordinates)
@@ -1355,6 +1344,8 @@ class FilamentInverseRow(QWidget):
         if trace is None:
             return
         role = str(role)
+        if role not in self.curves:
+            return
         self.traces[role] = trace
         if role == "inferred" and self.has_iteration_trajectory:
             self._iteration_traces[self.iteration_max] = trace
@@ -1371,7 +1362,7 @@ class FilamentInverseRow(QWidget):
         self.traces = {
             str(role): trace
             for role, trace in dict(traces or {}).items()
-            if trace is not None
+            if trace is not None and str(role) in self.curves
         }
         self._iteration_traces = {}
         self._iteration_pending.clear()
@@ -1389,7 +1380,7 @@ class FilamentInverseRow(QWidget):
         self._notify_alignment_changed()
 
     def _primary_trace(self):
-        for role in ("truth", "inferred", "guess"):
+        for role in ("truth", "inferred"):
             trace = self.traces.get(role)
             if trace is not None:
                 return trace
@@ -1597,7 +1588,6 @@ class FilamentInverseRow(QWidget):
         if iteration == self.iteration:
             self._use_inferred_trace(trace)
             self._render_frame()
-            self._apply_full_trace_autozoom()
         self._update_iteration_label()
         self._sync_play_buttons()
 
@@ -1682,7 +1672,6 @@ class FilamentInverseRow(QWidget):
             self._ensure_iteration_trace(iteration)
         self._update_iteration_label()
         self._render_frame()
-        self._apply_full_trace_autozoom()
         self._sync_play_buttons()
 
     def set_frame(self, frame: int) -> None:
@@ -2149,7 +2138,7 @@ class FilamentInverseViewController:
             label = str(descriptor["label"])
             ext = descriptor["ext_params"]
             sim = descriptor["sim_params"]
-            for role in ("truth", "guess", "inferred"):
+            for role in ("truth", "inferred"):
                 state = reconstruct_state(
                     self.host,
                     self.entries,

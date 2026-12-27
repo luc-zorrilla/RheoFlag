@@ -1501,13 +1501,12 @@ class FilamentInversePlugin:
             "key": "filament",
             "label": "Filament",
             "context": (
-                "One pass at a time with truth, initial guess and "
-                "inferred traces."
+                "One pass at a time with truth and inferred traces."
             ),
             "tooltip": (
-                "Inspect one pass at a time: compare truth, initial-guess "
-                "and inferred filament traces, play iterations, and step "
-                "through time for dynamic passes."
+                "Inspect one pass at a time: compare truth and inferred "
+                "filament traces, play iterations, and step through time "
+                "for dynamic passes."
             ),
         }]
 

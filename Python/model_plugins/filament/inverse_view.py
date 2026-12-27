@@ -1,8 +1,8 @@
-"""Filament-specific inverse plot view: pass playback and snapshots.
+"""Filament-specific inverse plot view: pass playback and iteration traces.
 
 The generic inverse shell owns the view dropdown, lazy plugin-view lifecycle
 and plot stack.  This module supplies the Filament view widget/controller.  It
-also keeps the eligibility, trajectory-state and snapshot-request helpers
+also keeps the eligibility, trajectory-state and simulation-request helpers
 small and self-contained so the backend contract stays easy to test.
 """
 
@@ -19,15 +19,13 @@ import pyqtgraph as pg
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
-    QSpinBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -35,8 +33,6 @@ from PySide6.QtWidgets import (
 
 from gui_common.plot_alignment import align_plot_axes
 from gui_common.theme import (
-    AXIS_COLOR,
-    BLUE,
     BORDER,
     MUTED,
     PLOT_BG,
@@ -45,61 +41,17 @@ from gui_common.theme import (
     SURFACE,
     TEXT,
 )
-from gui_common.ui import NoWheelComboBox, pause_icon, play_icon
+from gui_common.ui import pause_icon, play_icon
 from gui_common.workers import BackendJobController
 from model_plugins.filament.adapter import FILAMENT_SNAPSHOT_BACKEND_ENTRY
 
 TRUTH_COLOR = "#FFFFFF"
 GUESS_COLOR = SKY
 INFERRED_COLOR = PURPLE
-# Iteration overlays progress from blue through violet to pink.  Ground truth
-# uses a thick white trace, while the initial guess uses a pre-iteration sky
-# blue matching the iteration-colour family.
-SNAPSHOT_GRADIENT = (
-    BLUE,
-    "#4D7CFF",
-    "#A65CFF",
-    "#D65CFF",
-    "#FF4FBD",
-)
-SNAPSHOT_COLOR = SNAPSHOT_GRADIENT[0]
-
-
-def snapshot_gradient_color(index: int, count: int) -> str:
-    """Return an evenly spaced colour from the iteration-overlay gradient."""
-    count = max(1, int(count))
-    index = max(0, min(int(index), count - 1))
-    if count == 1:
-        position = 0.0
-    else:
-        position = index / float(count - 1)
-    stops = SNAPSHOT_GRADIENT
-    scaled = position * (len(stops) - 1)
-    lower = min(int(math.floor(scaled)), len(stops) - 1)
-    upper = min(lower + 1, len(stops) - 1)
-    frac = scaled - lower
-    start = QColor(stops[lower])
-    end = QColor(stops[upper])
-    color = QColor(
-        round(start.red() + (end.red() - start.red()) * frac),
-        round(start.green() + (end.green() - start.green()) * frac),
-        round(start.blue() + (end.blue() - start.blue()) * frac),
-    )
-    return color.name()
-
-
-def snapshot_iteration(key) -> int | None:
-    """Extract the iteration index from a snapshot cache key."""
-    if not isinstance(key, (tuple, list)) or len(key) < 5:
-        return None
-    try:
-        return int(key[4])
-    except (TypeError, ValueError):
-        return None
 
 
 # ---------------------------------------------------------------------------
-# Pure helpers: eligibility, state reconstruction and snapshot payloads
+# Pure helpers: eligibility, state reconstruction and simulation payloads
 # ---------------------------------------------------------------------------
 def json_safe(value: Any):
     """Recursively convert NumPy containers/scalars into JSON-safe values."""
@@ -1078,7 +1030,7 @@ def _invoke_job_runner(runner, payload):
 # Row widget: one filament pass plot with independent playback
 # ---------------------------------------------------------------------------
 class FilamentInverseRow(QWidget):
-    """One pass row with its own plot, play/pause, slider and time label."""
+    """One pass row with independent time and iteration playback controls."""
 
     def __init__(self, descriptor: dict, parent=None):
         super().__init__(parent)
@@ -1089,12 +1041,23 @@ class FilamentInverseRow(QWidget):
         self.traces: dict[str, Any] = {}
         self.frame = 0
         self.frame_max = 0
+        try:
+            raw_iteration = int(self.descriptor.get("max_iteration", -1))
+        except (TypeError, ValueError):
+            raw_iteration = -1
+        self.has_iteration_trajectory = raw_iteration >= 0
+        self.iteration_max = (
+            max(0, raw_iteration) if self.has_iteration_trajectory else 0
+        )
+        self.iteration = self.iteration_max
         self.playing = False
         self.static = True
-        self.snapshot_curves: list = []
-        self._snapshot_records: list[dict] = []
+        self._iteration_traces: dict[int, Any] = {}
+        self._iteration_pending: set[int] = set()
+        self._iteration_errors: dict[int, str] = {}
+        self._iteration_trace = None
+        self._iteration_callback = None
         self._alignment_callback = None
-        self._skip_initial_timeout = False
 
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
@@ -1115,31 +1078,67 @@ class FilamentInverseRow(QWidget):
 
         self.playback_widget = QWidget(self)
         self.playback_widget.setObjectName("filamentPlaybackControls")
-        playback = QHBoxLayout(self.playback_widget)
+        playback = QGridLayout(self.playback_widget)
         playback.setContentsMargins(0, 0, 0, 0)
-        playback.setSpacing(4)
+        playback.setHorizontalSpacing(6)
+        playback.setVerticalSpacing(2)
+        playback.setColumnStretch(1, 1)
 
-        self.play_button = QToolButton()
-        self.play_button.setFixedSize(32, 26)
-        self.play_button.setIconSize(QSize(18, 18))
-        self.play_button.setIcon(play_icon())
-        self.play_button.setEnabled(False)
-        self.play_button.setToolTip("Play/pause playback")
-        self.play_button.clicked.connect(self.toggle_play)
-        self.play_pause_button = self.play_button
-        playback.addWidget(self.play_button)
+        self.iteration_caption = QLabel("Iteration")
+        self.iteration_caption.setMinimumWidth(58)
+        self.iteration_caption.setStyleSheet(f"color: {MUTED};")
+        playback.addWidget(self.iteration_caption, 0, 0)
+
+        self.iteration_slider = QSlider(Qt.Orientation.Horizontal)
+        self.iteration_slider.setRange(0, 0)
+        self.iteration_slider.setValue(0)
+        self.iteration_slider.setEnabled(False)
+        self.iteration_slider.valueChanged.connect(
+            self._on_iteration_slider_changed
+        )
+        playback.addWidget(self.iteration_slider, 0, 1)
+
+        self.iteration_value_label = QLabel("k = -")
+        self.iteration_value_label.setMinimumWidth(145)
+        self.iteration_value_label.setStyleSheet(f"color: {MUTED};")
+        playback.addWidget(self.iteration_value_label, 0, 2)
+
+        self.iteration_play_button = QToolButton()
+        self.iteration_play_button.setFixedSize(32, 26)
+        self.iteration_play_button.setIconSize(QSize(18, 18))
+        self.iteration_play_button.setIcon(play_icon())
+        self.iteration_play_button.setEnabled(False)
+        self.iteration_play_button.setToolTip("Play iteration playback")
+        self.iteration_play_button.clicked.connect(self.toggle_play)
+        playback.addWidget(self.iteration_play_button, 0, 3)
+
+        self.time_caption = QLabel("Time")
+        self.time_caption.setMinimumWidth(58)
+        self.time_caption.setStyleSheet(f"color: {MUTED};")
+        playback.addWidget(self.time_caption, 1, 0)
 
         self.frame_slider = QSlider(Qt.Orientation.Horizontal)
         self.frame_slider.setRange(0, 0)
         self.frame_slider.setEnabled(False)
         self.frame_slider.valueChanged.connect(self._on_slider_changed)
         self.slider = self.frame_slider
-        playback.addWidget(self.frame_slider, 1)
+        playback.addWidget(self.frame_slider, 1, 1)
 
         self.time_label = QLabel("t = -")
-        self.time_label.setMinimumWidth(110)
+        self.time_label.setMinimumWidth(145)
         self.time_label.setStyleSheet(f"color: {MUTED};")
-        playback.addWidget(self.time_label)
+        playback.addWidget(self.time_label, 1, 2)
+
+        self.time_play_button = QToolButton()
+        self.time_play_button.setFixedSize(32, 26)
+        self.time_play_button.setIconSize(QSize(18, 18))
+        self.time_play_button.setIcon(play_icon())
+        self.time_play_button.setEnabled(False)
+        self.time_play_button.setToolTip("Play time playback")
+        self.time_play_button.clicked.connect(self.toggle_play)
+        self.play_button = self.time_play_button
+        self.play_pause_button = self.time_play_button
+        playback.addWidget(self.time_play_button, 1, 3)
 
         self.playback_widget.setVisible(False)
 
@@ -1200,6 +1199,9 @@ class FilamentInverseRow(QWidget):
     def set_alignment_callback(self, callback) -> None:
         self._alignment_callback = callback
 
+    def set_iteration_callback(self, callback) -> None:
+        self._iteration_callback = callback
+
     def _notify_alignment_changed(self, *_args) -> None:
         callback = getattr(self, "_alignment_callback", None)
         if callable(callback):
@@ -1215,18 +1217,34 @@ class FilamentInverseRow(QWidget):
     def set_role_trace(self, role: str, trace) -> None:
         if trace is None:
             return
-        self.traces[str(role)] = trace
+        role = str(role)
+        self.traces[role] = trace
+        if role == "inferred" and self.has_iteration_trajectory:
+            self._iteration_traces[self.iteration_max] = trace
+            if self.iteration == self.iteration_max or self._iteration_trace is None:
+                self._iteration_trace = trace
         self._configure_playback()
         self._render_frame()
         self._notify_alignment_changed()
 
     def set_traces(self, traces: dict) -> None:
         self.anim_timer.stop()
+        self.playing = False
         self.traces = {
             str(role): trace
             for role, trace in dict(traces or {}).items()
             if trace is not None
         }
+        self._iteration_traces = {}
+        self._iteration_pending.clear()
+        self._iteration_errors.clear()
+        self._iteration_trace = None
+        if self.has_iteration_trajectory:
+            self.iteration = self.iteration_max
+            inferred = self.traces.get("inferred")
+            if inferred is not None:
+                self._iteration_traces[self.iteration_max] = inferred
+                self._iteration_trace = inferred
         self._configure_playback()
         self._render_frame()
         self._notify_alignment_changed()
@@ -1241,6 +1259,19 @@ class FilamentInverseRow(QWidget):
                 return trace
         return None
 
+    def _iterations_enabled(self) -> bool:
+        return bool(self.has_iteration_trajectory and self.iteration_max > 0)
+
+    def _current_iteration_ready(self) -> bool:
+        if not self._iterations_enabled():
+            return True
+        return self.iteration in self._iteration_traces
+
+    def _active_axis_range(self) -> int:
+        if self.static:
+            return self.iteration_max if self._iterations_enabled() else 0
+        return self.frame_max
+
     def _configure_playback(self) -> None:
         counts = [
             trace_frame_count(trace) for trace in self.traces.values()
@@ -1254,49 +1285,79 @@ class FilamentInverseRow(QWidget):
             if trace is not None
         )
         self.static = not any_dynamic
-        self.playback_widget.setVisible(not self.static)
-        if self.static:
-            self.frame_max = 0
-            self.frame = 0
-            self.playing = False
-            self.anim_timer.stop()
-            self.play_button.setEnabled(False)
-            self.play_button.setIcon(play_icon())
-            self.play_button.setToolTip("Static trace has a single frame")
-            self.frame_slider.blockSignals(True)
-            try:
-                self.frame_slider.setRange(0, 0)
-                self.frame_slider.setValue(0)
-                self.frame_slider.setEnabled(False)
-            finally:
-                self.frame_slider.blockSignals(False)
-        else:
-            self.frame_max = max(0, max_count - 1)
-            self.frame = min(max(0, self.frame), self.frame_max)
-            self.playing = False
-            self._skip_initial_timeout = False
-            self.anim_timer.stop()
-            self.play_button.setEnabled(True)
-            self.frame_slider.blockSignals(True)
-            try:
-                self.frame_slider.setRange(0, self.frame_max)
-                self.frame_slider.setValue(self.frame)
-                self.frame_slider.setEnabled(True)
-            finally:
-                self.frame_slider.blockSignals(False)
-        self._sync_play_button()
-        self._update_time_label()
+        self.frame_max = max(0, max_count - 1)
+        self.frame = min(max(0, self.frame), self.frame_max)
+        self.iteration = min(max(0, self.iteration), self.iteration_max)
+        self.playing = False
+        self.anim_timer.stop()
 
-    def _sync_play_button(self) -> None:
-        if self.static:
-            self.play_button.setIcon(play_icon())
-            return
+        show_iterations = self._iterations_enabled()
+        show_time = not self.static
+        self.playback_widget.setVisible(show_iterations or show_time)
+
+        for widget in (
+            self.iteration_caption,
+            self.iteration_slider,
+            self.iteration_value_label,
+        ):
+            widget.setVisible(show_iterations)
+        self.iteration_play_button.setVisible(show_iterations and self.static)
+        for widget in (
+            self.time_caption,
+            self.frame_slider,
+            self.time_label,
+            self.time_play_button,
+        ):
+            widget.setVisible(show_time)
+
+        self.iteration_slider.blockSignals(True)
+        try:
+            self.iteration_slider.setRange(0, self.iteration_max)
+            self.iteration_slider.setValue(self.iteration)
+            self.iteration_slider.setEnabled(show_iterations)
+        finally:
+            self.iteration_slider.blockSignals(False)
+
+        self.frame_slider.blockSignals(True)
+        try:
+            self.frame_slider.setRange(0, self.frame_max)
+            self.frame_slider.setValue(self.frame)
+            self.frame_slider.setEnabled(show_time and self.frame_max > 0)
+        finally:
+            self.frame_slider.blockSignals(False)
+
+        if show_iterations:
+            trace = self._iteration_traces.get(self.iteration)
+            if trace is not None:
+                self._iteration_trace = trace
+            elif self._iteration_trace is None:
+                self._iteration_trace = self.traces.get("inferred")
+            if self.iteration not in self._iteration_traces:
+                self._ensure_iteration_trace(self.iteration)
+        self._update_iteration_label()
+        self._update_time_label()
+        self._sync_play_buttons()
+
+    def _play_button_tooltip(self) -> str:
         if self.playing:
-            self.play_button.setIcon(pause_icon())
-            self.play_button.setToolTip("Pause playback")
-        else:
-            self.play_button.setIcon(play_icon())
-            self.play_button.setToolTip("Play playback")
+            return "Pause playback"
+        if self.static:
+            return "Play iteration playback"
+        return "Play time playback"
+
+    def _sync_play_buttons(self) -> None:
+        active_range = self._active_axis_range()
+        can_play = active_range > 0 and (
+            self.playing or self._current_iteration_ready()
+        )
+        icon = pause_icon() if self.playing else play_icon()
+        tooltip = self._play_button_tooltip()
+        self.iteration_play_button.setIcon(icon)
+        self.time_play_button.setIcon(icon)
+        self.iteration_play_button.setToolTip(tooltip)
+        self.time_play_button.setToolTip(tooltip)
+        self.iteration_play_button.setEnabled(self.static and can_play)
+        self.time_play_button.setEnabled((not self.static) and can_play)
 
     def _time_at(self, index: int) -> float:
         primary = self._primary_trace()
@@ -1310,15 +1371,119 @@ class FilamentInverseRow(QWidget):
     def _update_time_label(self) -> None:
         self.time_label.setText(f"t = {self._time_at(self.frame):.4g}")
 
+    def _update_iteration_label(self) -> None:
+        if not self._iterations_enabled():
+            self.iteration_value_label.setText("")
+            self.iteration_value_label.setToolTip("")
+            return
+        text = f"k = {self.iteration} / {self.iteration_max}"
+        tooltip = ""
+        if self.iteration not in self._iteration_traces:
+            error = self._iteration_errors.get(self.iteration)
+            if error:
+                text += " (failed)"
+                tooltip = error
+            elif self.iteration in self._iteration_pending:
+                text += " (loading…)"
+                tooltip = f"Simulating iteration {self.iteration}…"
+        self.iteration_value_label.setText(text)
+        self.iteration_value_label.setToolTip(tooltip)
+
+    # -- iteration traces ------------------------------------------------
+    def _ensure_iteration_trace(self, iteration: int) -> None:
+        if not self._iterations_enabled():
+            return
+        iteration = int(iteration)
+        if (
+            iteration in self._iteration_traces
+            or iteration in self._iteration_pending
+        ):
+            return
+        callback = self._iteration_callback
+        if not callable(callback):
+            self._iteration_errors[iteration] = (
+                "Iteration traces are unavailable."
+            )
+            return
+        self._iteration_pending.add(iteration)
+        self._iteration_errors.pop(iteration, None)
+        try:
+            trace = callback(iteration)
+        except Exception as exc:
+            self._iteration_pending.discard(iteration)
+            self._iteration_errors[iteration] = (
+                f"{type(exc).__name__}: {exc}"
+            )
+            return
+        if trace is not None:
+            self.set_iteration_trace(iteration, trace)
+
+    def _use_inferred_trace(self, trace) -> None:
+        old_trace = self._iteration_trace
+        target_time = None
+        if not self.static and old_trace is not None and old_trace is not trace:
+            target_time = trace_time_value(old_trace, self.frame)
+        self._iteration_trace = trace
+        if target_time is None or not math.isfinite(target_time):
+            return
+        times = trace_time_array(trace)
+        finite = np.isfinite(times)
+        if times.size == 0 or not finite.any():
+            return
+        differences = np.where(finite, np.abs(times - target_time), np.inf)
+        index = int(np.argmin(differences))
+        index = max(0, min(index, self.frame_max, times.size - 1))
+        if index != self.frame:
+            self.frame = index
+            self.frame_slider.blockSignals(True)
+            try:
+                self.frame_slider.setValue(index)
+            finally:
+                self.frame_slider.blockSignals(False)
+            self._update_time_label()
+
+    def set_iteration_trace(self, iteration: int, trace) -> None:
+        if trace is None:
+            return
+        try:
+            iteration = int(iteration)
+        except (TypeError, ValueError):
+            return
+        self._iteration_traces[iteration] = trace
+        self._iteration_pending.discard(iteration)
+        self._iteration_errors.pop(iteration, None)
+        if iteration == self.iteration:
+            self._use_inferred_trace(trace)
+            self._render_frame()
+        self._update_iteration_label()
+        self._sync_play_buttons()
+
+    def set_iteration_error(self, iteration: int, message: str) -> None:
+        try:
+            iteration = int(iteration)
+        except (TypeError, ValueError):
+            return
+        self._iteration_pending.discard(iteration)
+        self._iteration_errors[iteration] = str(message or "Unknown error")
+        if iteration == self.iteration:
+            if self.playing:
+                self.pause()
+            self._update_iteration_label()
+            self._sync_play_buttons()
+
     # -- playback --------------------------------------------------------
     def pause(self) -> None:
         self.playing = False
-        self._skip_initial_timeout = False
         self.anim_timer.stop()
-        self._sync_play_button()
+        self._sync_play_buttons()
 
     def toggle_play(self) -> None:
-        if self.static or self.frame_max <= 0:
+        if self._active_axis_range() <= 0:
+            return
+        if not self.playing and not self._current_iteration_ready():
+            self._ensure_iteration_trace(self.iteration)
+            self._update_iteration_label()
+            self._sync_play_buttons()
             return
         self.playing = not self.playing
         if self.playing:
@@ -1326,30 +1491,55 @@ class FilamentInverseRow(QWidget):
                 self.anim_timer.start()
         else:
             self.anim_timer.stop()
-        self._sync_play_button()
+        self._sync_play_buttons()
 
     def _advance(self) -> None:
-        if self.static or self.frame_max <= 0:
-            return
         if not self.playing:
             return
-        if getattr(self, "_skip_initial_timeout", False):
-            # Keep the first frame visible for a full interval after initial
-            # layout rather than advancing while the view is still settling.
-            self._skip_initial_timeout = False
-            try:
-                if self.sender() is self.anim_timer:
-                    return
-            except Exception:
-                pass
+        if self._active_axis_range() <= 0:
+            self.pause()
+            return
+        if not self._current_iteration_ready():
+            if self.iteration in self._iteration_errors:
+                self.pause()
+            return
+        if self.static:
+            next_iteration = (self.iteration + 1) % (self.iteration_max + 1)
+            self.set_iteration(next_iteration)
+            return
         next_frame = (self.frame + 1) % (self.frame_max + 1)
         if self.frame_slider.value() == next_frame:
             self._set_frame(next_frame)
         else:
             self.frame_slider.setValue(next_frame)
 
+    def _on_iteration_slider_changed(self, value: int) -> None:
+        self.set_iteration(int(value))
+
     def _on_slider_changed(self, value: int) -> None:
         self._set_frame(int(value))
+
+    def set_iteration(self, iteration: int) -> None:
+        try:
+            iteration = int(iteration)
+        except (TypeError, ValueError):
+            iteration = 0
+        iteration = max(0, min(iteration, int(self.iteration_max)))
+        if self.iteration_slider.value() != iteration:
+            self.iteration_slider.blockSignals(True)
+            try:
+                self.iteration_slider.setValue(iteration)
+            finally:
+                self.iteration_slider.blockSignals(False)
+        self.iteration = iteration
+        trace = self._iteration_traces.get(iteration)
+        if trace is not None:
+            self._use_inferred_trace(trace)
+        else:
+            self._ensure_iteration_trace(iteration)
+        self._update_iteration_label()
+        self._render_frame()
+        self._sync_play_buttons()
 
     def set_frame(self, frame: int) -> None:
         try:
@@ -1371,132 +1561,30 @@ class FilamentInverseRow(QWidget):
         self._render_frame()
 
     def _render_frame(self) -> None:
+        inferred_trace = self._iteration_trace
         for role, trace in self.traces.items():
             curve = self.curves.get(role)
             if curve is None:
                 continue
+            if role == "inferred" and self._iterations_enabled():
+                if inferred_trace is not None:
+                    trace = inferred_trace
             nodes = trace_frame_nodes(trace, self.frame)
             if nodes.size and nodes.ndim == 2 and nodes.shape[1] >= 2:
                 curve.setData(nodes[:, 0], nodes[:, 1])
             else:
                 curve.setData([], [])
-        for record in list(self._snapshot_records):
-            curve = record.get("curve")
-            trace = record.get("trace")
-            if curve is None or trace is None:
-                continue
-            count = trace_frame_count(trace)
-            idx = self.frame
-            if count > 0:
-                idx = min(idx, count - 1)
-            nodes = trace_frame_nodes(trace, idx)
-            if nodes.size and nodes.ndim == 2 and nodes.shape[1] >= 2:
-                curve.setData(nodes[:, 0], nodes[:, 1])
-            else:
-                curve.setData([], [])
-
-    # -- snapshot overlays ----------------------------------------------
-    def _refresh_snapshot_colors(self) -> None:
-        indexed = list(enumerate(self._snapshot_records))
-
-        def sort_key(item):
-            order, record = item
-            iteration = snapshot_iteration(record.get("key"))
-            if iteration is None:
-                return (1, order, order)
-            return (0, iteration, order)
-
-        ordered = sorted(indexed, key=sort_key)
-        count = len(ordered)
-        for color_index, (_order, record) in enumerate(ordered):
-            color = snapshot_gradient_color(color_index, count)
-            record["color"] = color
-            curve = record.get("curve")
-            if curve is not None:
-                curve.setPen(pg.mkPen(color, width=2.0))
-
-    def snapshot_overlay_for(self, key):
-        for record in self._snapshot_records:
-            if record.get("key") == key:
-                return record.get("curve")
-        return None
-
-    def add_snapshot_overlay(self, key, trace, name="snapshot"):
-        if trace is None:
-            return None
-        existing = self.snapshot_overlay_for(key)
-        if existing is not None:
-            for record in self._snapshot_records:
-                if record.get("key") == key:
-                    record["trace"] = trace
-            self._render_frame()
-            self._notify_alignment_changed()
-            return existing
-        color = snapshot_gradient_color(len(self._snapshot_records), 1)
-        curve = self.plot.plot(
-            [],
-            [],
-            pen=pg.mkPen(color, width=2.0),
-        )
-        curve._trace_role = "standard"
-        curve._snapshot_key = key
-        self._snapshot_records.append({
-            "key": key,
-            "trace": trace,
-            "curve": curve,
-            "color": color,
-        })
-        self.snapshot_curves.append(curve)
-        self._refresh_snapshot_colors()
-        self._render_frame()
-        self._notify_alignment_changed()
-        return curve
-
-    def remove_snapshot_overlay(self, key) -> None:
-        keep = []
-        removed = []
-        for record in self._snapshot_records:
-            if record.get("key") == key:
-                removed.append(record)
-            else:
-                keep.append(record)
-        for record in removed:
-            curve = record.get("curve")
-            if curve is not None:
-                try:
-                    self.plot.removeItem(curve)
-                except Exception:
-                    pass
-                if curve in self.snapshot_curves:
-                    self.snapshot_curves.remove(curve)
-        self._snapshot_records = keep
-        if removed:
-            self._refresh_snapshot_colors()
-            self._notify_alignment_changed()
-
-    def clear_snapshot_overlays(self) -> None:
-        had_records = bool(self._snapshot_records)
-        for record in list(self._snapshot_records):
-            curve = record.get("curve")
-            if curve is not None:
-                try:
-                    self.plot.removeItem(curve)
-                except Exception:
-                    pass
-        self._snapshot_records = []
-        self.snapshot_curves = []
-        if had_records:
-            self._notify_alignment_changed()
 
     def shutdown(self) -> None:
         self.anim_timer.stop()
         self._alignment_callback = None
-        self._snapshot_records = []
-        self.snapshot_curves = []
+        self._iteration_callback = None
+        self._iteration_pending.clear()
+        self._iteration_errors.clear()
 
 
 # ---------------------------------------------------------------------------
-# Controller: rows, base trace jobs and queued snapshots
+# Controller: rows, base traces and queued iteration traces
 # ---------------------------------------------------------------------------
 class FilamentInverseViewController:
     """Lazy-created plugin view controller for the Filament inverse view."""
@@ -1510,13 +1598,11 @@ class FilamentInverseViewController:
         self.entries: list[dict] = []
         self.rows: list[FilamentInverseRow] = []
         self.row_widgets = self.rows
-        self.snapshot_cache: dict = {}
-        self._snapshot_cache = self.snapshot_cache
-        self._snapshot_overlays: dict = {}
-        self._snapshot_pending: set = set()
-        self._snapshot_queue: deque = deque()
-        self._snapshot_inflight = None
-        self._snapshot_generation = 0
+        self.iteration_cache: dict = {}
+        self._trace_pending: dict = {}
+        self._trace_queue: deque = deque()
+        self._trace_inflight = None
+        self._trace_generation = 0
         self._base_generation = 0
         self._base_inflight = None
         self._base_job_map: dict = {}
@@ -1529,52 +1615,6 @@ class FilamentInverseViewController:
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
-        snapshot_bar = QHBoxLayout()
-        snapshot_bar.setContentsMargins(0, 0, 0, 0)
-        snapshot_bar.setSpacing(6)
-        self.snapshot_label = QLabel("Snapshot:")
-        snapshot_bar.addWidget(self.snapshot_label)
-        self.snapshot_pass_label = QLabel("Pass:")
-        snapshot_bar.addWidget(self.snapshot_pass_label)
-        self.snapshot_pass_combo = NoWheelComboBox()
-        self.snapshot_pass_combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToContents
-        )
-        self.snapshot_pass_combo.currentIndexChanged.connect(
-            self._on_snapshot_pass_changed
-        )
-        self.pass_combo = self.snapshot_pass_combo
-        snapshot_bar.addWidget(self.snapshot_pass_combo)
-        self.snapshot_iteration_label = QLabel("Iteration k:")
-        snapshot_bar.addWidget(self.snapshot_iteration_label)
-        self.snapshot_iteration_spin = QSpinBox()
-        self.snapshot_iteration_spin.setRange(0, 0)
-        self.snapshot_iteration_spin.setValue(0)
-        self.snapshot_iteration_spin.setToolTip(
-            "0-based optimizer iteration, matching the Inference steps x-axis."
-        )
-        self.iteration_spin = self.snapshot_iteration_spin
-        self.snapshot_k_spin = self.snapshot_iteration_spin
-        snapshot_bar.addWidget(self.snapshot_iteration_spin)
-        self.snapshot_add_button = QPushButton("Add")
-        self.snapshot_add_button.clicked.connect(
-            self._on_add_snapshot_clicked
-        )
-        self.add_snapshot_button = self.snapshot_add_button
-        snapshot_bar.addWidget(self.snapshot_add_button)
-        self.snapshot_clear_button = QPushButton("Clear")
-        self.snapshot_clear_button.clicked.connect(
-            self._on_clear_snapshots_clicked
-        )
-        self.clear_snapshots_button = self.snapshot_clear_button
-        snapshot_bar.addWidget(self.snapshot_clear_button)
-        self.snapshot_status_label = QLabel("")
-        self.snapshot_status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.snapshot_status_label.setStyleSheet(f"color: {MUTED};")
-        self.status_label = self.snapshot_status_label
-        snapshot_bar.addWidget(self.snapshot_status_label, 1)
-        layout.addLayout(snapshot_bar)
-
         self.rows_scroll = QScrollArea()
         self.rows_scroll.setWidgetResizable(True)
         self.rows_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1585,13 +1625,18 @@ class FilamentInverseViewController:
         self.rows_scroll.setWidget(self.rows_container)
         layout.addWidget(self.rows_scroll, 1)
 
+        self.status_label = QLabel("")
+        self.status_label.setTextFormat(Qt.TextFormat.RichText)
+        self.status_label.setStyleSheet(f"color: {MUTED};")
+        self.status_label.setVisible(False)
+        layout.addWidget(self.status_label, 0)
+
         self._row_align_timer = QTimer(self.widget)
         self._row_align_timer.setSingleShot(True)
         self._row_align_timer.setInterval(0)
         self._row_align_timer.timeout.connect(self._align_row_plots)
 
         self._image_status = ""
-        self._set_snapshot_controls_enabled(False)
 
         entry = getattr(self.plugin, "snapshot_backend_entry", None) or getattr(
             self.plugin, "inverse_view_backend_entry", None
@@ -1603,21 +1648,18 @@ class FilamentInverseViewController:
         self.base_controller.finished.connect(self._on_base_finished)
         self.base_controller.failed.connect(self._on_base_failed)
         self.base_controller.cancelled.connect(self._on_base_cancelled)
-        self.snapshot_controller = BackendJobController(
+        self.trace_controller = BackendJobController(
             self._backend_entry, self.widget
         )
-        self.snapshot_controller.finished.connect(
-            self._on_snapshot_finished
-        )
-        self.snapshot_controller.failed.connect(self._on_snapshot_failed)
-        self.snapshot_controller.cancelled.connect(
-            self._on_snapshot_cancelled
-        )
+        self.trace_controller.finished.connect(self._on_trace_finished)
+        self.trace_controller.failed.connect(self._on_trace_failed)
+        self.trace_controller.cancelled.connect(self._on_trace_cancelled)
 
     # -- helper state ----------------------------------------------------
     def _set_status(self, text: str) -> None:
         self._image_status = str(text or "")
-        self.snapshot_status_label.setText(self._image_status)
+        self.status_label.setText(self._image_status)
+        self.status_label.setVisible(bool(self._image_status))
 
     def _schedule_row_alignment(self, *_args) -> None:
         timer = getattr(self, "_row_align_timer", None)
@@ -1642,54 +1684,6 @@ class FilamentInverseViewController:
         finally:
             self._aligning_rows = False
 
-    def _set_snapshot_controls_enabled(self, enabled: bool) -> None:
-        for widget in (
-            self.snapshot_pass_combo,
-            self.snapshot_iteration_spin,
-            self.snapshot_add_button,
-            self.snapshot_clear_button,
-        ):
-            widget.setEnabled(bool(enabled))
-
-    def _selected_row_index(self):
-        data = self.snapshot_pass_combo.currentData()
-        if data is None:
-            return None
-        try:
-            idx = int(data)
-        except (TypeError, ValueError):
-            return None
-        if 0 <= idx < len(self.rows):
-            return idx
-        return None
-
-    def _selected_row(self):
-        idx = self._selected_row_index()
-        if idx is None:
-            return None
-        return self.rows[idx]
-
-    def _on_snapshot_pass_changed(self, *_args) -> None:
-        idx = self._selected_row_index()
-        if idx is None:
-            self.snapshot_iteration_spin.setRange(0, 0)
-            return
-        descriptor = self._descriptors[idx] if idx < len(
-            self._descriptors
-        ) else {}
-        max_k = int(descriptor.get("max_iteration", -1))
-        maximum = max(0, max_k)
-        current = self.snapshot_iteration_spin.value()
-        self.snapshot_iteration_spin.blockSignals(True)
-        try:
-            self.snapshot_iteration_spin.setRange(0, maximum)
-            if max_k >= 0:
-                self.snapshot_iteration_spin.setValue(min(current, maximum))
-            else:
-                self.snapshot_iteration_spin.setValue(0)
-        finally:
-            self.snapshot_iteration_spin.blockSignals(False)
-
     # -- view lifecycle --------------------------------------------------
     def render(self, host, result=None):
         if host is not None:
@@ -1711,7 +1705,6 @@ class FilamentInverseViewController:
                 "Filament view requires one external/simulation condition "
                 "per pass."
             )
-            self._set_snapshot_controls_enabled(False)
             return
 
         self._rendered_result = result
@@ -1724,23 +1717,15 @@ class FilamentInverseViewController:
             row = FilamentInverseRow(
                 descriptor, parent=self.rows_container
             )
+            row_index = int(descriptor["row_index"])
             row.set_alignment_callback(self._schedule_row_alignment)
+            row.set_iteration_callback(
+                lambda iteration, idx=row_index: (
+                    self._request_iteration_trace(idx, iteration)
+                )
+            )
             self.rows.append(row)
             self.rows_layout.addWidget(row, 1)
-        self.snapshot_pass_combo.blockSignals(True)
-        try:
-            self.snapshot_pass_combo.clear()
-            for idx, descriptor in enumerate(self._descriptors):
-                self.snapshot_pass_combo.addItem(
-                    str(descriptor.get("label") or f"Pass {idx + 1}"),
-                    idx,
-                )
-            if self._descriptors:
-                self.snapshot_pass_combo.setCurrentIndex(0)
-        finally:
-            self.snapshot_pass_combo.blockSignals(False)
-        self._set_snapshot_controls_enabled(bool(self.rows))
-        self._on_snapshot_pass_changed()
         if not self.rows:
             return
         self._schedule_row_alignment()
@@ -1783,7 +1768,6 @@ class FilamentInverseViewController:
         self.entries = []
         self._clear_result_state()
         self._set_status("")
-        self._set_snapshot_controls_enabled(False)
 
     def shutdown(self):
         try:
@@ -1793,7 +1777,7 @@ class FilamentInverseViewController:
         self._clear_result_state()
         try:
             self.base_controller.shutdown()
-            self.snapshot_controller.shutdown()
+            self.trace_controller.shutdown()
         except Exception:
             pass
         for row in self.rows:
@@ -1808,14 +1792,13 @@ class FilamentInverseViewController:
         except Exception:
             pass
         self._base_generation += 1
-        self._snapshot_generation += 1
+        self._trace_generation += 1
         self._base_inflight = None
-        self._snapshot_inflight = None
+        self._trace_inflight = None
         self._base_job_map = {}
-        self._snapshot_queue.clear()
-        self._snapshot_pending.clear()
-        self._snapshot_overlays.clear()
-        self.snapshot_cache.clear()
+        self._trace_queue.clear()
+        self._trace_pending.clear()
+        self.iteration_cache.clear()
         for row in self.rows:
             try:
                 row.shutdown()
@@ -1829,11 +1812,6 @@ class FilamentInverseViewController:
         self.rows = []
         self.row_widgets = self.rows
         self._descriptors = []
-        self.snapshot_pass_combo.blockSignals(True)
-        try:
-            self.snapshot_pass_combo.clear()
-        finally:
-            self.snapshot_pass_combo.blockSignals(False)
 
     # -- base trace batch ------------------------------------------------
     def _base_jobs(self) -> list[dict]:
@@ -1963,8 +1941,21 @@ class FilamentInverseViewController:
                 continue
             per_row.setdefault(row_idx, {})[role] = trace
         for row_idx, roles in per_row.items():
-            if 0 <= row_idx < len(self.rows):
-                self.rows[row_idx].set_traces(roles)
+            if not (0 <= row_idx < len(self.rows)):
+                continue
+            row = self.rows[row_idx]
+            row.set_traces(roles)
+            if "inferred" in roles and row_idx < len(self._descriptors):
+                descriptor = self._descriptors[row_idx]
+                max_k = int(descriptor.get("max_iteration", -1))
+                if max_k >= 0:
+                    key = snapshot_cache_key(
+                        descriptor["entry"],
+                        max_k,
+                        ext_params=descriptor["ext_params"],
+                        sim_params=descriptor["sim_params"],
+                    )
+                    self.iteration_cache.setdefault(key, roles["inferred"])
         if errors:
             suffix = "" if len(errors) == 1 else "s"
             self._set_status(
@@ -1975,206 +1966,218 @@ class FilamentInverseViewController:
                 f"Loaded {len(self.rows)} pass row(s)."
             )
 
-    # -- snapshots -------------------------------------------------------
-    def _on_add_snapshot_clicked(self) -> None:
-        row_idx = self._selected_row_index()
-        if row_idx is None or not self._descriptors:
-            self._set_status("No pass selected for snapshot.")
-            return
-        descriptor = self._descriptors[row_idx]
+    # -- iteration traces ------------------------------------------------
+    def _iteration_job(self, row_index: int, iteration: int) -> dict | None:
+        if not (0 <= row_index < len(self._descriptors)):
+            return None
+        descriptor = self._descriptors[row_index]
+        state = reconstruct_state(
+            self.host,
+            self.entries,
+            row_index,
+            mode="snapshot",
+            k=iteration,
+        )
+        if state is None:
+            return None
+        return build_snapshot_payload(
+            state,
+            descriptor["ext_params"],
+            descriptor["sim_params"],
+            initial_kind=_host_initial_kind(self.host),
+            job_id=(
+                f"iteration:{descriptor['int_idx']}:"
+                f"{descriptor['pass_index']}:{iteration}"
+            ),
+            label=(
+                f"{descriptor['label']} \u00b7 iteration k={iteration}"
+            ),
+            row_index=row_index,
+            role="iteration",
+            k=iteration,
+            metadata={
+                "kind": "iteration",
+                "pass_name": descriptor["pass_name"],
+            },
+        )
+
+    def _request_iteration_trace(self, row_index: int, iteration: int):
+        if not (0 <= row_index < len(self.rows)):
+            return None
+        if not (0 <= row_index < len(self._descriptors)):
+            return None
+        try:
+            k = int(iteration)
+        except (TypeError, ValueError):
+            return None
+        descriptor = self._descriptors[row_index]
+        row = self.rows[row_index]
         max_k = int(descriptor.get("max_iteration", -1))
-        k = int(self.snapshot_iteration_spin.value())
-        if max_k < 0:
-            self._set_status("No visible trajectory for this pass.")
-            return
-        if k < 0 or k > max_k:
-            self._set_status(
-                f"Iteration {k} is outside the visible trajectory (0..{max_k})."
+        if max_k < 0 or k < 0 or k > max_k:
+            row.set_iteration_error(
+                k, f"No visible trajectory point at iteration {k}."
             )
-            return
+            return None
         key = snapshot_cache_key(
             descriptor["entry"],
             k,
             ext_params=descriptor["ext_params"],
             sim_params=descriptor["sim_params"],
         )
-        if key in self.snapshot_cache:
-            row = self.rows[row_idx]
-            if self._snapshot_overlays.get(key) is None:
-                curve = row.add_snapshot_overlay(
-                    key, self.snapshot_cache[key]
-                )
-                if curve is not None:
-                    self._snapshot_overlays[key] = (row, curve)
-            self._set_status(
-                f"Pass {descriptor['pass_name']}, iteration {k} (cached)."
+        cached = self.iteration_cache.get(key)
+        if cached is not None:
+            return cached
+        if key in self._trace_pending:
+            self._prioritize_trace_key(key)
+            return None
+        payload = self._iteration_job(row_index, k)
+        if payload is None:
+            row.set_iteration_error(
+                k, f"No visible trajectory point at iteration {k}."
             )
-            return
-        if key in self._snapshot_pending:
-            self._set_status(
-                f"Pass {descriptor['pass_name']}, iteration {k} pending..."
-            )
-            return
-        state = reconstruct_state(
-            self.host,
-            self.entries,
-            row_idx,
-            mode="snapshot",
-            k=k,
-        )
-        if state is None:
-            self._set_status(
-                f"No visible trajectory point at iteration {k}."
-            )
-            return
-        job = build_snapshot_payload(
-            state,
-            descriptor["ext_params"],
-            descriptor["sim_params"],
-            initial_kind=_host_initial_kind(self.host),
-            job_id=(
-                f"snapshot:{descriptor['int_idx']}:"
-                f"{descriptor['pass_index']}:{k}"
-            ),
-            label=(
-                f"{descriptor['label']} \u00b7 snapshot k={k}"
-            ),
-            row_index=row_idx,
-            role="snapshot",
-            k=k,
-            metadata={
-                "kind": "snapshot",
-                "pass_name": descriptor["pass_name"],
-            },
-        )
-        pending = {
+            return None
+        request = {
             "key": key,
-            "row_index": row_idx,
+            "row_index": row_index,
             "k": k,
-            "payload": job,
-            "token": self._snapshot_generation,
+            "payload": payload,
+            "token": self._trace_generation,
         }
-        self._snapshot_pending.add(key)
+        self._submit_trace_request(request, priority=True)
+        return None
+
+    def _submit_trace_request(self, request: dict, *, priority=False) -> None:
+        key = request["key"]
+        if key in self._trace_pending:
+            self._prioritize_trace_key(key)
+            return
+        self._trace_pending[key] = request
         runner = getattr(self.plugin, "inverse_view_job_runner", None)
         if callable(runner):
-            self._run_snapshot_sync(runner, pending)
+            self._run_trace_request_sync(runner, request)
             return
-        self._snapshot_queue.append(pending)
-        self._start_next_snapshot()
+        if priority:
+            self._trace_queue.appendleft(key)
+        else:
+            self._trace_queue.append(key)
+        self._start_next_trace_request()
 
-    def _run_snapshot_sync(self, runner, pending) -> None:
-        token = pending["token"]
-        key = pending["key"]
+    def _prioritize_trace_key(self, key) -> None:
+        if self._trace_inflight is not None and (
+            self._trace_inflight.get("key") == key
+        ):
+            return
         try:
-            raw = _invoke_job_runner(runner, pending["payload"])
+            self._trace_queue.remove(key)
+        except ValueError:
+            return
+        self._trace_queue.appendleft(key)
+
+    def _run_trace_request_sync(self, runner, request: dict) -> None:
+        token = request.get("token")
+        try:
+            raw = _invoke_job_runner(runner, request["payload"])
         except Exception as exc:
-            if token == self._snapshot_generation:
-                self._snapshot_pending.discard(key)
-                self._set_status(
-                    f"Snapshot failed: {type(exc).__name__}: {exc}"
+            if token == self._trace_generation:
+                self._finish_trace_request(
+                    request,
+                    error=f"{type(exc).__name__}: {exc}",
                 )
             return
-        if token != self._snapshot_generation:
+        if token != self._trace_generation:
             return
         result = _single_result(raw)
         if _is_error_item(result):
-            self._snapshot_pending.discard(key)
-            self._set_status(f"Snapshot failed: {_error_text(result)}")
+            self._finish_trace_request(
+                request, error=_error_text(result)
+            )
             return
         trace = _unwrap_trace_item(result)
         if not _looks_like_trace(trace):
-            self._snapshot_pending.discard(key)
-            self._set_status("Snapshot returned an invalid trace.")
+            self._finish_trace_request(
+                request, error="Invalid trace result."
+            )
             return
-        self._accept_snapshot(pending, trace)
+        self._finish_trace_request(request, trace=trace)
 
-    def _start_next_snapshot(self) -> None:
-        if self._snapshot_inflight is not None:
+    def _start_next_trace_request(self) -> None:
+        if self._trace_inflight is not None:
             return
-        while self._snapshot_queue:
-            pending = self._snapshot_queue.popleft()
-            if pending.get("token") != self._snapshot_generation:
+        while self._trace_queue:
+            key = self._trace_queue.popleft()
+            request = self._trace_pending.get(key)
+            if request is None:
                 continue
-            key = pending["key"]
-            if key not in self._snapshot_pending:
+            if request.get("token") != self._trace_generation:
                 continue
-            self._snapshot_inflight = pending
-            self.snapshot_controller.request_payload(pending["payload"])
+            self._trace_inflight = request
+            self.trace_controller.request_payload(request["payload"])
             return
 
-    def _on_snapshot_finished(self, seq, result) -> None:
-        pending = self._snapshot_inflight
-        self._snapshot_inflight = None
-        if pending is None:
-            self._start_next_snapshot()
-            return
-        token = pending.get("token")
-        key = pending.get("key")
-        if token == self._snapshot_generation:
+    def _on_trace_finished(self, seq, result) -> None:
+        request = self._trace_inflight
+        self._trace_inflight = None
+        if request is not None and (
+            request.get("token") == self._trace_generation
+        ):
             item = _single_result(result)
             if _is_error_item(item):
-                self._snapshot_pending.discard(key)
-                self._set_status(f"Snapshot failed: {_error_text(item)}")
+                self._finish_trace_request(
+                    request, error=_error_text(item)
+                )
             else:
                 trace = _unwrap_trace_item(item)
                 if _looks_like_trace(trace):
-                    self._accept_snapshot(pending, trace)
+                    self._finish_trace_request(request, trace=trace)
                 else:
-                    self._snapshot_pending.discard(key)
-                    self._set_status("Snapshot returned an invalid trace.")
-        self._start_next_snapshot()
+                    self._finish_trace_request(
+                        request, error="Invalid trace result."
+                    )
+        self._start_next_trace_request()
 
-    def _on_snapshot_failed(self, seq, message) -> None:
-        pending = self._snapshot_inflight
-        self._snapshot_inflight = None
-        if (
-            pending is not None
-            and pending.get("token") == self._snapshot_generation
+    def _on_trace_failed(self, seq, message) -> None:
+        request = self._trace_inflight
+        self._trace_inflight = None
+        if request is not None and (
+            request.get("token") == self._trace_generation
         ):
-            self._snapshot_pending.discard(pending.get("key"))
-            self._set_status(f"Snapshot failed: {message}")
-        self._start_next_snapshot()
+            self._finish_trace_request(request, error=str(message))
+        self._start_next_trace_request()
 
-    def _on_snapshot_cancelled(self, seq) -> None:
-        pending = self._snapshot_inflight
-        self._snapshot_inflight = None
-        if pending is not None:
-            self._snapshot_pending.discard(pending.get("key"))
-        self._start_next_snapshot()
+    def _on_trace_cancelled(self, seq) -> None:
+        request = self._trace_inflight
+        self._trace_inflight = None
+        if request is not None and (
+            request.get("token") == self._trace_generation
+        ):
+            self._finish_trace_request(request, error="Cancelled.")
+        self._start_next_trace_request()
 
-    def _accept_snapshot(self, pending: dict, trace) -> None:
-        key = pending["key"]
-        self._snapshot_pending.discard(key)
-        if pending.get("token") != self._snapshot_generation:
+    def _finish_trace_request(
+        self, request: dict, *, trace=None, error: str | None = None
+    ) -> None:
+        key = request.get("key")
+        if self._trace_pending.get(key) is request:
+            del self._trace_pending[key]
+        if self._trace_inflight is request:
+            self._trace_inflight = None
+        if request.get("token") != self._trace_generation:
             return
-        row_idx = int(pending.get("row_index", -1))
-        if not (0 <= row_idx < len(self.rows)):
+        row_index = int(request.get("row_index", -1))
+        if not (0 <= row_index < len(self.rows)):
             return
-        row = self.rows[row_idx]
-        self.snapshot_cache[key] = trace
-        curve = row.add_snapshot_overlay(key, trace)
-        if curve is not None:
-            self._snapshot_overlays[key] = (row, curve)
-        self._set_status(
-            f"Added snapshot for pass {row.label_text}, "
-            f"iteration {pending.get('k')}."
-        )
-
-    def _on_clear_snapshots_clicked(self) -> None:
-        self.clear_snapshots()
-
-    def clear_snapshots(self) -> None:
-        self._snapshot_generation += 1
-        self._snapshot_queue.clear()
-        self._snapshot_pending.clear()
-        self._snapshot_overlays.clear()
-        self.snapshot_cache.clear()
-        for row in self.rows:
-            try:
-                row.clear_snapshot_overlays()
-            except Exception:
-                pass
-        self._set_status("Cleared snapshots.")
+        row = self.rows[row_index]
+        k = int(request.get("k", 0))
+        if error is not None:
+            row.set_iteration_error(k, error)
+            self._set_status(f"Iteration {k} failed: {error}")
+            return
+        if trace is None:
+            row.set_iteration_error(k, "Invalid trace result.")
+            self._set_status(f"Iteration {k} failed: invalid trace result.")
+            return
+        self.iteration_cache[key] = trace
+        row.set_iteration_trace(k, trace)
 
 
 __all__ = [

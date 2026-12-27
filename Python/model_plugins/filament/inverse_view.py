@@ -1101,14 +1101,15 @@ class FilamentInverseRow(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
 
-        controls = QHBoxLayout()
-        controls.setContentsMargins(0, 0, 0, 0)
-        controls.setSpacing(4)
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
         self.label = QLabel(self.label_text)
         self.label.setStyleSheet(f"color: {TEXT}; font-weight: 600;")
         self.title_label = self.label
-        controls.addWidget(self.label)
-        controls.addSpacing(6)
+        header.addWidget(self.label)
+        header.addStretch(1)
+        layout.addLayout(header)
 
         self.playback_widget = QWidget(self)
         self.playback_widget.setObjectName("filamentPlaybackControls")
@@ -1139,8 +1140,6 @@ class FilamentInverseRow(QWidget):
         playback.addWidget(self.time_label)
 
         self.playback_widget.setVisible(False)
-        controls.addWidget(self.playback_widget, 1)
-        layout.addLayout(controls)
 
         self.plot_widget = pg.GraphicsLayoutWidget()
         self.plot_widget.setBackground(PLOT_BG)
@@ -1155,6 +1154,7 @@ class FilamentInverseRow(QWidget):
         self.plot.setAspectLocked(True, ratio=1.0)
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         layout.addWidget(self.plot_widget, 1)
+        layout.addWidget(self.playback_widget, 0)
         self.plot.vb.sigResized.connect(self._notify_alignment_changed)
         self.plot.vb.sigRangeChanged.connect(self._notify_alignment_changed)
 

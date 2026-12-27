@@ -1067,6 +1067,12 @@ class FilamentInverseRow(QWidget):
         controls.addWidget(self.label)
         controls.addSpacing(6)
 
+        self.playback_widget = QWidget(self)
+        self.playback_widget.setObjectName("filamentPlaybackControls")
+        playback = QHBoxLayout(self.playback_widget)
+        playback.setContentsMargins(0, 0, 0, 0)
+        playback.setSpacing(4)
+
         self.play_button = QToolButton()
         self.play_button.setFixedSize(32, 26)
         self.play_button.setIconSize(QSize(18, 18))
@@ -1075,19 +1081,22 @@ class FilamentInverseRow(QWidget):
         self.play_button.setToolTip("Play/pause playback")
         self.play_button.clicked.connect(self.toggle_play)
         self.play_pause_button = self.play_button
-        controls.addWidget(self.play_button)
+        playback.addWidget(self.play_button)
 
         self.frame_slider = QSlider(Qt.Orientation.Horizontal)
         self.frame_slider.setRange(0, 0)
         self.frame_slider.setEnabled(False)
         self.frame_slider.valueChanged.connect(self._on_slider_changed)
         self.slider = self.frame_slider
-        controls.addWidget(self.frame_slider, 1)
+        playback.addWidget(self.frame_slider, 1)
 
         self.time_label = QLabel("t = -")
         self.time_label.setMinimumWidth(110)
         self.time_label.setStyleSheet(f"color: {MUTED};")
-        controls.addWidget(self.time_label)
+        playback.addWidget(self.time_label)
+
+        self.playback_widget.setVisible(False)
+        controls.addWidget(self.playback_widget, 1)
         layout.addLayout(controls)
 
         self.plot_widget = pg.GraphicsLayoutWidget()
@@ -1188,6 +1197,7 @@ class FilamentInverseRow(QWidget):
             if trace is not None
         )
         self.static = not any_dynamic
+        self.playback_widget.setVisible(not self.static)
         if self.static:
             self.frame_max = 0
             self.frame = 0

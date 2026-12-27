@@ -4665,6 +4665,7 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
         assert static_row.static is True
         assert static_row.frame_max == 0
         assert static_row.frame == 0
+        assert not static_row.playback_widget.isVisible()
         assert not static_row.play_button.isEnabled()
         assert not static_row.frame_slider.isEnabled()
         assert static_row.frame_slider.maximum() == 0
@@ -4673,6 +4674,7 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
 
         # Dynamic row: autoplays independently, scrub/toggle work.
         assert dynamic_row.static is False
+        assert dynamic_row.playback_widget.isVisible()
         assert dynamic_row.frame_max == 3
         assert dynamic_row.frame_slider.maximum() == 3
         assert dynamic_row.frame_slider.isEnabled()

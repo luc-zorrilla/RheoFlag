@@ -66,7 +66,7 @@ from .plot_settings import (
 )
 from .theme import (
     AXIS_COLOR, SURFACE, BORDER, TEXT, MUTED, PLOT_BG, ORANGE,
-    YELLOW, LOSS_PALETTE, PARAMETER_PALETTE,
+    LOSS_PALETTE, PARAMETER_PALETTE,
     PRIMARY_ACTION_STYLE, STOP_ACTION_STYLE, DARK_QSS,
 )
 from .ui import (
@@ -2541,7 +2541,7 @@ class InverseWindow(QMainWindow):
         # The final computed Hessian diagonal is marked at each inferred
         # parameter value in Hessian mode when a finite Hessian is available.
         if quantity == "hessian":
-            for run_label, _run_color, geometry in plot_entries:
+            for run_label, run_color, geometry in plot_entries:
                 hessian_diagonal = geometry.get("hessian_diagonal")
                 inferred_value = geometry.get("inferred_value")
                 if hessian_diagonal is None or inferred_value is None:
@@ -2559,11 +2559,11 @@ class InverseWindow(QMainWindow):
                     plot,
                     ix,
                     iy,
-                    YELLOW,
-                    "d",
-                    14.0,
+                    run_color,
+                    "s",
+                    16.0,
                     f"{run_label} · final Hessian",
-                    edge_color="#000000",
+                    edge_color="#FFFFFF",
                     edge_width=1.5,
                 )
                 if marker is not None:

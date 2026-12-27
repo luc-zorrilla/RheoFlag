@@ -4489,14 +4489,21 @@ def test_inverse_hessian_landscape_marks_computed_final_hessian():
         x, y = marker.getData()
         np.testing.assert_allclose(x, [1.05])
         np.testing.assert_allclose(y, [6.5])
-        assert marker.opts["symbol"] == "d"
-        assert marker.opts["symbolSize"] >= 14.0
+        assert marker.opts["symbol"] == "s"
+        assert marker.opts["symbolSize"] >= 16.0
+        inferred_entries = [
+            entry for entry in window._loss_scan_legend_entries
+            if entry["label"] == "Inferred"
+        ]
+        assert inferred_entries
         brush = marker.opts["symbolBrush"]
         brush_color = (
             brush.color() if hasattr(brush, "color") else QColor(str(brush))
         )
-        assert brush_color.name().upper() == YELLOW.upper()
-        assert marker.opts["symbolPen"].color().name().upper() == "#000000"
+        assert brush_color.name().upper() == QColor(
+            inferred_entries[0]["color"]
+        ).name().upper()
+        assert marker.opts["symbolPen"].color().name().upper() == "#FFFFFF"
 
         for quantity in ("loss", "gradient"):
             quantity_combo.setCurrentIndex(

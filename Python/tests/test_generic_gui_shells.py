@@ -4173,12 +4173,23 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         np.testing.assert_allclose(
             gradient_curve[0].getData()[1], [-2.0, 0.0, 2.0]
         )
+        zero_lines = [
+            item for item in plot.items
+            if getattr(item, "_zero_gradient_line", False)
+        ]
+        assert len(zero_lines) == 1
+        assert zero_lines[0].value() == pytest.approx(0.0)
+        assert zero_lines[0].angle == pytest.approx(0.0)
+        assert zero_lines[0].pen.style() == Qt.PenStyle.DashLine
+        assert zero_lines[0].pen.color().name() == "#ffffff"
+        assert zero_lines[0].pen.color().alpha() > 0
         assert not _named_curves(plot, "Elastic · trajectory")
         assert not _named_curves(plot, "Elastic · guess")
         assert not _named_curves(plot, "Elastic · inferred")
         assert sorted(
             float(line.value()) for line in plot.items
             if getattr(line, "_trace_role", "") == "reference"
+            and not getattr(line, "_zero_gradient_line", False)
         ) == pytest.approx([0.2, 1.0, 1.0, 1.05])
 
         quantity_combo.setCurrentIndex(quantity_combo.findData("hessian"))
@@ -4189,11 +4200,19 @@ def test_inverse_loss_landscape_trajectories_and_quantities():
         np.testing.assert_allclose(
             hessian_curve[0].getData()[1], [4.0, 4.0, 4.0]
         )
+        assert not any(
+            getattr(item, "_zero_gradient_line", False)
+            for item in plot.items
+        )
         assert not _named_curves(plot, "Elastic · trajectory")
 
         quantity_combo.setCurrentIndex(quantity_combo.findData("loss"))
         APP.processEvents()
         assert plot.getAxis("left").labelText == "loss"
+        assert not any(
+            getattr(item, "_zero_gradient_line", False)
+            for item in plot.items
+        )
         assert _named_curves(plot, "Elastic · trajectory")
         assert _named_curves(plot, "Elastic · guess")
         assert _named_curves(plot, "Elastic · inferred")

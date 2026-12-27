@@ -2339,6 +2339,18 @@ class InverseWindow(QMainWindow):
         self._set_axis_label(
             plot, "left", self._scan_quantity_axis_label(quantity)
         )
+        if quantity == "gradient":
+            zero_line = pg.InfiniteLine(
+                pos=0.0,
+                angle=0,
+                movable=False,
+                pen=self._trajectory_reference_pen(
+                    "#FFFFFF", 2.0, alpha=190
+                ),
+            )
+            zero_line._trace_role = "reference"
+            zero_line._zero_gradient_line = True
+            plot.addItem(zero_line)
 
         entries = []
 

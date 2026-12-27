@@ -1,5 +1,6 @@
 """Generic inverse-problem GUI shell driven by an inverse model plugin."""
 
+import inspect
 import itertools
 import json
 import math
@@ -82,6 +83,8 @@ from .workers import BackendJobController
 from inference.loss_scan import (
     DEFAULT_SCAN_POINTS,
     EXCLUDED_SCAN_PARAMETERS,
+    finite_difference_derivatives,
+    normalize_scan_quantity,
     normalize_scan_spacing,
     points_for_step,
     step_for_points,
@@ -139,6 +142,10 @@ class InverseWindow(QMainWindow):
         self._param_order = []
         self._live_buffers = {}
         self._plot_mode = "value"
+        self._view_key = "steps"
+        self._plugin_views = {}
+        self._plugin_view_pages = {}
+        self._last_view_result = None
         self._loss_scan_result = None
         self._loss_scan_syncing = False
         self._loss_scan_last_truth = None
@@ -182,6 +189,8 @@ class InverseWindow(QMainWindow):
         self._connect_controls()
         # Initialise panel values, passes, grid and ground-truth state.
         self._apply_config_to_ui(self.config)
+        self._refresh_view_availability()
+        self._sync_plot_view()
         self._set_run_idle()
 
     # ------------------------------------------------------------------ UI
@@ -375,10 +384,6 @@ class InverseWindow(QMainWindow):
         if not (self._ext_grid_specs or self._sim_grid_specs):
             self.experimental_box.setVisible(False)
         body.addWidget(self.experimental_box, 0)
-
-        # ---------- Loss-function scan ----------
-        self.loss_scan_box = self._build_loss_scan_box()
-        body.addWidget(self.loss_scan_box, 0)
 
         # ---------- Inference parameters ----------
         self.inference_box = CollapsibleGroupBox("Inference Parameters")
@@ -575,13 +580,38 @@ class InverseWindow(QMainWindow):
         plot_controls = QHBoxLayout()
         plot_controls.setContentsMargins(0, 0, 0, 0)
         plot_controls.setSpacing(6)
+        plot_controls.addWidget(_rich_label("**View:**", font_px=13))
+        self.view_combo = NoWheelComboBox()
+        self.view_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.view_combo.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.view_combo.setToolTip(md_latex(
+            "Choose what is drawn in the inverse plotting area. Model "
+            "plugins can add additional views.",
+            font_px=13,
+        ))
+        plot_controls.addWidget(self.view_combo)
+        plot_controls.addStretch(1)
+        plot_container_layout.addLayout(plot_controls)
+
+        # Inference-steps view: retain the shared-x parameter/error and loss
+        # subplots, with the Value/Error mode control beside the top subplot.
+        self.steps_page = QWidget()
+        steps_layout = QVBoxLayout(self.steps_page)
+        steps_layout.setContentsMargins(0, 0, 0, 0)
+        steps_layout.setSpacing(4)
+
+        steps_controls = QHBoxLayout()
+        steps_controls.setContentsMargins(0, 0, 0, 0)
+        steps_controls.setSpacing(6)
         self.plot_mode_toggle = SegmentedToggle(
             "Value",
             "Error",
             left_value="value",
             right_value="error",
-            third_label="Loss function",
-            third_value="loss_function",
         )
         self.plot_mode_toggle.set_left_tooltip(
             "Show inferred parameter values along optimizer steps."
@@ -589,17 +619,12 @@ class InverseWindow(QMainWindow):
         self.plot_mode_toggle.set_right_tooltip(
             "Show stepwise relative error against the true values."
         )
-        self.plot_mode_toggle.set_third_tooltip(
-            "Show the computed ground-truth loss function over the chosen "
-            "parameter grid in place of the trajectory subplots."
-        )
         self.plot_mode_toggle.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
-        self.loss_function_button = self.plot_mode_toggle.third_button
-        plot_controls.addWidget(self.plot_mode_toggle)
-        plot_controls.addStretch(1)
-        plot_container_layout.addLayout(plot_controls)
+        steps_controls.addWidget(self.plot_mode_toggle)
+        steps_controls.addStretch(1)
+        steps_layout.addLayout(steps_controls)
 
         self.plot_widget = pg.GraphicsLayoutWidget()
         self.plot_widget.setBackground(PLOT_BG)
@@ -617,20 +642,30 @@ class InverseWindow(QMainWindow):
         self._set_value_plot_label("value")
         self.ax = self.value_plot
         self.traj_ax = self.loss_plot
+        steps_layout.addWidget(self.plot_widget, 1)
 
-        # Third view: a single loss-function plot that replaces the two
-        # trajectory subplots without destroying their state.
+        # Loss-landscape view: scan controls live beside the scan plot and
+        # selected-parameter optimizer trajectories.
+        self.landscape_page = QWidget()
+        landscape_layout = QVBoxLayout(self.landscape_page)
+        landscape_layout.setContentsMargins(0, 0, 0, 0)
+        landscape_layout.setSpacing(4)
+        self.loss_scan_box = self._build_loss_scan_box()
+        landscape_layout.addWidget(self.loss_scan_box, 0)
         self.loss_scan_widget = pg.GraphicsLayoutWidget()
         self.loss_scan_widget.setBackground(PLOT_BG)
         self.loss_scan_plot = self.loss_scan_widget.addPlot(row=0, col=0)
         self.loss_scan_plot.setTitle("")
         self._set_axis_label(self.loss_scan_plot, "bottom", "parameter")
         self._set_axis_label(self.loss_scan_plot, "left", "loss")
+        landscape_layout.addWidget(self.loss_scan_widget, 1)
+
         self.plot_stack = QStackedWidget()
-        self.plot_stack.addWidget(self.plot_widget)
-        self.plot_stack.addWidget(self.loss_scan_widget)
-        self.plot_stack.setCurrentWidget(self.plot_widget)
+        self.plot_stack.addWidget(self.steps_page)
+        self.plot_stack.addWidget(self.landscape_page)
+        self.plot_stack.setCurrentWidget(self.steps_page)
         plot_container_layout.addWidget(self.plot_stack, 1)
+        self._populate_view_combo()
 
         self.parameter_legend_label = self._make_plot_legend_label(
             self.plot_widget.viewport()
@@ -892,10 +927,368 @@ class InverseWindow(QMainWindow):
             self.loss_scan_spacing_combo.currentIndexChanged.connect(
                 self._on_loss_scan_spacing_changed
             )
+            self.loss_scan_quantity_combo.currentIndexChanged.connect(
+                self._on_loss_scan_quantity_changed
+            )
             self.loss_scan_button.clicked.connect(
                 self._on_loss_scan_clicked
             )
+        if getattr(self, "view_combo", None) is not None:
+            self.view_combo.currentIndexChanged.connect(
+                self._on_view_combo_changed
+            )
         self.plot_mode_toggle.changed.connect(self._on_plot_mode_changed)
+
+    # ------------------------------------------------------------ plot views
+    def _inverse_view_specs(self):
+        specs = [
+            {
+                "key": "steps",
+                "label": "Inference steps",
+                "tooltip": (
+                    "Inspect inferred parameter values or relative errors "
+                    "and loss along optimizer steps."
+                ),
+            },
+            {
+                "key": "landscape",
+                "label": "Loss landscape",
+                "tooltip": (
+                    "Scan the ground-truth loss and plot selected-parameter "
+                    "optimizer trajectories with 1D gradient/Hessian "
+                    "quantities."
+                ),
+            },
+        ]
+        seen = {spec["key"] for spec in specs}
+        hook = getattr(self.plugin, "inverse_view_specs", None)
+        raw_specs = ()
+        if callable(hook):
+            try:
+                try:
+                    raw_specs = hook(self)
+                except TypeError:
+                    raw_specs = hook()
+            except Exception:
+                raw_specs = ()
+        for raw in raw_specs or ():
+            if isinstance(raw, dict):
+                key = str(raw.get("key") or "").strip()
+                label = str(raw.get("label") or key).strip()
+                tooltip = raw.get("tooltip")
+            else:
+                try:
+                    items = list(raw)
+                except Exception:
+                    continue
+                key = str(items[0] if len(items) > 0 else "").strip()
+                label = str(items[1] if len(items) > 1 else key).strip()
+                tooltip = items[2] if len(items) > 2 else None
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            specs.append({
+                "key": key,
+                "label": label or key,
+                "tooltip": tooltip,
+            })
+        return specs
+
+    def _populate_view_combo(self):
+        combo = getattr(self, "view_combo", None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for spec in self._inverse_view_specs():
+                combo.addItem(spec["label"], spec["key"])
+                idx = combo.count() - 1
+                tooltip = spec.get("tooltip")
+                if tooltip:
+                    combo.setItemData(
+                        idx,
+                        md_latex(str(tooltip), font_px=12),
+                        Qt.ItemDataRole.ToolTipRole,
+                    )
+            idx = combo.findData(self._view_key)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            combo.blockSignals(False)
+
+    def _current_view_key(self):
+        combo = getattr(self, "view_combo", None)
+        if combo is not None:
+            data = combo.currentData()
+            if data:
+                return str(data)
+        return str(getattr(self, "_view_key", "steps") or "steps")
+
+    def _view_item_available(self, key):
+        key = str(key or "")
+        if key in ("steps", "landscape"):
+            return True
+        hook = getattr(self.plugin, "inverse_view_available", None)
+        if not callable(hook):
+            return True
+        try:
+            try:
+                return bool(hook(self, key))
+            except TypeError:
+                try:
+                    return bool(hook(key))
+                except TypeError:
+                    return bool(hook())
+        except Exception:
+            return False
+
+    def _refresh_view_availability(self):
+        combo = getattr(self, "view_combo", None)
+        if combo is None:
+            return
+        model = combo.model()
+        for idx in range(combo.count()):
+            key = combo.itemData(idx)
+            available = self._view_item_available(key)
+            item = model.item(idx) if model is not None else None
+            if item is not None:
+                item.setEnabled(bool(available))
+        current_idx = combo.currentIndex()
+        key = self._current_view_key()
+        if current_idx >= 0 and self._view_item_available(key):
+            return
+        fallback = combo.findData("steps")
+        if fallback < 0 and combo.count():
+            fallback = 0
+        if fallback >= 0 and fallback != current_idx:
+            combo.blockSignals(True)
+            try:
+                combo.setCurrentIndex(fallback)
+            finally:
+                combo.blockSignals(False)
+            self._on_view_changed("steps")
+
+    def _on_view_combo_changed(self, index=None):
+        key = self._current_view_key()
+        if not self._view_item_available(key):
+            self._refresh_view_availability()
+            return
+        self._on_view_changed(key)
+
+    def _on_view_changed(self, key=None):
+        if not hasattr(self, "plot_stack"):
+            return
+        key = str(key or self._current_view_key() or "steps")
+        if not self._view_item_available(key):
+            key = "steps"
+        self._view_key = key
+        combo = getattr(self, "view_combo", None)
+        if combo is not None:
+            idx = combo.findData(key)
+            if idx >= 0 and combo.currentIndex() != idx:
+                combo.blockSignals(True)
+                try:
+                    combo.setCurrentIndex(idx)
+                finally:
+                    combo.blockSignals(False)
+        if key not in ("steps", "landscape"):
+            self._ensure_plugin_view(key)
+        self._sync_plot_view()
+        if key == "landscape":
+            self._render_loss_scan_result()
+        elif key == "steps":
+            if self._live_mode:
+                self._render_live_views()
+            else:
+                self._render_result_plots()
+        else:
+            self._render_plugin_view(key)
+
+    def _ensure_plugin_view(self, key):
+        key = str(key)
+        existing = self._plugin_view_pages.get(key)
+        if existing is not None:
+            return existing
+        hook = getattr(self.plugin, "create_inverse_view", None)
+        view_obj = None
+        if callable(hook):
+            try:
+                try:
+                    view_obj = hook(self, key)
+                except TypeError:
+                    view_obj = hook(key)
+            except Exception as exc:
+                self._append_log(
+                    f"ERROR: Could not create inverse view {key!r}: {exc}"
+                )
+                view_obj = None
+        page = None
+        if view_obj is not None:
+            self._plugin_views[key] = view_obj
+            page = (
+                view_obj
+                if isinstance(view_obj, QWidget)
+                else getattr(view_obj, "widget", None)
+            )
+        if not isinstance(page, QWidget):
+            page = QWidget()
+            layout = QVBoxLayout(page)
+            layout.setContentsMargins(0, 0, 0, 0)
+            label = QLabel(f"View '{key}' is not available.")
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(label)
+        self._plugin_view_pages[key] = page
+        self.plot_stack.addWidget(page)
+        return page
+
+    @staticmethod
+    def _call_compatible(method, candidates):
+        try:
+            sig = inspect.signature(method)
+        except (TypeError, ValueError):
+            for args in candidates:
+                try:
+                    return True, method(*args)
+                except TypeError:
+                    continue
+            return False, None
+        positional = [
+            param for param in sig.parameters.values()
+            if param.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        has_varargs = any(
+            param.kind == inspect.Parameter.VAR_POSITIONAL
+            for param in sig.parameters.values()
+        )
+        required = sum(
+            1 for param in positional
+            if param.default is inspect.Parameter.empty
+        )
+        for args in candidates:
+            count = len(args)
+            if not has_varargs and not (required <= count <= len(positional)):
+                continue
+            try:
+                return True, method(*args)
+            except TypeError:
+                continue
+        return False, None
+
+    @classmethod
+    def _call_view_callable(cls, obj, method_name, host, key=None, *args):
+        method = getattr(obj, method_name, None)
+        if not callable(method):
+            return False, None
+        if method_name == "render":
+            candidates = [
+                (host, *args),
+                (host, key, *args),
+                (*args,),
+                (key, *args),
+                (),
+            ]
+        elif method_name == "invalidate":
+            candidates = [
+                (host,),
+                (host, key),
+                (key,),
+                (),
+            ]
+        elif method_name == "shutdown":
+            candidates = [
+                (),
+                (host,),
+                (host, key),
+            ]
+        else:
+            candidates = [(host, key, *args), (host, *args), (*args,), ()]
+        return cls._call_compatible(method, candidates)
+
+    def _render_plugin_view(self, key, result=None):
+        key = str(key)
+        if key not in self._plugin_view_pages:
+            self._ensure_plugin_view(key)
+        if result is None:
+            result = getattr(self, "_last_view_result", None)
+        view_obj = self._plugin_views.get(key)
+        if view_obj is not None:
+            try:
+                handled, _ = self._call_view_callable(
+                    view_obj, "render", self, key, result
+                )
+                if handled:
+                    return
+            except Exception as exc:
+                self._append_log(
+                    f"ERROR: Inverse view {key!r} render failed: {exc}"
+                )
+                return
+        hook = getattr(self.plugin, "render_inverse_view", None)
+        if callable(hook):
+            try:
+                handled, _ = self._call_compatible(
+                    hook,
+                    [
+                        (self, key, result),
+                        (key, result),
+                        (self, result),
+                        (result,),
+                        (),
+                    ],
+                )
+                if not handled:
+                    self._append_log(
+                        f"ERROR: Inverse view {key!r} render hook "
+                        "signature is incompatible."
+                    )
+            except Exception as exc:
+                self._append_log(
+                    f"ERROR: Inverse view {key!r} render failed: {exc}"
+                )
+
+    def _invalidate_plugin_views(self):
+        self._last_view_result = None
+        for key, view_obj in list(self._plugin_views.items()):
+            try:
+                handled, _ = self._call_view_callable(
+                    view_obj, "invalidate", self, key
+                )
+                if handled:
+                    continue
+            except Exception:
+                pass
+            hook = getattr(self.plugin, "invalidate_inverse_view", None)
+            if callable(hook):
+                try:
+                    self._call_compatible(
+                        hook,
+                        [(self, key), (key,), (self,), ()],
+                    )
+                except Exception:
+                    pass
+
+    def _shutdown_plugin_views(self):
+        for key, view_obj in list(self._plugin_views.items()):
+            try:
+                handled, _ = self._call_view_callable(
+                    view_obj, "shutdown", self, key
+                )
+                if handled:
+                    continue
+            except Exception:
+                pass
+            hook = getattr(self.plugin, "shutdown_inverse_view", None)
+            if callable(hook):
+                try:
+                    self._call_compatible(
+                        hook,
+                        [(self, key), (key,), (self,), ()],
+                    )
+                except Exception:
+                    pass
 
     # ------------------------------------------------------- batch editors
     def _batch_specs_from_plugin(self, hook_name, group_name):
@@ -1041,6 +1434,20 @@ class InverseWindow(QMainWindow):
             "spacing requires a positive range minimum.",
             font_px=12,
         ))
+        self.loss_scan_quantity_combo = NoWheelComboBox()
+        self.loss_scan_quantity_combo.addItem("Loss", "loss")
+        self.loss_scan_quantity_combo.addItem(
+            "Gradient (dL/dp)", "gradient"
+        )
+        self.loss_scan_quantity_combo.addItem(
+            "Hessian (d²L/dp²)", "hessian"
+        )
+        self.loss_scan_quantity_combo.setToolTip(md_latex(
+            "Quantity drawn along the scan axis: the loss, or its 1D "
+            "gradient/Hessian along the selected parameter scan grid "
+            "(no full Hessian matrix).",
+            font_px=12,
+        ))
 
         grid.addWidget(QLabel("Parameter"), 0, 0)
         grid.addWidget(self.loss_scan_param_combo, 0, 1, 1, 3)
@@ -1055,7 +1462,9 @@ class InverseWindow(QMainWindow):
         grid.addWidget(QLabel("Step size"), 3, 2)
         grid.addWidget(self.loss_scan_step_edit, 3, 3)
         grid.addWidget(QLabel("Spacing"), 4, 0)
-        grid.addWidget(self.loss_scan_spacing_combo, 4, 1, 1, 3)
+        grid.addWidget(self.loss_scan_spacing_combo, 4, 1)
+        grid.addWidget(QLabel("Quantity"), 4, 2)
+        grid.addWidget(self.loss_scan_quantity_combo, 4, 3)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         layout.addLayout(grid)
@@ -1085,6 +1494,15 @@ class InverseWindow(QMainWindow):
             return "linear"
         data = combo.currentData()
         return normalize_scan_spacing(
+            data if data else combo.currentText()
+        )
+
+    def _current_loss_scan_quantity(self):
+        combo = getattr(self, "loss_scan_quantity_combo", None)
+        if combo is None:
+            return "loss"
+        data = combo.currentData()
+        return normalize_scan_quantity(
             data if data else combo.currentText()
         )
 
@@ -1355,6 +1773,12 @@ class InverseWindow(QMainWindow):
             return
         self._recompute_loss_scan_step_from_points()
 
+    def _on_loss_scan_quantity_changed(self, *_args):
+        if self._loss_scan_syncing:
+            return
+        if self._loss_scan_result is not None:
+            self._render_loss_scan_result()
+
     def _loss_scan_config_fields(self):
         param = self._current_loss_scan_param() or "Sp4"
         spacing = self._current_loss_scan_spacing()
@@ -1362,6 +1786,7 @@ class InverseWindow(QMainWindow):
         fields = {
             "loss_scan_param": param,
             "loss_scan_spacing": spacing,
+            "loss_scan_quantity": self._current_loss_scan_quantity(),
             "loss_scan_center": truth,
         }
         try:
@@ -1446,6 +1871,7 @@ class InverseWindow(QMainWindow):
             "loss_scan_points": int(points),
             "loss_scan_step": float(step),
             "loss_scan_spacing": spacing,
+            "loss_scan_quantity": self._current_loss_scan_quantity(),
         })
         return config
 
@@ -1508,9 +1934,20 @@ class InverseWindow(QMainWindow):
             except ValueError:
                 step = (hi - lo) / max(1, points - 1)
 
+        quantity = normalize_scan_quantity(
+            getattr(cfg, "loss_scan_quantity", "loss")
+        )
         self._loss_scan_syncing = True
         try:
             self._set_loss_scan_spacing(spacing)
+            qcombo = getattr(self, "loss_scan_quantity_combo", None)
+            if qcombo is not None:
+                qidx = qcombo.findData(quantity)
+                qcombo.blockSignals(True)
+                try:
+                    qcombo.setCurrentIndex(qidx if qidx >= 0 else 0)
+                finally:
+                    qcombo.blockSignals(False)
             self._set_scan_edit_text(
                 self.loss_scan_center_edit,
                 self._format_scan_value(center),
@@ -1542,6 +1979,8 @@ class InverseWindow(QMainWindow):
             np.isclose(center, truth, rtol=1e-12, atol=1e-15)
         )
         self._loss_scan_last_truth = truth
+        if getattr(self, "_loss_scan_result", None) is not None:
+            self._render_loss_scan_result()
 
     def _sync_loss_scan_truth(self):
         if not hasattr(self, "loss_scan_center_edit"):
@@ -1723,12 +2162,139 @@ class InverseWindow(QMainWindow):
             )
             return
         self._loss_scan_result = dict(result)
-        self.plot_mode_toggle.set_value("loss_function", emit=False)
-        self._on_plot_mode_changed("loss_function")
+        self._view_key = "landscape"
+        combo = getattr(self, "view_combo", None)
+        if combo is not None:
+            idx = combo.findData("landscape")
+            if idx >= 0:
+                combo.blockSignals(True)
+                try:
+                    combo.setCurrentIndex(idx)
+                finally:
+                    combo.blockSignals(False)
+        self._on_view_changed("landscape")
         self._show_status(
             f"Loss scan #{seq} finished: {len(result.get('values', []))} "
             f"point(s) for {result.get('param', '')}."
         )
+
+    @staticmethod
+    def _scan_quantity_axis_label(quantity):
+        quantity = normalize_scan_quantity(quantity)
+        if quantity == "gradient":
+            return "dL/dp"
+        if quantity == "hessian":
+            return "d²L/dp²"
+        return "loss"
+
+    def _loss_scan_quantity_arrays(self, result, quantity):
+        quantity = normalize_scan_quantity(quantity)
+        try:
+            values = np.asarray(result.get("values") or [], dtype=float)
+            losses = np.asarray(result.get("losses") or [], dtype=float)
+        except (TypeError, ValueError):
+            values = losses = np.array([], dtype=float)
+        n = min(values.size, losses.size)
+        values = values[:n]
+        losses = losses[:n]
+        if quantity == "loss":
+            return values, losses, losses
+        key = "gradients" if quantity == "gradient" else "hessians"
+        raw = result.get(key)
+        y = None
+        if raw is not None:
+            try:
+                candidate = np.asarray(raw, dtype=float).ravel()
+            except (TypeError, ValueError):
+                candidate = None
+            if candidate is not None and candidate.size >= n and n:
+                y = candidate[:n]
+        if y is None:
+            gradients, hessians = finite_difference_derivatives(
+                values, losses, bounds=result.get("bounds")
+            )
+            y = gradients if quantity == "gradient" else hessians
+        return values, y, losses
+
+    @staticmethod
+    def _entry_inferred_value(entry, param):
+        candidates = [entry.get(f"{param}_inferred")]
+        inferred = entry.get("inferred")
+        if isinstance(inferred, dict):
+            candidates.append(inferred.get(param))
+        for candidate in candidates:
+            try:
+                value = float(candidate)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(value):
+                return value
+        return None
+
+    def _landscape_entries_and_keys(self):
+        if getattr(self, "_live_mode", False):
+            entries = self._live_entries()
+        else:
+            entries = list(getattr(self, "_result_entries", []) or [])
+        param_keys = list(getattr(self, "_result_param_keys", []) or [])
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for param in self._entry_param_names(entry, param_keys):
+                if param not in param_keys:
+                    param_keys.append(param)
+        return entries, param_keys
+
+    def _entry_primary_trajectory_segment(self, entry, segments):
+        segments = list(segments or [])
+        if not segments:
+            return None
+        if any(bool(s.get("local_optimization")) for s in segments):
+            segment = self._successful_local_start_segment(entry, segments)
+            if segment is not None:
+                return segment
+        return segments[0]
+
+    def _landscape_trajectory(self, entry, segment, param, p_idx):
+        guess_value = self._entry_initial_value(entry, param)
+        inferred_value = self._entry_inferred_value(entry, param)
+        xs = np.array([], dtype=float)
+        ys = np.array([], dtype=float)
+        guess_point = None
+        inferred_point = None
+        if segment is not None and p_idx is not None:
+            vectors = segment.get("vectors") or []
+            losses = np.asarray(
+                segment.get("losses") if segment.get("losses") is not None
+                else [], dtype=float
+            ).ravel()
+            x_list = []
+            for vector in vectors:
+                arr = np.asarray(vector, dtype=float).ravel()
+                x_list.append(
+                    float(arr[p_idx]) if p_idx < arr.size else np.nan
+                )
+            xs = np.asarray(x_list, dtype=float)
+            n = min(xs.size, losses.size)
+            if n:
+                xs = xs[:n]
+                ys = losses[:n]
+                if np.isfinite(xs[0]):
+                    guess_value = float(xs[0])
+                    if np.isfinite(ys[0]):
+                        guess_point = (float(xs[0]), float(ys[0]))
+                if np.isfinite(xs[-1]):
+                    inferred_value = float(xs[-1])
+                    if np.isfinite(ys[-1]):
+                        inferred_point = (float(xs[-1]), float(ys[-1]))
+        return {
+            "xs": xs,
+            "ys": ys,
+            "guess_value": guess_value,
+            "inferred_value": inferred_value,
+            "guess_point": guess_point,
+            "inferred_point": inferred_point,
+        }
 
     def _render_loss_scan_result(self, result=None):
         if not hasattr(self, "loss_scan_plot"):
@@ -1740,16 +2306,12 @@ class InverseWindow(QMainWindow):
         if not isinstance(result, dict):
             if hasattr(self, "loss_scan_legend_label"):
                 self.loss_scan_legend_label.setText("")
+            self._loss_scan_legend_entries = []
             return
         param = str(result.get("param") or self._current_loss_scan_param())
         spacing = normalize_scan_spacing(result.get("spacing"))
-        try:
-            x = np.asarray(result.get("values") or [], dtype=float)
-            y = np.asarray(result.get("losses") or [], dtype=float)
-        except (TypeError, ValueError):
-            x = y = np.array([], dtype=float)
-        n = min(x.size, y.size)
-        x, y = x[:n], y[:n]
+        quantity = self._current_loss_scan_quantity()
+        x, y, losses = self._loss_scan_quantity_arrays(result, quantity)
         use_log = bool(
             spacing == "log"
             and x.size
@@ -1760,10 +2322,22 @@ class InverseWindow(QMainWindow):
         plot.setTitle("")
         param_latex = parameter_latex(param, self._parameter_symbols)
         self._set_axis_label(plot, "bottom", param_latex, font_px=14)
-        self._set_axis_label(plot, "left", "loss")
+        self._set_axis_label(
+            plot, "left", self._scan_quantity_axis_label(quantity)
+        )
 
         entries = []
+
+        def add_legend(label, display_label, color, marker):
+            entries.append({
+                "label": label,
+                "display_label": display_label,
+                "color": color,
+                "marker": marker,
+            })
+
         curve_color = LOSS_PALETTE[0] if LOSS_PALETTE else TEXT
+        quantity_word = normalize_scan_quantity(quantity)
         if self._plot_curve(
             plot,
             x,
@@ -1772,45 +2346,200 @@ class InverseWindow(QMainWindow):
             Qt.PenStyle.SolidLine,
             3.0,
             6.0,
-            f"{param} · loss",
+            f"{param} · {quantity_word}",
         ) is not None:
-            entries.append({
-                "label": f"{param} · loss",
-                "display_label": f"{param_latex} · loss",
-                "color": curve_color,
-                "marker": "▬",
-            })
+            add_legend(
+                f"{param} · {quantity_word}",
+                f"{param_latex} · {quantity_word}",
+                curve_color,
+                "▬",
+            )
+
+        active_entries, param_keys = self._landscape_entries_and_keys()
+        forbidden_colors = {
+            self._color_key(self._param_color(key))
+            for key in list(param_keys) + [param]
+            if str(key)
+        }
+        loss_colors = {}
+        plot_entries = []
+        for run_idx, entry in enumerate(active_entries):
+            if not isinstance(entry, dict):
+                continue
+            param_names = self._entry_param_names(entry, param_keys)
+            if param not in param_names:
+                continue
+            p_idx = self._entry_param_index(entry, param, param_keys)
+            if p_idx is None:
+                continue
+            segments = self._trajectory_segments(entry.get("trajectory"))
+            segment = self._entry_primary_trajectory_segment(
+                entry, segments
+            )
+            run_label = self._run_label_for(entry, run_idx)
+            run_color = self._loss_color_for(
+                entry, run_idx, loss_colors, forbidden_colors
+            )
+            geometry = self._landscape_trajectory(
+                entry, segment, param, p_idx
+            )
+            plot_entries.append((run_label, run_color, geometry))
+
+        # Vertical parameter reference lines are visible for every quantity.
+        def add_vertical(pos, label, display_label, color, marker="│",
+                         pen=None):
+            try:
+                pos = float(pos)
+            except (TypeError, ValueError):
+                return
+            if not np.isfinite(pos):
+                return
+            line_pos = pos
+            if use_log:
+                if pos <= 0.0:
+                    return
+                line_pos = math.log10(pos)
+            line = pg.InfiniteLine(
+                pos=line_pos,
+                angle=90,
+                movable=False,
+                pen=pen or pg.mkPen(
+                    color, width=2.0, style=Qt.PenStyle.DashLine
+                ),
+            )
+            line._trace_role = "reference"
+            plot.addItem(line)
+            add_legend(label, display_label, color, marker)
 
         try:
             center = float(result.get("center"))
         except (TypeError, ValueError):
             center = None
         if center is not None and np.isfinite(center):
-            if not use_log or center > 0.0:
-                line_pos = math.log10(center) if use_log else center
-                line = pg.InfiniteLine(
-                    pos=line_pos,
-                    angle=90,
-                    pen=pg.mkPen(
-                        MUTED,
-                        width=2.0,
-                        style=Qt.PenStyle.DashLine,
+            add_vertical(
+                center,
+                f"central {param}={self._format_scan_value(center)}",
+                f"central {param_latex}="
+                f"{self._format_scan_value(center)}",
+                MUTED,
+                pen=pg.mkPen(
+                    MUTED, width=2.0, style=Qt.PenStyle.DashLine
+                ),
+            )
+
+        try:
+            truth = float(result.get("true_value"))
+        except (TypeError, ValueError):
+            truth = None
+        if truth is not None and np.isfinite(truth):
+            truth_color = self._param_color(param)
+            add_vertical(
+                truth,
+                f"true {param}={self._format_scan_value(truth)}",
+                f"true {param_latex}={self._format_scan_value(truth)}",
+                truth_color,
+                pen=self._trajectory_reference_pen(
+                    truth_color, 2.0, alpha=170
+                ),
+            )
+
+        for run_label, run_color, geometry in plot_entries:
+            guess_value = geometry.get("guess_value")
+            if guess_value is not None and np.isfinite(float(guess_value)):
+                add_vertical(
+                    guess_value,
+                    f"{run_label} · guess "
+                    f"{param}={self._format_scan_value(guess_value)}",
+                    f"{parameter_text(run_label, self._parameter_symbols)}"
+                    f" · guess {param_latex}="
+                    f"{self._format_scan_value(guess_value)}",
+                    run_color,
+                    pen=self._trajectory_reference_pen(
+                        run_color, 2.0, alpha=150
                     ),
                 )
-                line._trace_role = "reference"
-                plot.addItem(line)
-                entries.append({
-                    "label": (
-                        f"central {param}="
-                        f"{self._format_scan_value(center)}"
+            inferred_value = geometry.get("inferred_value")
+            if inferred_value is not None and np.isfinite(
+                float(inferred_value)
+            ):
+                add_vertical(
+                    inferred_value,
+                    f"{run_label} · inferred "
+                    f"{param}={self._format_scan_value(inferred_value)}",
+                    f"{parameter_text(run_label, self._parameter_symbols)}"
+                    f" · inferred {param_latex}="
+                    f"{self._format_scan_value(inferred_value)}",
+                    run_color,
+                    pen=self._trajectory_reference_pen(
+                        run_color, 2.0, alpha=200
                     ),
-                    "display_label": (
-                        f"central {param_latex}="
-                        f"{self._format_scan_value(center)}"
-                    ),
-                    "color": MUTED,
-                    "marker": "│",
-                })
+                )
+
+        # Trajectory curves and guess/inferred point markers are shown only
+        # for the Loss quantity.
+        if quantity == "loss":
+            for run_label, run_color, geometry in plot_entries:
+                xs = geometry.get("xs")
+                if xs is None:
+                    xs = np.array([], dtype=float)
+                ys = geometry.get("ys")
+                if ys is None:
+                    ys = np.array([], dtype=float)
+                if xs.size and ys.size:
+                    n = min(xs.size, ys.size)
+                    tx = np.asarray(xs[:n], dtype=float)
+                    ty = np.asarray(ys[:n], dtype=float)
+                    mask = np.isfinite(tx) & np.isfinite(ty)
+                    if use_log:
+                        mask &= tx > 0.0
+                    if np.any(mask):
+                        if self._plot_curve(
+                            plot,
+                            tx[mask],
+                            ty[mask],
+                            run_color,
+                            Qt.PenStyle.SolidLine,
+                            2.5,
+                            5.0,
+                            f"{run_label} · trajectory",
+                        ) is not None:
+                            add_legend(
+                                f"{run_label} · trajectory",
+                                f"{parameter_text(run_label, self._parameter_symbols)}"
+                                " · trajectory",
+                                run_color,
+                                "▬",
+                            )
+                guess_point = geometry.get("guess_point")
+                if guess_point is not None:
+                    gx, gy = guess_point
+                    if np.isfinite(gx) and np.isfinite(gy) and (
+                        not use_log or gx > 0.0
+                    ):
+                        self._plot_marker(
+                            plot,
+                            gx,
+                            gy,
+                            run_color,
+                            "t1",
+                            9.0,
+                            f"{run_label} · guess",
+                        )
+                inferred_point = geometry.get("inferred_point")
+                if inferred_point is not None:
+                    ix, iy = inferred_point
+                    if np.isfinite(ix) and np.isfinite(iy) and (
+                        not use_log or ix > 0.0
+                    ):
+                        self._plot_marker(
+                            plot,
+                            ix,
+                            iy,
+                            run_color,
+                            "s",
+                            8.0,
+                            f"{run_label} · inferred",
+                        )
 
         finite_mask = np.isfinite(x) & np.isfinite(y)
         if np.any(finite_mask):
@@ -1831,18 +2560,15 @@ class InverseWindow(QMainWindow):
             )
             marker._trace_role = "standard"
             marker.setDynamicRangeLimit(None)
-            entries.append({
-                "label": (
-                    f"min loss {self._format_scan_value(y[best_local])} at "
-                    f"{param}={self._format_scan_value(x[best_local])}"
-                ),
-                "display_label": (
-                    f"min loss {self._format_scan_value(y[best_local])} at "
-                    f"{param_latex}={self._format_scan_value(x[best_local])}"
-                ),
-                "color": marker_color,
-                "marker": "◆",
-            })
+            add_legend(
+                f"min {quantity_word} {self._format_scan_value(y[best_local])}"
+                f" at {param}={self._format_scan_value(x[best_local])}",
+                f"min {quantity_word} "
+                f"{self._format_scan_value(y[best_local])} at "
+                f"{param_latex}={self._format_scan_value(x[best_local])}",
+                marker_color,
+                "◆",
+            )
         self._loss_scan_legend_entries = entries
         label = getattr(self, "loss_scan_legend_label", None)
         if label is not None:
@@ -1854,17 +2580,24 @@ class InverseWindow(QMainWindow):
     def _sync_plot_view(self):
         if not hasattr(self, "plot_stack"):
             return
-        is_scan = getattr(self, "_plot_mode", "value") == "loss_function"
-        self.plot_stack.setCurrentWidget(
-            self.loss_scan_widget if is_scan else self.plot_widget
-        )
+        key = str(getattr(self, "_view_key", "steps") or "steps")
+        if key == "steps":
+            page = getattr(self, "steps_page", None)
+        elif key == "landscape":
+            page = getattr(self, "landscape_page", None)
+        else:
+            page = getattr(self, "_plugin_view_pages", {}).get(key)
+        if page is not None:
+            self.plot_stack.setCurrentWidget(page)
+        is_steps = key == "steps"
+        is_landscape = key == "landscape"
         for name in ("parameter_legend_label", "loss_legend_label"):
             label = getattr(self, name, None)
             if label is not None:
-                label.setVisible(not is_scan)
+                label.setVisible(is_steps)
         scan_label = getattr(self, "loss_scan_legend_label", None)
         if scan_label is not None:
-            scan_label.setVisible(is_scan)
+            scan_label.setVisible(is_landscape)
         self._position_legends()
         QTimer.singleShot(0, self._position_legends)
 
@@ -4008,14 +4741,10 @@ class InverseWindow(QMainWindow):
 
     def _on_plot_mode_changed(self, mode):
         mode = str(mode)
-        if mode not in ("value", "error", "loss_function"):
+        if mode not in ("value", "error"):
             mode = "value"
         self._plot_mode = mode
         self._set_value_plot_label(mode)
-        self._sync_plot_view()
-        if mode == "loss_function":
-            self._render_loss_scan_result()
-            return
         if self._live_mode:
             self._render_live_views()
         else:
@@ -5357,6 +6086,11 @@ class InverseWindow(QMainWindow):
         )
         self._active_plot_target = top_key
         self._sync_plot_view()
+        if (
+            getattr(self, "_view_key", "steps") == "landscape"
+            and getattr(self, "_loss_scan_result", None) is not None
+        ):
+            self._render_loss_scan_result()
 
     def _render_result_plots(self):
         entries = list(getattr(self, "_result_entries", []) or [])
@@ -5503,6 +6237,13 @@ class InverseWindow(QMainWindow):
             self._set_active_result(0)
         else:
             self._reset_trajectory_empty()
+        self._last_view_result = result
+        self._refresh_view_availability()
+        current_key = getattr(self, "_view_key", "steps")
+        if current_key not in ("steps", "landscape"):
+            self._ensure_plugin_view(current_key)
+        for key in list(getattr(self, "_plugin_views", {}).keys()):
+            self._render_plugin_view(key, result)
 
     def _details_section_height(self, row_count):
         """Height needed to show *row_count* Results rows without scrolling."""
@@ -5642,6 +6383,11 @@ class InverseWindow(QMainWindow):
         self._set_axis_label(self.loss_plot, "left", "loss")
         self._render_legends([], [])
         self._schedule_plot_styles()
+        if (
+            getattr(self, "_view_key", "steps") == "landscape"
+            and getattr(self, "_loss_scan_result", None) is not None
+        ):
+            self._render_loss_scan_result()
 
     def _set_active_result(self, index: int):
         rows = getattr(self, "_result_rows", [])
@@ -5724,6 +6470,7 @@ class InverseWindow(QMainWindow):
                 "points": [],
             }
         self._sync_parameter_tabs(param_keys)
+        self._invalidate_plugin_views()
         self._live_mode = True
         self._render_live_views()
 
@@ -5920,4 +6667,5 @@ class InverseWindow(QMainWindow):
         self.controller.shutdown()
         if hasattr(self, "scan_controller"):
             self.scan_controller.shutdown()
+        self._shutdown_plugin_views()
         super().closeEvent(event)

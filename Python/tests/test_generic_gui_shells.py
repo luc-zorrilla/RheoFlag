@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QScrollArea,
     QSlider,
+    QWidget,
 )
 
 from gui_common.collapsible import (
@@ -3698,6 +3699,16 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
             0.075
         )
         assert window.loss_scan_spacing_combo.currentData() == "linear"
+        quantity_combo = window.loss_scan_quantity_combo
+        assert [
+            quantity_combo.itemData(i)
+            for i in range(quantity_combo.count())
+        ] == ["loss", "gradient", "hessian"]
+        assert [
+            quantity_combo.itemText(i)
+            for i in range(quantity_combo.count())
+        ] == ["Loss", "Gradient (dL/dp)", "Hessian (d²L/dp²)"]
+        assert window._current_loss_scan_quantity() == "loss"
 
         # Editing points updates the linear step size.
         window.loss_scan_points_edit.setText("11")
@@ -3765,6 +3776,14 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         assert cfg["loss_scan_points"] == 5
         assert cfg["loss_scan_step"] == pytest.approx(expected_step)
         assert cfg["loss_scan_spacing"] == "log"
+        assert cfg["loss_scan_quantity"] == "loss"
+
+        quantity_combo.setCurrentIndex(
+            quantity_combo.findData("gradient")
+        )
+        APP.processEvents()
+        assert window._current_loss_scan_quantity() == "gradient"
+        assert window._build_config()["loss_scan_quantity"] == "gradient"
 
         preset_path = tmp_path / "loss_scan_preset.json"
         with patch(
@@ -3780,6 +3799,7 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         assert saved["loss_scan_points"] == 5
         assert saved["loss_scan_step"] == pytest.approx(expected_step)
         assert saved["loss_scan_spacing"] == "log"
+        assert saved["loss_scan_quantity"] == "gradient"
 
         window._reset_all()
         APP.processEvents()
@@ -3789,6 +3809,7 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         assert float(window.loss_scan_max_edit.text()) == pytest.approx(2.0)
         assert window.loss_scan_points_edit.text() == "21"
         assert window.loss_scan_spacing_combo.currentData() == "linear"
+        assert window.loss_scan_quantity_combo.currentData() == "loss"
 
         with patch(
             "gui_common.inverse_window.QFileDialog.getOpenFileName",
@@ -3806,6 +3827,7 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
             expected_step
         )
         assert window.loss_scan_spacing_combo.currentData() == "log"
+        assert window.loss_scan_quantity_combo.currentData() == "gradient"
 
         # Clicking Compute sends the validated scan config to the backend
         # controller without touching the plot until results arrive.
@@ -3825,6 +3847,7 @@ def test_filament_inverse_loss_scan_panel_defaults_and_dependencies(tmp_path):
         assert payload["loss_scan_points"] == 5
         assert payload["loss_scan_spacing"] == "log"
         assert payload["loss_scan_step"] == pytest.approx(expected_step)
+        assert payload["loss_scan_quantity"] == "gradient"
 
         # Ground-truth changes keep an untouched centre/range in sync.
         window._reset_all()
@@ -3843,6 +3866,26 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
     try:
         window.show()
         APP.processEvents()
+        assert [
+            window.view_combo.itemText(i)
+            for i in range(window.view_combo.count())
+        ] == ["Inference steps", "Loss landscape"]
+        assert window.view_combo.currentData() == "steps"
+        assert window.plot_stack.currentWidget() is window.steps_page
+        assert window.steps_page.isAncestorOf(window.plot_mode_toggle)
+        assert window.steps_page.isAncestorOf(window.plot_widget)
+        assert window.landscape_page.isAncestorOf(window.loss_scan_box)
+        assert window.landscape_page.isAncestorOf(window.loss_scan_widget)
+        assert not window.left_content.isAncestorOf(window.loss_scan_box)
+        assert window.plot_mode_toggle.third_button is None
+        assert not window.loss_scan_legend_label.isVisible()
+        assert window.parameter_legend_label.isVisible()
+        assert window.loss_legend_label.isVisible()
+        assert window.plot_settings.target_keys() == [
+            "trajectory::parameters", "trajectory::loss",
+        ]
+        assert not hasattr(window, "plot_tabs")
+
         config = window._build_config()
         config["passes"] = [{
             "name": "Sp4",
@@ -3864,17 +3907,6 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
             assert label._legend_anchor == "top-right"
             assert abs((rect.right() - geo.right()) - 8) <= 1
             assert abs((geo.top() - rect.top()) - 8) <= 1
-        assert window.plot_mode_toggle.third_button.text() == (
-            "Loss function"
-        )
-        assert window.plot_stack.currentWidget() is window.plot_widget
-        assert not window.loss_scan_legend_label.isVisible()
-        assert window.parameter_legend_label.isVisible()
-        assert window.loss_legend_label.isVisible()
-        assert window.plot_settings.target_keys() == [
-            "trajectory::parameters", "trajectory::loss",
-        ]
-        assert not hasattr(window, "plot_tabs")
 
         # Loss-scan legends automatically avoid a high-loss peak at right.
         placement_result = {
@@ -3893,6 +3925,8 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         window._on_loss_scan_finished(9, placement_result)
         for _ in range(5):
             APP.processEvents()
+        assert window.view_combo.currentData() == "landscape"
+        assert window.plot_stack.currentWidget() is window.landscape_page
         scan_label = window.loss_scan_legend_label
         scan_rect = _plot_viewport_rect(
             window.loss_scan_widget, window.loss_scan_plot
@@ -3920,9 +3954,9 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
         window._on_loss_scan_finished(7, result)
         APP.processEvents()
         assert window._loss_scan_result == result
-        assert window._plot_mode == "loss_function"
-        assert window.plot_mode_toggle.value() == "loss_function"
-        assert window.plot_stack.currentWidget() is window.loss_scan_widget
+        assert window._plot_mode == "value"
+        assert window.view_combo.currentData() == "landscape"
+        assert window.plot_stack.currentWidget() is window.landscape_page
         assert window.loss_scan_legend_label.isVisible()
         assert not window.parameter_legend_label.isVisible()
         assert not window.loss_legend_label.isVisible()
@@ -3954,19 +3988,25 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
             item for item in plot.items
             if getattr(item, "_trace_role", "") == "reference"
         ]
-        assert len(reference_lines) == 1
-        assert reference_lines[0].value() == pytest.approx(1.0)
-        assert reference_lines[0].pen.color().alpha() == 255
+        # Central, truth and the live pass initial-guess reference lines.
+        assert len(reference_lines) == 3
+        positions = sorted(float(line.value()) for line in reference_lines)
+        assert positions[0] == pytest.approx(0.1)
+        assert positions[1] == pytest.approx(1.0)
+        assert positions[2] == pytest.approx(1.0)
+        central_lines = [
+            line for line in reference_lines
+            if line.pen.color().alpha() == 255
+        ]
+        assert len(central_lines) == 1
+        assert central_lines[0].value() == pytest.approx(1.0)
         scan_entries = window._loss_scan_legend_entries
         assert [entry["label"] for entry in scan_entries] == [
             "Sp4 · loss",
             "central Sp4=1",
+            "true Sp4=1",
+            "Sp4 · guess Sp4=0.1",
             "min loss 0 at Sp4=1",
-        ]
-        assert [entry["display_label"] for entry in scan_entries] == [
-            f"{sp4_latex} · loss",
-            f"central {sp4_latex}=1",
-            f"min loss 0 at {sp4_latex}=1",
         ]
         scan_legend = window.loss_scan_legend_label.text()
         for entry in scan_entries:
@@ -3994,29 +4034,252 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
             item for item in plot.items
             if getattr(item, "_trace_role", "") == "reference"
         ]
-        assert len(log_reference_lines) == 1
-        assert log_reference_lines[0].value() == pytest.approx(
-            np.log10(2.0)
+        log_positions = sorted(
+            float(line.value()) for line in log_reference_lines
+        )
+        assert log_positions == pytest.approx(
+            sorted([np.log10(2.0), np.log10(0.1)])
         )
 
-        # Returning to Value keeps the two-subplot trajectory view intact.
-        window.plot_mode_toggle.left_button.click()
+        # Returning to Inference steps keeps both trajectory subplots intact.
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("steps")
+        )
         APP.processEvents()
-        assert window._plot_mode == "value"
-        assert window.plot_stack.currentWidget() is window.plot_widget
+        assert window._view_key == "steps"
+        assert window.plot_stack.currentWidget() is window.steps_page
         assert window.parameter_legend_label.isVisible()
         assert window.loss_legend_label.isVisible()
         assert not window.loss_scan_legend_label.isVisible()
         assert window.value_plot.getAxis("left").labelText == (
             "inferred value"
         )
-        window.plot_mode_toggle.third_button.click()
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("landscape")
+        )
         APP.processEvents()
-        assert window._plot_mode == "loss_function"
-        assert window.plot_stack.currentWidget() is window.loss_scan_widget
+        assert window._view_key == "landscape"
+        assert window.plot_stack.currentWidget() is window.landscape_page
         assert len(_named_curves(plot, "Sp4 · loss")) == 1
     finally:
         window.close()
+
+
+def test_inverse_loss_landscape_trajectories_and_quantities():
+    window = InverseWindow(FilamentInversePlugin())
+    try:
+        window.show()
+        APP.processEvents()
+        summary = [
+            {
+                "int_idx": 0,
+                "pass_index": 1,
+                "pass_name": "Elastic",
+                "param_keys": ["Sp4", "tau_b"],
+                "Sp4_true": 1.0,
+                "Sp4_inferred": 1.05,
+                "Sp4_rel_error": 0.05,
+                "tau_b_true": 0.5,
+                "tau_b_inferred": 0.52,
+                "tau_b_rel_error": 0.04,
+                "Sp4_initial_guess": 0.2,
+                "initial_guess": {"Sp4": 0.2, "tau_b": 0.1},
+                "trajectory": {
+                    "X_global": [
+                        [0.2, 0.1],
+                        [0.6, 0.3],
+                        [1.05, 0.52],
+                    ],
+                    "F_global": [4.0, 1.0, 0.05],
+                },
+                "ext_params_list": [{}, {}],
+                "sim_params_list": [{}, {}],
+            },
+            {
+                "int_idx": 0,
+                "pass_index": 2,
+                "pass_name": "Viscous",
+                "param_keys": ["tau_b"],
+                "tau_b_true": 0.5,
+                "tau_b_inferred": 0.5,
+                "tau_b_rel_error": 0.0,
+                "trajectory": {
+                    "X_global": [[0.1], [0.5]],
+                    "F_global": [2.0, 0.0],
+                },
+                "ext_params_list": [{}],
+                "sim_params_list": [{}],
+            },
+        ]
+        window._populate_results({"results_summary": summary})
+        APP.processEvents()
+        scan_result = {
+            "param": "Sp4",
+            "values": [0.5, 1.0, 1.5],
+            "losses": [1.0, 0.0, 1.0],
+            "gradients": [-2.0, 0.0, 2.0],
+            "hessians": [4.0, 4.0, 4.0],
+            "center": 1.0,
+            "true_value": 1.0,
+            "spacing": "linear",
+            "bounds": [0.0, 2.0],
+        }
+        window._loss_scan_result = scan_result
+        window.view_combo.setCurrentIndex(
+            window.view_combo.findData("landscape")
+        )
+        APP.processEvents()
+        plot = window.loss_scan_plot
+        assert window.plot_stack.currentWidget() is window.landscape_page
+
+        elastic_curves = _named_curves(plot, "Elastic · trajectory")
+        assert len(elastic_curves) == 1
+        np.testing.assert_allclose(
+            elastic_curves[0].getData()[0], [0.2, 0.6, 1.05]
+        )
+        np.testing.assert_allclose(
+            elastic_curves[0].getData()[1], [4.0, 1.0, 0.05]
+        )
+        assert not _named_curves(plot, "Viscous · trajectory")
+        guess = _named_curves(plot, "Elastic · guess")
+        inferred = _named_curves(plot, "Elastic · inferred")
+        assert len(guess) == 1 and len(inferred) == 1
+        np.testing.assert_allclose(guess[0].getData()[0], [0.2])
+        np.testing.assert_allclose(guess[0].getData()[1], [4.0])
+        np.testing.assert_allclose(inferred[0].getData()[0], [1.05])
+        np.testing.assert_allclose(inferred[0].getData()[1], [0.05])
+        reference_positions = sorted(
+            float(line.value()) for line in plot.items
+            if getattr(line, "_trace_role", "") == "reference"
+        )
+        assert reference_positions == pytest.approx([0.2, 1.0, 1.0, 1.05])
+        legend_labels = [
+            entry["label"] for entry in window._loss_scan_legend_entries
+        ]
+        assert "Elastic · trajectory" in legend_labels
+        assert "Elastic · guess Sp4=0.2" in legend_labels
+        assert "Elastic · inferred Sp4=1.05" in legend_labels
+        assert not any("Viscous" in label for label in legend_labels)
+
+        # Gradient/Hessian change the scan curve and left axis only; the
+        # parameter reference lines stay visible while trajectories/markers
+        # are hidden outside Loss mode.
+        quantity_combo = window.loss_scan_quantity_combo
+        quantity_combo.setCurrentIndex(quantity_combo.findData("gradient"))
+        APP.processEvents()
+        assert plot.getAxis("left").labelText == "dL/dp"
+        gradient_curve = _named_curves(plot, "Sp4 · gradient")
+        assert len(gradient_curve) == 1
+        np.testing.assert_allclose(
+            gradient_curve[0].getData()[1], [-2.0, 0.0, 2.0]
+        )
+        assert not _named_curves(plot, "Elastic · trajectory")
+        assert not _named_curves(plot, "Elastic · guess")
+        assert not _named_curves(plot, "Elastic · inferred")
+        assert sorted(
+            float(line.value()) for line in plot.items
+            if getattr(line, "_trace_role", "") == "reference"
+        ) == pytest.approx([0.2, 1.0, 1.0, 1.05])
+
+        quantity_combo.setCurrentIndex(quantity_combo.findData("hessian"))
+        APP.processEvents()
+        assert plot.getAxis("left").labelText == "d²L/dp²"
+        hessian_curve = _named_curves(plot, "Sp4 · hessian")
+        assert len(hessian_curve) == 1
+        np.testing.assert_allclose(
+            hessian_curve[0].getData()[1], [4.0, 4.0, 4.0]
+        )
+        assert not _named_curves(plot, "Elastic · trajectory")
+
+        quantity_combo.setCurrentIndex(quantity_combo.findData("loss"))
+        APP.processEvents()
+        assert plot.getAxis("left").labelText == "loss"
+        assert _named_curves(plot, "Elastic · trajectory")
+        assert _named_curves(plot, "Elastic · guess")
+        assert _named_curves(plot, "Elastic · inferred")
+    finally:
+        window.close()
+
+
+def test_inverse_plugin_view_hooks_are_generic_and_lazy():
+    created = []
+
+    class FakeViewController:
+        def __init__(self, host, key):
+            self.host = host
+            self.key = key
+            self.widget = QWidget()
+            self.events = []
+            created.append(self)
+
+        def render(self, host, result):
+            self.events.append(("render", result))
+
+        def invalidate(self, host):
+            self.events.append("invalidate")
+
+        def shutdown(self):
+            self.events.append("shutdown")
+
+    class HookPlugin(FakeInversePlugin):
+        def __init__(self):
+            super().__init__()
+            self.available = False
+
+        def inverse_view_specs(self):
+            return [{"key": "extra", "label": "Extra view"}]
+
+        def inverse_view_available(self, host, key):
+            return bool(self.available)
+
+        def create_inverse_view(self, host, key):
+            return FakeViewController(host, key)
+
+    plugin = HookPlugin()
+    window = InverseWindow(plugin)
+    try:
+        window.show()
+        APP.processEvents()
+        keys = [
+            window.view_combo.itemData(i)
+            for i in range(window.view_combo.count())
+        ]
+        assert keys == ["steps", "landscape", "extra"]
+        extra_index = window.view_combo.findData("extra")
+        model = window.view_combo.model()
+        assert not model.item(extra_index).isEnabled()
+        assert window._plugin_views == {}
+        window.view_combo.setCurrentIndex(extra_index)
+        APP.processEvents()
+        assert window._view_key == "steps"
+        assert window._plugin_views == {}
+
+        plugin.available = True
+        window._refresh_view_availability()
+        APP.processEvents()
+        assert model.item(extra_index).isEnabled()
+        window.view_combo.setCurrentIndex(extra_index)
+        APP.processEvents()
+        assert window._view_key == "extra"
+        assert len(created) == 1
+        view = created[0]
+        assert window.plot_stack.currentWidget() is view.widget
+        assert view.events and view.events[-1] == ("render", None)
+
+        result = {"results_summary": []}
+        window._populate_results(result)
+        APP.processEvents()
+        assert ("render", result) in view.events
+
+        window._invalidate_plugin_views()
+        assert "invalidate" in view.events
+        plugin.available = False
+        window._refresh_view_availability()
+        APP.processEvents()
+        assert window._view_key == "steps"
+    finally:
+        window.close()
+    assert "shutdown" in created[0].events
 
 
 def test_collapsible_panels_and_header_widgets():
@@ -4123,9 +4386,10 @@ def test_collapsible_panels_and_header_widgets():
         panels = [
             (window.gt_box, "Ground truth"),
             (window.experimental_box, "Experimental Parameters"),
-            (window.loss_scan_box, "Loss scan"),
             (window.inference_box, "Inference Parameters"),
         ]
+        assert window.landscape_page.isAncestorOf(window.loss_scan_box)
+        assert not window.left_content.isAncestorOf(window.loss_scan_box)
         for panel, title in panels:
             assert isinstance(panel, CollapsibleGroupBox)
             assert panel.title() == title

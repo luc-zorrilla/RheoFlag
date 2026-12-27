@@ -3969,6 +3969,8 @@ def test_filament_inverse_loss_function_plot_view_and_scan_rendering():
             sp4_latex, plugin_symbols, font_px=14
         )
         assert plot.getAxis("left").labelText == "loss"
+        assert plot.getAxis("left").autoSIPrefix is False
+        assert plot.getAxis("bottom").autoSIPrefix is False
         assert list(plot.getViewBox().state["logMode"]) == [False, False]
         curves = _named_curves(plot, "Sp4 · loss")
         assert len(curves) == 1
@@ -4515,6 +4517,9 @@ def test_filament_inverse_view_rows_playback_and_base_jobs():
         rows = view.rows
         assert len(rows) == 2
         assert [row.label_text for row in rows] == ["Elastic", "Viscous"]
+        for row in rows:
+            assert row.plot.getAxis("left").autoSIPrefix is False
+            assert row.plot.getAxis("bottom").autoSIPrefix is False
         assert view.snapshot_pass_combo.count() == 2
         assert [
             view.snapshot_pass_combo.itemText(i)

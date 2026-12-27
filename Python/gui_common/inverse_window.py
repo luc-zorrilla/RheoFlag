@@ -665,6 +665,8 @@ class InverseWindow(QMainWindow):
         self.loss_scan_widget.setBackground(PLOT_BG)
         self.loss_scan_plot = self.loss_scan_widget.addPlot(row=0, col=0)
         self.loss_scan_plot.setTitle("")
+        for axis_name in ("left", "bottom"):
+            self.loss_scan_plot.getAxis(axis_name).enableAutoSIPrefix(False)
         self._set_axis_label(self.loss_scan_plot, "bottom", "parameter")
         self._set_axis_label(self.loss_scan_plot, "left", "loss")
         landscape_layout.addWidget(self.loss_scan_widget, 1)

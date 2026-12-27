@@ -1098,6 +1098,8 @@ class FilamentInverseRow(QWidget):
         self.plot.setTitle("")
         self.plot.setLabel("bottom", "x")
         self.plot.setLabel("left", "y")
+        self.plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.plot.getAxis("left").enableAutoSIPrefix(False)
         self.plot.setAspectLocked(True, ratio=1.0)
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         layout.addWidget(self.plot_widget, 1)

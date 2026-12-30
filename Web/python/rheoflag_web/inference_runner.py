@@ -252,11 +252,13 @@ def _parse_condition(raw: dict, sim_raw: dict, idx: int) -> dict:
             raise ValueError(
                 f"Observation {idx + 1}: dynamic simulations require w0 > 0."
             )
-        # Derived dynamic grid (desktop-compatible fallback): [10/w0, 20/w0]
-        # with 101 samples, i.e. dT = 1/(10 w0) -> [10, 20], dT = 0.1 for w0=1.
-        auto_min = 10.0 / w0
-        auto_max = 20.0 / w0
-        auto_nt = 101
+        # Derived dynamic grid: [10 T0, 20 T0] sampled at dT = T0/50
+        # (501 samples), where T0 = 1/f0 = 2*pi/w0. For w0 = 1 this is
+        # [20*pi, 40*pi] with dT = pi/25.
+        period = 2.0 * math.pi / w0
+        auto_min = 10.0 * period
+        auto_max = 20.0 * period
+        auto_nt = 501
         has_grid = any(k in raw for k in ("T_min", "T_max", "N_T"))
         legacy_grid = (
             not has_grid
@@ -483,7 +485,7 @@ def _build_optimizer(method: str, options: dict, progress_cb, run_info: dict):
     def check_budget():
         if time.perf_counter() > deadline:
             raise _BudgetExceeded(
-                f"Inference exceeded the {options.get('time_budget_s', 120):g} s time budget."
+                f"Inference exceeded the {options.get('time_budget_s', 600):g} s time budget."
             )
 
     def optimizer(objective, x0, **kwargs):
@@ -792,7 +794,7 @@ def run_inference(request: dict, progress: Optional[Callable[[str], None]] = Non
     if base_method == "basinhopping" and _basinhopping is None:
         base_method = "lbfgsb"
         messages.append("Basin-hopping is unavailable in this SciPy build; using L-BFGS-B fallback.")
-    budget = float(opt_in.get("time_budget_s", 120.0))
+    budget = float(opt_in.get("time_budget_s", 600.0))
     if not math.isfinite(budget) or budget <= 0:
         raise ValueError("Time budget must be > 0.")
     default_max_iter = 300 if base_method == "basinhopping" else 200

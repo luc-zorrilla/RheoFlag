@@ -299,14 +299,15 @@ export function planSteps(kind: PlanKind): string[] {
 
 export function gridInfo(w0: number): { dynamic: boolean; text: string; detail: string } {
   if (Number.isFinite(w0) && w0 > 0) {
-    const tMin = 10 / w0;
-    const tMax = 20 / w0;
-    const dT = 1 / (10 * w0);
+    const T0 = (2 * Math.PI) / w0;
+    const tMin = 10 * T0;
+    const tMax = 20 * T0;
+    const dT = T0 / 50;
     const nT = SHOWCASE_DATA.fixed.dynamic_grid.N_T;
     return {
       dynamic: true,
       text: `Dynamic · T ∈ [${formatValue(tMin)}, ${formatValue(tMax)}] · N_T = ${nT} · dT = ${formatValue(dT)}`,
-      detail: "Derived grid: T_min = 10/ω₀, T_max = 20/ω₀, N_T = 101, dT = 1/(10ω₀).",
+      detail: `Derived grid: T_min = 10 T0, T_max = 20 T0, N_T = ${nT}, dT = T0/50 (T0 = 2π/ω₀).`,
     };
   }
   return {

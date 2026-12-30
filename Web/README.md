@@ -55,16 +55,17 @@ The Vite multi-page app serves dedicated showcase GUIs:
   and dynamic observations are both allowed.
 - Inference observations use `A = 1e-3` for curated presets and editable `A`
   and `ω0` per observation. `ψ` is fixed. Dynamic observations derive their
-  read-only grid as `T_min = 10/ω0`, `T_max = 20/ω0`, `N_T = 101`,
-  `dT = 1/(10ω0)` (`[10, 20]`, `dT = 0.1` for `ω0 = 1`); static observations
-  solve equilibrium directly.
+  read-only grid as `T_min = 10 T0`, `T_max = 20 T0`, `N_T = 501`,
+  `dT = T0/50` where `T0 = 2π/ω0` (`[20π, 40π]`, `dT = π/25` for `ω0 = 1`);
+  static observations solve equilibrium directly.
 - Fixed parameter bounds (shown in the setup pill, not editable):
   `Sp4 ∈ [1e-6, 1e6]`, `τ ∈ [0, 1e6]`. Initial guesses default to
   `Sp4 = 0.1` (elastic/joint) and `τ = 0` (viscous/joint).
 - Optimizer is fixed to basin-hopping defaults with L-BFGS-B local searches
-  and an L-BFGS-B fallback; there is no optimizer selector. The Hessian is
-  always computed at the converged optimum (no checkbox); missing or non-finite
-  Hessian/covariance is reported gracefully and standard errors are omitted.
+  and an L-BFGS-B fallback; there is no optimizer selector. Runs use a 600 s
+  total time budget. The Hessian is always computed at the converged optimum
+  (no checkbox); missing or non-finite Hessian/covariance is reported
+  gracefully and standard errors are omitted.
 - Pass plan is derived read-only from the selected scenario and retained while
   editing a custom setup:
   - **Elastic pass**: infer `Sp4` from static observations, assuming `τ = 0`.

@@ -25,7 +25,7 @@ TAU_PARAM = {"key": "tau_b", "guess": 0.0, "lower": 0.0, "upper": 1e6}
 DEFAULT_OPTIMIZER = {
     "method": "basinhopping",
     "seed": 0,
-    "time_budget_s": 120.0,
+    "time_budget_s": 600.0,
 }
 
 
@@ -170,7 +170,7 @@ check(
 )
 
 # ---------------------------------------------------------------------------
-# 3. Viscous-only recovery with derived fallback dynamic grid
+# 3. Viscous-only recovery with derived period-window dynamic grid
 # ---------------------------------------------------------------------------
 if os.environ.get("RF_SKIP_DYNAMIC") != "1":
     viscous_req = make_request(
@@ -195,18 +195,23 @@ if os.environ.get("RF_SKIP_DYNAMIC") != "1":
         v_pass["fixed"]["Sp4"] == 1.0 and v_pass["fixed"]["tau_s"] == 0.0,
     )
     check(
-        "viscous dynamic grid fallback",
+        "viscous period-window dynamic grid",
         obs_v["dynamic"] is True
         and obs_v["static"] is False
-        and obs_v["T_min"] == 10.0
-        and obs_v["T_max"] == 20.0
-        and obs_v["N_T"] == 101
-        and obs_v["nodes_shape"] == [101, 11, 2]
-        and len(obs_v["time"]) == 101
-        and math.isclose(obs_v["time"][0], 10.0, rel_tol=0, abs_tol=1e-9)
-        and math.isclose(obs_v["time"][-1], 20.0, rel_tol=0, abs_tol=1e-9)
-        and math.isclose(obs_v["time"][1] - obs_v["time"][0], 0.1, rel_tol=0, abs_tol=1e-9),
-        f"grid=[{obs_v['time'][0]}, {obs_v['time'][-1]}], dT={obs_v['time'][1] - obs_v['time'][0]:.3g}",
+        and math.isclose(obs_v["T_min"], 20.0 * math.pi, rel_tol=0, abs_tol=1e-9)
+        and math.isclose(obs_v["T_max"], 40.0 * math.pi, rel_tol=0, abs_tol=1e-9)
+        and obs_v["N_T"] == 501
+        and obs_v["nodes_shape"] == [501, 11, 2]
+        and len(obs_v["time"]) == 501
+        and math.isclose(obs_v["time"][0], 20.0 * math.pi, rel_tol=0, abs_tol=1e-9)
+        and math.isclose(obs_v["time"][-1], 40.0 * math.pi, rel_tol=0, abs_tol=1e-9)
+        and math.isclose(
+            obs_v["time"][1] - obs_v["time"][0],
+            math.pi / 25.0,
+            rel_tol=0,
+            abs_tol=1e-9,
+        ),
+        f"grid=[{obs_v['time'][0]}, {obs_v['time'][-1]}], dT={obs_v['time'][1] - obs_v['time'][0]:.4g}",
     )
     check(
         "viscous Hessian computed",

@@ -47,7 +47,7 @@ GUESSES = {
 OPTIMIZER = {
     "method": "basinhopping",
     "seed": 0,
-    "time_budget_s": 120.0,
+    "time_budget_s": 600.0,
 }
 
 
@@ -205,15 +205,15 @@ def _run_preset(preset: dict) -> dict:
 # ---------------------------------------------------------------------------
 def _grid_rule() -> dict:
     return {
-        "mode": "desktop-fallback",
-        "T_min": "10 / w0",
-        "T_max": "20 / w0",
-        "N_T": 101,
-        "dT": "1 / (10 * w0)",
+        "mode": "period-window",
+        "T_min": "10 * T0",
+        "T_max": "20 * T0",
+        "N_T": 501,
+        "dT": "T0 / 50",
         "note": (
-            "For w0 = 1 the derived grid is [10, 20] with dT = 0.1 and 101 "
-            "samples. This is the desktop adapter grid; the [10 T0, 20 T0] "
-            "period-window variant was too slow for interactive inference."
+            "T0 = 1 / f0 = 2*pi / w0. The derived grid is [10 T0, 20 T0] "
+            "with dT = T0 / 50 and 501 samples; for w0 = 1 this is "
+            "[20*pi, 40*pi] with dT = pi / 25."
         ),
     }
 

@@ -621,9 +621,13 @@ button { color: inherit; }
 .time-slider:disabled { opacity: 0.4; cursor: not-allowed; }
 .playback-readout {
   margin-left: auto;
+  flex: none;
+  min-width: 19ch;
   color: #C7CDD6;
   font-family: var(--mono);
   font-size: 0.73rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
 
@@ -691,7 +695,13 @@ button { color: inherit; }
   #flowDial { width: 112px; height: 112px; }
   .flow-dial-caption { font-size: 0.57rem; }
   .result-side { flex-direction: row; align-items: center; flex-wrap: wrap; }
-  .playback-readout { margin-left: 0; width: 100%; white-space: normal; }
+  .playback-readout {
+    margin-left: 0;
+    width: 100%;
+    min-width: 0;
+    text-align: left;
+    white-space: normal;
+  }
   .tip-chart-area, .tip-chart-host { height: 220px; min-height: 220px; }
   .placeholder-card { padding: 1.25rem; }
   .placeholder-card h1 { font-size: 1.45rem; }

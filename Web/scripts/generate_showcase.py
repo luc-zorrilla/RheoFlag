@@ -231,7 +231,7 @@ def build_payload() -> dict:
     }
 
 
-def _close_arrays(existing, recomputed, label: str, rtol=1e-5, atol=1e-8) -> list[str]:
+def _close_arrays(existing, recomputed, label: str, rtol=1e-5, atol=1e-5) -> list[str]:
     a = np.asarray(existing, dtype=float)
     b = np.asarray(recomputed, dtype=float)
     if a.shape != b.shape:

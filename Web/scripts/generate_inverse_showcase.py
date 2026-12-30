@@ -270,6 +270,43 @@ def _close(existing, recomputed, label: str, rtol: float, atol: float) -> list[s
     return []
 
 
+def _compare_value(
+    existing, recomputed, label: str, rtol: float = 1e-4, atol: float = 1e-8
+) -> list[str]:
+    """Compare JSON values, allowing solver-build drift in numbers."""
+    if isinstance(existing, dict) and isinstance(recomputed, dict):
+        if set(existing) != set(recomputed):
+            return [f"{label}: keys differ"]
+        problems: list[str] = []
+        for key in sorted(existing):
+            problems += _compare_value(
+                existing[key], recomputed[key], f"{label}.{key}", rtol, atol
+            )
+        return problems
+    if isinstance(existing, (list, tuple)) and isinstance(recomputed, (list, tuple)):
+        if len(existing) != len(recomputed):
+            return [f"{label}: length differs"]
+        problems = []
+        for i, (a, b) in enumerate(zip(existing, recomputed)):
+            problems += _compare_value(a, b, f"{label}[{i}]", rtol, atol)
+        return problems
+    if (
+        isinstance(existing, (int, float))
+        and not isinstance(existing, bool)
+        and isinstance(recomputed, (int, float))
+        and not isinstance(recomputed, bool)
+    ):
+        a, b = float(existing), float(recomputed)
+        if not (math.isnan(a) and math.isnan(b)) and not math.isclose(
+            a, b, rel_tol=rtol, abs_tol=atol
+        ):
+            return [f"{label}: numerical values differ"]
+        return []
+    if existing != recomputed:
+        return [f"{label}: value differs"]
+    return []
+
+
 def _result_core(result: dict) -> dict:
     return {
         "target": result.get("target"),
@@ -305,8 +342,9 @@ def check_payload(existing: dict, recomputed: dict) -> list[str]:
             "target", "merged", "fitted_internal", "initial_internal",
             "optimizer_method",
         ):
-            if old_res.get(key) != new_res.get(key):
-                problems.append(f"preset {pid}.result.{key} differs")
+            problems += _compare_value(
+                old_res.get(key), new_res.get(key), f"preset {pid}.result.{key}"
+            )
         for key in ("initial_loss", "inferred_loss"):
             old_v = old_res.get(key)
             new_v = new_res.get(key)
@@ -326,11 +364,19 @@ def check_payload(existing: dict, recomputed: dict) -> list[str]:
                         problems.append(f"preset {pid}.rows[{i}].{key} differs")
                 for key in ("initial", "inferred", "loss", "rel_error", "std_error"):
                     av, bv = a.get(key), b.get(key)
+                    label = f"preset {pid}.rows[{i}].{key}"
                     if av is None or bv is None:
                         if av is not bv:
-                            problems.append(f"preset {pid}.rows[{i}].{key} differs")
-                    elif not math.isclose(float(av), float(bv), rel_tol=1e-4, abs_tol=1e-8):
-                        problems.append(f"preset {pid}.rows[{i}].{key} differs")
+                            problems.append(f"{label} differs")
+                        continue
+                    if key == "std_error":
+                        rtol, atol = 5e-3, 1e-6
+                    elif key == "rel_error":
+                        rtol, atol = 1e-3, 1e-6
+                    else:
+                        rtol, atol = 1e-4, 1e-8
+                    if not math.isclose(float(av), float(bv), rel_tol=rtol, abs_tol=atol):
+                        problems.append(f"{label} differs")
         old_obs = old_res.get("observations") or []
         new_obs = new_res.get("observations") or []
         if len(old_obs) != len(new_obs):

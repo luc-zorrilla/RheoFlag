@@ -2,7 +2,10 @@
 
 `engine.py` (forward lab) and `inference_runner.py` (inverse lab) both build
 simulation inputs here, so both modes execute exactly the same model.
-Fixed browser parameters: N=10, k0=1e12, gamma=2, T_min=0, T_sim_max=60.
+Fixed browser parameters: N=10, k0=1e12, gamma=2, T_min=0, T_sim_max=30.
+Dynamic runs support N_T in [2, 1000]. Forward calls may pass a single `tau`
+(then tau_b = tau_s = tau / 2) or the legacy split `tau_b`/`tau_s` keys used
+by the inference runner.
 """
 
 from __future__ import annotations
@@ -16,9 +19,9 @@ from .physics import (
     ViscoElasticFilament_FlowParams_ScalarBending,
 )
 
-FIXED = {"N": 10, "k0": 1e12, "gamma": 2.0, "T_min": 0.0, "T_sim_max": 60.0}
-MAX_N_T = 500
-INITIAL_KINDS = ("Straight", "Proximal bend", "Second bend")
+FIXED = {"N": 10, "k0": 1e12, "gamma": 2.0, "T_min": 0.0, "T_sim_max": 30.0}
+MAX_N_T = 1000
+INITIAL_KINDS = ("Straight", "Bent", "Proximal bend", "Second bend")
 MUTABLE_INTERNAL = ("Sp4", "Beta", "tau_b", "tau_s")
 
 
@@ -32,9 +35,31 @@ def _f(params: dict, key: str) -> float:
     return v
 
 
-def initial_state(N: int, kind: str) -> np.ndarray:
+def initial_state(N: int, kind: str, stored_state=None) -> np.ndarray:
+    """Return the (N+2,) model state vector for an initial condition.
+
+    ``Bent`` is not computed here in the browser; it must be supplied from the
+    versioned asset generated from the first preset's static solution.
+    """
     if kind == "Straight":
         return StraightLine(N)
+    if kind == "Bent":
+        if stored_state is None:
+            raise ValueError(
+                "The Bent initial condition requires its stored initial_state "
+                "vector."
+            )
+        try:
+            state = np.asarray(stored_state, dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("initial_state must be a numeric vector.") from exc
+        if state.ndim != 1 or state.size != N + 2:
+            raise ValueError(
+                f"initial_state must contain {N + 2} values, got shape {state.shape}."
+            )
+        if not np.isfinite(state).all():
+            raise ValueError("initial_state must contain only finite values.")
+        return state.copy()
     if kind == "Proximal bend":
         return ProximalBend(N)
     if kind == "Second bend":
@@ -67,8 +92,26 @@ def build_case(params: dict) -> dict:
     sp4 = _f(params, "Sp4")
     if sp4 <= 0:
         raise ValueError("Sp4 must be positive.")
-    values = {k: _f(params, k) for k in ("Beta", "tau_b", "tau_s", "A", "w0", "psi")}
-    for k in ("Beta", "tau_b", "tau_s", "A", "w0"):
+    values = {k: _f(params, k) for k in ("Beta", "A", "w0", "psi")}
+    has_tau = "tau" in params
+    has_split_tau = "tau_b" in params or "tau_s" in params
+    if has_tau and has_split_tau:
+        raise ValueError("Specify either tau or tau_b/tau_s, not both.")
+    if has_tau:
+        tau = _f(params, "tau")
+        if tau < 0:
+            raise ValueError("tau must be >= 0.")
+        tau_b = tau / 2.0
+        tau_s = tau / 2.0
+    else:
+        tau = None
+        tau_b = _f(params, "tau_b")
+        tau_s = _f(params, "tau_s")
+        if tau_b < 0:
+            raise ValueError("tau_b must be >= 0.")
+        if tau_s < 0:
+            raise ValueError("tau_s must be >= 0.")
+    for k in ("Beta", "A", "w0"):
         if values[k] < 0:
             raise ValueError(f"{k} must be >= 0.")
     t_max = _f(params, "T_max")
@@ -84,12 +127,12 @@ def build_case(params: dict) -> dict:
         "k0": FIXED["k0"],
         "bool_EI": True,
         "Beta": values["Beta"],
-        "tau_b": values["tau_b"],
-        "tau_s": values["tau_s"],
+        "tau_b": tau_b,
+        "tau_s": tau_s,
         "gamma": FIXED["gamma"],
         "n_L": [0.0, 0.0],
         "m_L": 0.0,
-        "X_0": initial_state(N, kind),
+        "X_0": initial_state(N, kind, params.get("initial_state")),
     }
 
     if dynamic:
@@ -106,6 +149,14 @@ def build_case(params: dict) -> dict:
     ext_params = {"Lambdas": None, "Zetas": None, "A": values["A"],
                   "w0": w0, "psi": values["psi"]}
 
+    result_params = {
+        **FIXED, **values, "Sp4": sp4, "tau_b": tau_b, "tau_s": tau_s,
+        "T_max": t_max, "N_T": int(n_t), "dynamic": dynamic, "w0": w0,
+        "initial_kind": kind,
+    }
+    if tau is not None:
+        result_params["tau"] = tau
+
     return {
         "int_params": int_params,
         "ext_params": ext_params,
@@ -116,9 +167,7 @@ def build_case(params: dict) -> dict:
         "static": not dynamic,
         "initial_kind": kind,
         "expected_n_t": n_t if dynamic else 1,
-        "params": {**FIXED, **values, "Sp4": sp4, "T_max": t_max,
-                   "N_T": int(n_t), "dynamic": dynamic, "w0": w0,
-                   "initial_kind": kind},
+        "params": result_params,
     }
 
 

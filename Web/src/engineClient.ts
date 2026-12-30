@@ -8,7 +8,9 @@ import type {
   SimResult,
 } from "./types";
 
-const TIMEOUT_MS = 20_000;
+// The forward model caps a simulation at 30 s of solver time; leave headroom
+// for dynamic runs to return their result before the client-side timeout.
+const TIMEOUT_MS = 60_000;
 
 interface RawData {
   time: Float64Array;
@@ -45,14 +47,20 @@ interface WorkerMessage {
 export class EngineClient {
   private worker: Worker | null = null;
   private readyPromise: Promise<void> | null = null;
+  private readyResolve: (() => void) | null = null;
+  private readyReject: ((e: Error) => void) | null = null;
   private seq = 0;
   private pending = new Map<number, Pending>();
   onStage: ((msg: string) => void) | null = null;
+  onReady: (() => void) | null = null;
+  onError: ((msg: string) => void) | null = null;
 
   private spawn(): Worker {
     const w = new Worker(new URL("./pyodide.worker.ts", import.meta.url), { type: "module" });
     w.onmessage = (ev) => this.handle(ev.data as WorkerMessage);
-    w.onerror = (ev) => this.failAll(new Error(ev.message || "Solver worker crashed."));
+    w.onerror = (ev) => {
+      this.handleFatal(new Error(ev.message || "Solver worker crashed."));
+    };
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
       this.readyReject = reject;
@@ -61,8 +69,14 @@ export class EngineClient {
     return w;
   }
 
-  private readyResolve: (() => void) | null = null;
-  private readyReject: ((e: Error) => void) | null = null;
+  private handleFatal(err: Error) {
+    const w = this.worker;
+    this.worker = null;
+    this.failAll(err);
+    this.readyPromise = null;
+    w?.terminate();
+    this.onError?.(err.message);
+  }
 
   private handle(data: WorkerMessage) {
     if (data.type === "stage" && data.stage) {
@@ -70,12 +84,15 @@ export class EngineClient {
       return;
     }
     if (data.type === "ready") {
-      this.readyResolve?.();
+      const resolve = this.readyResolve;
+      this.readyResolve = null;
+      this.readyReject = null;
+      resolve?.();
+      this.onReady?.();
       return;
     }
     if (data.type === "fatal") {
-      this.readyReject?.(new Error(data.message ?? "Runtime error"));
-      this.failAll(new Error(data.message ?? "Runtime error"));
+      this.handleFatal(new Error(data.message ?? "Runtime error"));
       return;
     }
     if (data.id == null) return;
@@ -126,19 +143,29 @@ export class EngineClient {
       p.reject(err);
     }
     this.pending.clear();
-    this.readyReject?.(err);
+    const rejectReady = this.readyReject;
+    this.readyResolve = null;
+    this.readyReject = null;
+    rejectReady?.(err);
   }
 
   async ensureReady(): Promise<void> {
     if (!this.worker) this.worker = this.spawn();
-    await this.readyPromise;
+    const ready = this.readyPromise;
+    if (ready) await ready;
+  }
+
+  /** Start loading Pyodide in the background so custom runs are fast. */
+  warmUp(): Promise<void> {
+    return this.ensureReady();
   }
 
   /** Hard cancel: kills the worker (a running solve cannot be interrupted cooperatively). */
   kill(reason = "Simulation cancelled.") {
-    this.worker?.terminate();
+    const old = this.worker;
     this.worker = null;
     this.readyPromise = null;
+    old?.terminate();
     this.failAll(new Error(reason));
     this.worker = this.spawn();
   }
@@ -154,7 +181,8 @@ export class EngineClient {
   ): Promise<T> {
     return this.ensureReady().then(() => {
       const id = ++this.seq;
-      const worker = this.worker!;
+      const worker = this.worker;
+      if (!worker) return Promise.reject(new Error("Solver worker is not available."));
       return new Promise<T>((resolve, reject) => {
         const timer = opts.timeoutMs
           ? window.setTimeout(() => {

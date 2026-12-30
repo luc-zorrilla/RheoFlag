@@ -25,7 +25,8 @@ export interface FixedParams {
 export interface SimParams {
   dynamic: boolean;
   initial_kind: string;
-  [key: string]: number | string | boolean;
+  initial_state?: number[];
+  [key: string]: number | string | boolean | number[] | undefined;
 }
 
 export interface SimResult {

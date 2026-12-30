@@ -249,6 +249,7 @@ def run_passes(
         result.pass_params = list(pass_keys)
         result.pass_index = pass_index
         result.initial_guess = dict(pass_initial)
+        result.fixed_params = dict(spec.fixed_params or {})
         result.n_conditions = len(pass_entries)
         result.ext_params_list = [dict(e.ext_params) for e in pass_entries]
         result.sim_params_list = [dict(e.sim_params) for e in pass_entries]

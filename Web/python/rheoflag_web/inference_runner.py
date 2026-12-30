@@ -36,6 +36,7 @@ from inference.passes import PassSpec, elastic_viscous_passes, single_pass  # no
 from .model import (  # noqa: E402
     FIXED,
     INITIAL_KINDS,
+    MAX_N_T,
     MUTABLE_INTERNAL,
     FlowModel,
     build_case,
@@ -171,8 +172,8 @@ def _prepare_target(request: dict):
     n_t = int(sim_in.get("N_T", 50))
     if not math.isfinite(t_max) or t_max <= 0:
         raise ValueError("T_max must be > 0.")
-    if dynamic and not (2 <= n_t <= 500):
-        raise ValueError("N_T must be between 2 and 500 in dynamic mode.")
+    if dynamic and not (2 <= n_t <= MAX_N_T):
+        raise ValueError(f"N_T must be between 2 and {MAX_N_T} in dynamic mode.")
     if source == "synthetic" and not dynamic:
         # Static integration uses a single equilibrium sample.
         n_t_effective = 1

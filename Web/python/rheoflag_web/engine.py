@@ -1,8 +1,9 @@
 """Browser engine: validated, fixed-parameter adapter over the physics core.
 
 Adapted from Python/live_gui/simulator.py with website simplifications:
-  N = 10, k0 = 1e12, gamma = 2, T_min = 0, T_sim_max = 60  (fixed)
-  N_T <= 500 (dynamic). Everything else follows the desktop defaults:
+  N = 10, k0 = 1e12, gamma = 2, T_min = 0, T_sim_max = 30  (fixed)
+  N_T <= 1000 (dynamic). Forward calls pass `tau`; the model maps it to
+  tau_b = tau_s = tau / 2. Everything else follows the desktop defaults:
   BDF for dynamics, hybr root + stability check for statics.
 """
 

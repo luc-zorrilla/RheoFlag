@@ -1,11 +1,11 @@
 {
-  "name": "RheoFlag Lab",
+  "name": "RheoFlag Showcase",
   "short_name": "RheoFlag",
-  "description": "Viscoelastic filament simulator that runs entirely in the browser.",
-  "start_url": ".",
-  "scope": ".",
+  "description": "Viscoelastic filament forward and inverse showcase — precomputed results and in-browser custom runs.",
+  "start_url": "./forward/",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#f8fafc",
-  "theme_color": "#2563eb",
+  "background_color": "#0D0E11",
+  "theme_color": "#0D0E11",
   "icons": []
 }

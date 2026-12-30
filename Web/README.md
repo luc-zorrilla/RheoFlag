@@ -1,66 +1,92 @@
-# RheoFlag Lab (Web)
+# RheoFlag Showcase (Web)
 
 Static GitHub Pages site for the viscoelastic-filament model. **All computation
 and rendering happen in the visitor's browser**; GitHub Pages only serves
 static files.
 
-The single Vite app serves three views from `/RheoFlag/`:
+The Vite multi-page app serves dedicated showcase GUIs:
 
-- `/RheoFlag/` — an overview/walkthrough of the physical system, forward model,
-  generated media and inverse problem.
-- `/RheoFlag/?view=simulate` — the interactive forward simulation lab
-  (synthetic/captured presets, static equilibria and BDF dynamics, live shape
-  playback, tip/end-to-end charts, custom JS transform worker, CSV/PNG export).
-- `/RheoFlag/?view=infer` — the in-browser inference lab (synthetic or
-  captured/imported observations, parameter guesses/bounds, multi-pass
-  filters and fixed overrides, L-BFGS-B/multistart/Nelder-Mead/Powell,
-  time budget, optional Hessian, live loss, fit/trajectory charts, 1D cost
-  landscape, JSON/CSV exports and apply-to-simulate).
+- `/RheoFlag/forward/` — preset-first forward showcase. All curated forward
+  presets are precomputed and bundled as a static asset, so visualization and
+  playback are instant. Editing a parameter switches to a custom case (initial
+  shape preview and empty tip chart) and **Run** solves it locally with the
+  Python engine; returning exactly to a stored preset restores its stored
+  trace without rerunning. Includes the initial-shape controls (`Straight`,
+  `Bent`), static/dynamic mode, linked `T` / `N_T` / `dT` time grid, flow dial,
+  filament playback and `y_tip(t)` chart with linear/log scale (automatic
+  linear fallback for non-positive tip heights).
+- `/RheoFlag/inverse/` — reserved page for the inverse showcase GUI (shown as
+  a placeholder until its workflow is implemented).
+- `/RheoFlag/` — redirects to `./forward/`.
 
-Legacy forward-lab query parameters (`?Sp4=…&mode=…&ic=…`) route to the simulate
-view. `?embed=1` keeps the compact notebook-style preset-only simulate view.
+## Model contract
+
+- Fixed browser parameters: `N=10`, `k0=1e12`, `gamma=2`, `psi=π/2`, `T_min=0`,
+  `T_sim_max=30` s. Dynamic runs allow `N_T` in `2..1000`.
+- Forward tunables: `Sp4` (`1e-3..1e3`), `Beta` (`0` or `1e-3..1e3`), `tau`
+  (`0` or `1e-6..1e6`), `A` (`0` or `1e-6..1`), `w0` (`0` or `1e-6..1e6`),
+  `T` (`1e-6..1e6`), `N_T` (`2..1000`). Static mode bypasses the time grid and
+  uses `w0=0`.
+- A single `tau` maps to `tau_b = tau_s = tau / 2` consistently for presets and
+  custom runs. Legacy split `tau_b`/`tau_s` inputs remain accepted by the shared
+  Python model for the inference runner; mixing both forms is rejected.
+- `Bent` is not computed at runtime: it is the stored model state vector from
+  the first preset's static solution, versioned in the generated showcase asset
+  and reused by relaxation presets and custom `Bent` runs.
+
+## Presets and generated assets
+
+The preset catalogue lives in `scripts/generate_showcase.py` (`PRESETS`). It
+stores each preset's parameters and metadata; the script solves them with the
+same Python engine used in the browser and writes
+`src/showcase/forwardShowcase.generated.json` together with the stored `Bent`
+state.
+
+```bash
+npm run gen:showcase     # regenerate src/showcase/forwardShowcase.generated.json
+npm run check:showcase   # verify the committed asset matches the catalogue
+```
+
+`npm run build` runs `check:showcase` automatically via `prebuild`, so CI fails
+if the generated asset drifts from the preset catalogue or Python engine.
 
 ## Architecture
 
-- **Frontend:** Vite + vanilla TypeScript, uPlot (charts), KaTeX (labels),
-  2D-canvas playback — no framework, no server GUI.
+- **Frontend:** Vite + vanilla TypeScript, uPlot (`y_tip(t)` charts), 2D-canvas
+  playback/flow dial — no framework, no server GUI. Dark graphite/electric
+  theme shared by both showcase pages.
 - **Shared physics core:** `python/rheoflag_web/model.py` builds cases and runs
-  the solver (vendored copy of the desktop physics, kept so this repo is
-  standalone). `engine.py` is the forward adapter consumed by the simulate view.
-- **Inference core:** the browser worker imports the canonical desktop
-  `Python/inference/{engine,passes,transforms}.py` files, synced into
+  the solver; `engine.py` is the forward adapter used by the generator and the
+  browser worker. `physics.py`/`models.py` are a vendored copy of the desktop
+  physics core so this repo is standalone.
+- **Inference core:** `python/rheoflag_web/inference_runner.py` orchestrates
+  browser-safe inference using the canonical desktop
+  `Python/inference/{engine,passes,transforms}.py` files synced into
   `python/rheoflag_web/desktop_inference/inference/` by
   `scripts/sync_python.py`. CI runs `scripts/sync_python.py --check` so the web
-  copies cannot drift from the desktop source. `inference_runner.py` adds a
-  slim sequential, browser-safe orchestration layer (no joblib/dill/signal or
-  filesystem checkpoints): MSE over full state trajectories, bounded optimizers,
-  sequential multistart, cooperative time budgets, optional finite-difference
-  Hessian, and JSON progress events.
-- **Solver worker:** a Web Worker loads pinned Pyodide (CPython + NumPy/SciPy
-  WASM) from jsDelivr and runs both the forward and inference Python paths.
-  Cancellation terminates and respawns the worker (GitHub Pages cannot set
-  COOP/COEP, so there is no `SharedArrayBuffer`).
-- **Fixed web parameters:** `N=10`, `k0=1e12`, `gamma=2`, `T_min=0`,
-  `T_sim_max=60`, `N_T ≤ 500`; tunable simulate parameters come from
-  `src/paramSpec.generated.json` (`npm run gen:schema`).
-- **State and sharing:** simulate parameters and synthetic inference configs
-  are encoded in the URL query string. Captured/imported observation arrays are
-  not put in the URL; export/import them as JSON or CSV.
-- **Offline-ready:** the service worker caches same-origin assets and the pinned
-  Pyodide runtime on first use.
+  copies cannot drift from the desktop source. This backs the inverse GUI when
+  it is added.
+- **Solver worker:** `src/pyodide.worker.ts` loads pinned Pyodide (CPython +
+  NumPy/SciPy WASM) from jsDelivr and runs the forward/inference Python paths.
+  The forward page warms the engine up in the background without blocking
+  preset interaction. Cancellation terminates and respawns the worker (GitHub
+  Pages cannot set COOP/COEP, so there is no `SharedArrayBuffer`).
+- **Offline-ready:** the service worker precaches both showcase pages and
+  caches same-origin assets and the pinned Pyodide runtime on first use.
+  Navigations are network-first with cached page fallbacks.
 
 ## Develop
 
 ```bash
 npm install
-npm run gen:schema   # regenerate src/paramSpec.generated.json
-npm run dev          # http://localhost:5173
-npm run build        # typecheck + production build into dist/
+npm run dev          # http://localhost:5173/forward/ and /inverse/
+npm run build        # showcase check + typecheck + production build into dist/
 npm run preview
 ```
 
-Node ≥ 18 required. The Pyodide runtime (~tens of MB) downloads on first
-*Run* (not on page load).
+Node ≥ 18 required. The Pyodide runtime (~tens of MB) downloads in the
+background on page load for custom runs; preset visualization does not wait
+for it.
 
 ## Deploy (GitHub Pages)
 
@@ -78,12 +104,13 @@ design since it ships to browsers.
 ```bash
 npm run sync:python
 python3 scripts/sync_python.py --check
+python3 scripts/generate_showcase.py --check
 python3 python/test_engine.py
 python3 python/test_inference.py   # RF_SKIP_DYNAMIC=1 skips the slow dynamic check
-npm run build                      # tsc + vite build as smoke test
+npm run build                      # showcase check + tsc + vite build smoke test
 ```
 
-## Walkthrough media
+## Legacy media
 
-`Walkthrough/generate_media.py` regenerates the clips/figures from the Python
-solver into `public/walkthrough/`; see `Walkthrough/README.md`.
+`public/walkthrough/` and `Walkthrough/generate_media.py` are retained from the
+previous overview page but are not referenced by the showcase pages.

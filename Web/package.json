@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "prebuild": "npm run check:showcase",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "gen:schema": "python3 python/export_schema.py",
+    "gen:showcase": "python3 scripts/generate_showcase.py",
+    "check:showcase": "python3 scripts/generate_showcase.py --check",
     "sync:python": "python3 scripts/sync_python.py",
     "test:engine": "python3 python/test_engine.py",
     "test:inference": "python3 python/test_inference.py",

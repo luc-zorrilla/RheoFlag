@@ -8,7 +8,10 @@ import {
   createObservation,
   escapeHtml,
   findPresetMatch,
+  formatEstimate,
   formatLoss,
+  formatParamName,
+  formatRelError,
   gridInfo,
   hydrateResult,
   planNeedsSp4,
@@ -72,6 +75,12 @@ function setText(node: HTMLElement, text: string): void {
   if (node.textContent !== text) node.textContent = text;
 }
 
+function preferredObservationIndex(result: InferenceResult): number {
+  const observations = result.observations ?? [];
+  const dynamicIndex = observations.findIndex((obs) => obs.dynamic || obs.w0 > 0);
+  return dynamicIndex >= 0 ? dynamicIndex : 0;
+}
+
 export function mountInverseShowcase(root: HTMLElement): void {
   const fixed = SHOWCASE_DATA.fixed;
   root.innerHTML = `
@@ -84,44 +93,63 @@ export function mountInverseShowcase(root: HTMLElement): void {
             <p class="tagline">Parameter inference for the viscoelastic filament model · presets ready instantly</p>
           </div>
         </div>
+        <div class="engine-pill" id="enginePill" role="status" aria-live="polite">
+          <span class="engine-dot" id="engineDot"></span>
+          <span class="engine-copy">
+            <strong id="engineTitle">Python engine</strong>
+            <span id="engineDetail">Starting in the background…</span>
+          </span>
+        </div>
       </header>
 
-      <main class="showcase-layout">
-        <aside class="sidebar">
-          <section class="panel-card presets-card">
-            <div class="section-head">
-              <h2>Presets</h2>
-              <span class="hint">Precomputed</span>
-            </div>
-            <div class="preset-list" id="inversePresetList"></div>
-          </section>
+      <section class="preset-rail" aria-label="Presets">
+        <div class="preset-rail-head">
+          <h2>Presets</h2>
+          <span class="hint">Precomputed · instant switch</span>
+        </div>
+        <div class="preset-list" id="inversePresetList"></div>
+      </section>
 
+      <main class="workbench">
+        <aside class="workbench-setup">
           <section class="panel-card setup-card">
             <div class="section-head">
               <h2>Setup</h2>
-              <span class="state-pill" id="setupBadge">Preset</span>
             </div>
 
-            <div class="setup-subhead">Ground truth</div>
-            <div class="inverse-field-list">
-              <div class="inverse-field-row">
+            <div class="tg-grid">
+              <div class="tg-field">
                 <label for="trueSp4">
                   <span class="param-sym">Sp⁴</span>
-                  <span class="param-label">Bending elasticity</span>
+                  <span class="tg-role">truth</span>
                 </label>
                 <input class="num-input" id="trueSp4" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
               </div>
-              <div class="inverse-field-row">
+              <div class="tg-field">
                 <label for="trueTau">
                   <span class="param-sym">τ</span>
-                  <span class="param-label">Bending viscosity</span>
+                  <span class="tg-role">truth</span>
                 </label>
                 <input class="num-input" id="trueTau" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="tg-field" id="guessSp4Row">
+                <label for="guessSp4">
+                  <span class="param-sym">Sp⁴</span>
+                  <span class="tg-role">guess</span>
+                </label>
+                <input class="num-input" id="guessSp4" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="tg-field" id="guessTauRow">
+                <label for="guessTau">
+                  <span class="param-sym">τ</span>
+                  <span class="tg-role">guess</span>
+                </label>
+                <input class="num-input" id="guessTau" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
               </div>
             </div>
 
             <div class="setup-subhead">
-              Observations
+              <span>Observations</span>
               <span class="hint" id="obsCountHint"></span>
             </div>
             <div class="obs-list" id="obsList"></div>
@@ -130,27 +158,12 @@ export function mountInverseShowcase(root: HTMLElement): void {
               <button type="button" class="btn small" id="addDynamicBtn">+ Dynamic</button>
             </div>
 
-            <div class="setup-subhead">Initial guesses</div>
-            <div class="inverse-field-list" id="guessFields">
-              <div class="inverse-field-row" id="guessSp4Row">
-                <label for="guessSp4">
-                  <span class="param-sym">Sp⁴</span>
-                  <span class="param-label">Elasticity guess</span>
-                </label>
-                <input class="num-input" id="guessSp4" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
-              </div>
-              <div class="inverse-field-row" id="guessTauRow">
-                <label for="guessTau">
-                  <span class="param-sym">τ</span>
-                  <span class="param-label">Viscosity guess</span>
-                </label>
-                <input class="num-input" id="guessTau" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
-              </div>
-            </div>
+            <details class="setup-disclosure">
+              <summary>Plan &amp; bounds</summary>
+              <div class="plan-box" id="planBox"></div>
+              <div class="bounds-pill" id="boundsPill"></div>
+            </details>
 
-            <div class="setup-subhead">Inference plan</div>
-            <div class="plan-box" id="planBox"></div>
-            <div class="bounds-pill" id="boundsPill"></div>
             <div class="setup-validation" id="setupValidation" role="alert"></div>
 
             <div class="run-actions">
@@ -162,69 +175,55 @@ export function mountInverseShowcase(root: HTMLElement): void {
             </div>
             <div class="run-status" id="runStatus" role="status" aria-live="polite"></div>
           </section>
-
-          <section class="panel-card engine-card">
-            <div class="engine-row">
-              <span class="engine-dot" id="engineDot"></span>
-              <div class="engine-copy">
-                <strong id="engineTitle">Python engine</strong>
-                <span id="engineDetail">Starting in the background…</span>
-              </div>
-            </div>
-            <p class="engine-footnote">
-              Presets are served as static data. Custom inference uses Pyodide + NumPy/SciPy
-              locally in your browser, with no server compute.
-            </p>
-          </section>
         </aside>
 
-        <section class="stage">
-          <div class="panel-card result-head">
-            <div class="result-copy">
-              <div class="eyebrow" id="resultSource">PRESET</div>
-              <h2 id="resultTitle">—</h2>
-              <p id="resultDescription"></p>
-            </div>
-            <div class="result-side">
-              <span class="state-pill" id="resultBadge">Stored preset</span>
-              <span class="meta" id="elapsedText"></span>
-            </div>
-          </div>
-
-          <div class="stale-banner" id="stageBanner" hidden></div>
-
-          <div class="panel-card view-toolbar-card">
-            <div class="view-toolbar">
-              <div class="card-title">
-                <h3>Inspection</h3>
-                <span class="meta" id="viewMeta"></span>
+        <section class="workbench-stage stage">
+          <div class="stage-header">
+            <div class="stage-head">
+              <div class="stage-title-wrap">
+                <h2 id="resultTitle">—</h2>
+                <span class="state-pill" id="resultBadge">Stored preset</span>
               </div>
               <div class="segmented compact inverse-view-tabs" id="viewTabs" role="group" aria-label="Result view">
-                <button type="button" class="seg-btn" data-view="results" aria-pressed="true">Inference results</button>
-                <button type="button" class="seg-btn" data-view="steps" aria-pressed="false">Inference steps</button>
-                <button type="button" class="seg-btn" data-view="filaments" aria-pressed="false">Filaments</button>
+                <button type="button" class="seg-btn" data-view="filaments" aria-pressed="true">Filaments</button>
+                <button type="button" class="seg-btn" data-view="results" aria-pressed="false">Results</button>
+                <button type="button" class="seg-btn" data-view="steps" aria-pressed="false">Steps</button>
               </div>
             </div>
+            <div class="answer-strip" id="answerStrip" aria-live="polite"></div>
+            <div class="stage-notice" id="stageNotice" hidden></div>
           </div>
 
           <div class="inverse-view" id="inverseView"></div>
-
-          <div class="fixed-model-footer" aria-label="Fixed model parameters">
-            <span class="fixed-model-pill">
-              Fixed model · τ<sub>s</sub> = 0, τ = τ<sub>b</sub>, N = ${fixed.N},
-              k₀ = ${formatValue(fixed.k0)}, γ = ${formatValue(fixed.gamma)}, ψ = π/2,
-              T<sub>sim,max</sub> = ${formatValue(fixed.T_sim_max)} s ·
-              f₀ = ω₀ / (2π), T₀ = 1 / f₀
-            </span>
-          </div>
         </section>
       </main>
+
+      <footer class="info-footer">
+        <details class="info-disclosure">
+          <summary>Model &amp; engine info</summary>
+          <div class="info-grid">
+            <p>
+              <strong>Fixed model</strong><br>
+              <span class="fixed-model-pill">
+                τ<sub>s</sub> = 0, τ = τ<sub>b</sub>, N = ${fixed.N},
+                k₀ = ${formatValue(fixed.k0)}, γ = ${formatValue(fixed.gamma)}, ψ = π/2,
+                T<sub>sim,max</sub> = ${formatValue(fixed.T_sim_max)} s ·
+                f₀ = ω₀ / (2π), T₀ = 1 / f₀
+              </span>
+            </p>
+            <p>
+              <strong>Browser engine</strong><br>
+              Presets are served as static data. Custom inference uses Pyodide + NumPy/SciPy
+              locally in your browser, with no server compute.
+            </p>
+          </div>
+        </details>
+      </footer>
     </div>
   `;
 
   const appEl = byId<HTMLDivElement>("inverseApp");
   const presetListEl = byId<HTMLDivElement>("inversePresetList");
-  const setupBadgeEl = byId<HTMLSpanElement>("setupBadge");
   const trueSp4Input = byId<HTMLInputElement>("trueSp4");
   const trueTauInput = byId<HTMLInputElement>("trueTau");
   const obsListEl = byId<HTMLDivElement>("obsList");
@@ -242,16 +241,14 @@ export function mountInverseShowcase(root: HTMLElement): void {
   const cancelBtn = byId<HTMLButtonElement>("cancelBtn");
   const runProgressEl = byId<HTMLDivElement>("runProgress");
   const runStatusEl = byId<HTMLDivElement>("runStatus");
+  const enginePillEl = byId<HTMLDivElement>("enginePill");
   const engineDotEl = byId<HTMLSpanElement>("engineDot");
   const engineTitleEl = byId<HTMLElement>("engineTitle");
   const engineDetailEl = byId<HTMLSpanElement>("engineDetail");
-  const resultSourceEl = byId<HTMLDivElement>("resultSource");
   const resultTitleEl = byId<HTMLHeadingElement>("resultTitle");
-  const resultDescEl = byId<HTMLParagraphElement>("resultDescription");
   const resultBadgeEl = byId<HTMLSpanElement>("resultBadge");
-  const elapsedTextEl = byId<HTMLSpanElement>("elapsedText");
-  const stageBannerEl = byId<HTMLDivElement>("stageBanner");
-  const viewMetaEl = byId<HTMLSpanElement>("viewMeta");
+  const answerStripEl = byId<HTMLDivElement>("answerStrip");
+  const stageNoticeEl = byId<HTMLDivElement>("stageNotice");
   const viewTabs = Array.from(document.querySelectorAll<HTMLButtonElement>("#viewTabs .seg-btn"));
   const inverseViewEl = byId<HTMLDivElement>("inverseView");
 
@@ -270,11 +267,21 @@ export function mountInverseShowcase(root: HTMLElement): void {
   let runToken = 0;
   let runMessage: RunMessage | null = null;
   let progress: ProgressState | null = null;
-  let activeView: ViewKind = "results";
+  let activeView: ViewKind = "filaments";
   let viewCleanup: (() => void) | null = null;
-  const filamentState: FilamentViewState = { obsIndex: 0, frame: 0 };
+  const filamentState: FilamentViewState = {
+    obsIndex: preferredObservationIndex(PRESET_STATES[0].result),
+    frame: 0,
+    autoplay: true,
+  };
   let engineState: "loading" | "ready" | "error" = "loading";
   let engineStage = "Starting Python engine in the background…";
+
+  function resetFilamentState(result: InferenceResult): void {
+    filamentState.obsIndex = preferredObservationIndex(result);
+    filamentState.frame = 0;
+    filamentState.autoplay = true;
+  }
 
   boundsPillEl.textContent =
     `Bounds · Sp⁴ ∈ [${formatValue(fixed.bounds.Sp4[0])}, ${formatValue(fixed.bounds.Sp4[1])}]` +
@@ -313,8 +320,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
     sourcePresetId = stored.preset.id;
     runMessage = null;
     progress = null;
-    filamentState.obsIndex = 0;
-    filamentState.frame = 0;
+    resetFilamentState(stored.result);
     applySetupToControls();
     renderActiveView();
   }
@@ -501,9 +507,8 @@ export function mountInverseShowcase(root: HTMLElement): void {
     applyDisabledState();
     updateValidationAndRun();
     updateChrome();
-    if (resultChanged) {
-      filamentState.obsIndex = 0;
-      filamentState.frame = 0;
+    if (resultChanged && currentResult) {
+      resetFilamentState(currentResult.result);
       renderActiveView();
     }
   }
@@ -526,12 +531,6 @@ export function mountInverseShowcase(root: HTMLElement): void {
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-pressed", String(active));
     }
-    viewMetaEl.textContent =
-      activeView === "results"
-        ? "estimates & diagnostics"
-        : activeView === "steps"
-          ? "optimizer trace"
-          : "truth / initial / inferred";
   }
 
   function progressText(): string {
@@ -552,6 +551,33 @@ export function mountInverseShowcase(root: HTMLElement): void {
     return "Running inference…";
   }
 
+  function renderAnswerStrip(): void {
+    if (!currentResult) {
+      answerStripEl.innerHTML = `<div class="answer-empty">No result yet — adjust the setup and press Run.</div>`;
+      return;
+    }
+    const result = currentResult.result;
+    const paramItems = result.rows.map((row) => `
+      <div class="answer-item answer-param">
+        <span class="answer-label">${escapeHtml(formatParamName(row.param))} inferred</span>
+        <strong class="answer-value">${formatEstimate(row.inferred)}</strong>
+        <span class="answer-sub">error ${formatRelError(row.rel_error)}</span>
+      </div>
+    `).join("");
+    answerStripEl.innerHTML = `
+      ${paramItems}
+      <div class="answer-item">
+        <span class="answer-label">Loss · initial → final</span>
+        <strong class="answer-value">${formatLoss(result.initial_loss)} → ${formatLoss(result.inferred_loss)}</strong>
+      </div>
+      <div class="answer-item">
+        <span class="answer-label">Runtime</span>
+        <strong class="answer-value">${formatValue(result.elapsed_s)} s</strong>
+        <span class="answer-sub">${escapeHtml(result.optimizer_method)}</span>
+      </div>
+    `;
+  }
+
   function updateChrome(): void {
     const match = findPresetMatch(currentSetup);
     const validation = validateSetup(currentSetup);
@@ -569,98 +595,53 @@ export function mountInverseShowcase(root: HTMLElement): void {
     }
 
     if (running) {
-      setupBadgeEl.textContent = "Running";
-      setupBadgeEl.className = "state-pill pill-running";
-    } else if (match) {
-      setupBadgeEl.textContent = "Preset";
-      setupBadgeEl.className = "state-pill pill-preset";
-    } else if (currentResult?.origin === "custom" && !stale) {
-      setupBadgeEl.textContent = "Custom result";
-      setupBadgeEl.className = "state-pill pill-custom";
-    } else {
-      setupBadgeEl.textContent = "Modified";
-      setupBadgeEl.className = "state-pill pill-modified";
-    }
-
-    if (running) {
-      resultSourceEl.textContent = "CUSTOM RUN";
       resultTitleEl.textContent = "Custom inference";
-      resultDescEl.textContent = "Running in your browser with the current setup…";
       resultBadgeEl.textContent = "Running";
       resultBadgeEl.className = "state-pill pill-running";
-      elapsedTextEl.textContent =
-        progress?.elapsed != null ? `${formatValue(progress.elapsed)} s elapsed` : "";
     } else if (match) {
-      const index = PRESET_STATES.findIndex((s) => s.preset.id === match.preset.id);
-      resultSourceEl.textContent =
-        `PRESET ${String(index + 1).padStart(2, "0")} / ${String(PRESET_STATES.length).padStart(2, "0")}`;
       resultTitleEl.textContent = match.preset.name;
-      resultDescEl.textContent = match.preset.description;
       resultBadgeEl.textContent = "Stored preset";
       resultBadgeEl.className = "state-pill pill-preset";
-      elapsedTextEl.textContent = "Precomputed result";
     } else if (currentResult) {
-      resultSourceEl.textContent = stale ? "CUSTOM SETUP" : "CUSTOM RUN";
       resultTitleEl.textContent = "Custom inference";
+      resultBadgeEl.textContent = stale ? "Stale result" : "Custom result";
+      resultBadgeEl.className = stale ? "state-pill pill-modified" : "state-pill pill-custom";
+    } else {
+      resultTitleEl.textContent = "Custom inference";
+      resultBadgeEl.textContent = "Modified";
+      resultBadgeEl.className = "state-pill pill-modified";
+    }
+
+    renderAnswerStrip();
+
+    if (running) {
+      stageNoticeEl.hidden = false;
+      stageNoticeEl.className = "stage-notice is-running";
+      stageNoticeEl.innerHTML = `<strong>Running</strong><span>${escapeHtml(progressText())}</span>`;
+    } else if (stale) {
       const originName = currentResult.origin === "preset" && currentResult.presetId
         ? (PRESET_STATES.find((s) => s.preset.id === currentResult.presetId)?.preset.name ?? "preset")
         : "custom";
-      resultDescEl.textContent = stale
-        ? `Modified setup — showing the previous ${originName} result until you run again.`
-        : "Computed in your browser with the current setup.";
-      resultBadgeEl.textContent = stale ? "Stale result" : "Custom result";
-      resultBadgeEl.className = stale ? "state-pill pill-modified" : "state-pill pill-custom";
-      elapsedTextEl.textContent =
-        `Computed in ${formatValue(currentResult.result.elapsed_s)} s`;
+      stageNoticeEl.hidden = false;
+      stageNoticeEl.className = "stage-notice";
+      stageNoticeEl.innerHTML = `<strong>Setup modified</strong><span>Showing the previous ${escapeHtml(originName)} result. Press Run to recompute.</span>`;
     } else {
-      resultSourceEl.textContent = "CUSTOM SETUP";
-      resultTitleEl.textContent = "Custom inference";
-      resultDescEl.textContent = "Edit the setup and press Run to infer parameters in your browser.";
-      resultBadgeEl.textContent = "Modified";
-      resultBadgeEl.className = "state-pill pill-modified";
-      elapsedTextEl.textContent = "";
-    }
-
-    if (running) {
-      stageBannerEl.hidden = false;
-      stageBannerEl.className = "stale-banner is-running";
-      stageBannerEl.innerHTML = `
-        <div class="banner-copy">
-          <strong>Running inference</strong>
-          <span>${escapeHtml(progressText())}</span>
-        </div>
-      `;
-    } else if (stale) {
-      stageBannerEl.hidden = false;
-      stageBannerEl.className = "stale-banner";
-      stageBannerEl.innerHTML = `
-        <div class="banner-copy">
-          <strong>Setup modified</strong>
-          <span>Showing the previous result. Press Run to recompute for the current setup.</span>
-        </div>
-      `;
-    } else {
-      stageBannerEl.hidden = true;
-      stageBannerEl.innerHTML = "";
+      stageNoticeEl.hidden = true;
+      stageNoticeEl.innerHTML = "";
     }
 
     runStatusEl.className = "run-status";
-    if (running) {
-      runStatusEl.textContent = progressText();
-    } else if (runMessage) {
+    runStatusEl.textContent = "";
+    if (!running && runMessage) {
       runStatusEl.classList.add(runMessage.kind === "error" ? "error" : "info");
       runStatusEl.textContent = runMessage.text;
-    } else if (validation) {
-      runStatusEl.classList.add("error");
-      runStatusEl.textContent = "Resolve the setup issue above to run.";
-    } else if (match) {
-      runStatusEl.textContent = "Showing stored preset data. Edit the setup to enable Run.";
-    } else if (currentResult?.origin === "custom" && !stale) {
-      runStatusEl.textContent =
-        `Inference complete in ${formatValue(currentResult.result.elapsed_s)} s.`;
-    } else if (stale) {
-      runStatusEl.textContent = "Setup modified — press Run to recompute.";
-    } else {
+    } else if (!running && validation) {
+      runStatusEl.textContent = "";
+    } else if (!running && match) {
+      runStatusEl.textContent = "Stored preset — edit setup to enable Run.";
+    } else if (!running && stale) {
+      runStatusEl.textContent = "";
+    } else if (!running) {
       runStatusEl.textContent = "Adjust the setup and press Run.";
     }
     updateViewTabs();
@@ -870,10 +851,9 @@ export function mountInverseShowcase(root: HTMLElement): void {
       progress = null;
       runMessage = {
         kind: "info",
-        text: `Inference complete in ${formatValue(result.elapsed_s)} s.`,
+        text: "Inference complete — result updated.",
       };
-      filamentState.obsIndex = 0;
-      filamentState.frame = 0;
+      resetFilamentState(result);
       applyDisabledState();
       updateValidationAndRun();
       updateChrome();
@@ -913,7 +893,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
     engineDotEl.className = `engine-dot ${state}`;
     if (state === "ready") {
       setText(engineTitleEl, "Python engine ready");
-      setText(engineDetailEl, "Background warm-up complete · custom inference enabled.");
+      setText(engineDetailEl, "Custom inference enabled");
     } else if (state === "error") {
       setText(engineTitleEl, "Python engine unavailable");
       setText(engineDetailEl, detail);
@@ -921,6 +901,9 @@ export function mountInverseShowcase(root: HTMLElement): void {
       setText(engineTitleEl, "Python engine");
       setText(engineDetailEl, detail);
     }
+    enginePillEl.title = `${engineTitleEl.textContent ?? "Python engine"} · ${detail}`;
+    enginePillEl.classList.toggle("is-ready", state === "ready");
+    enginePillEl.classList.toggle("is-error", state === "error");
     if (running) updateChrome();
   }
 

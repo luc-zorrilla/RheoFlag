@@ -13,7 +13,6 @@ import {
   formatNum,
   formatParamName,
   formatRelError,
-  packLoss,
   packNodes,
   paramColor,
   relativeErrorText,
@@ -103,6 +102,73 @@ function renderPassDiag(pass: PassOut): string {
 
 export function renderResultsView(container: HTMLElement, result: InferenceResult): Cleanup {
   const activePasses = result.passes.filter((p) => !p.skipped).length;
+  const recoveryCards = result.rows.map((row) => `
+    <article class="recovery-card">
+      <div class="recovery-head">
+        <span class="param-chip">${escapeHtml(formatParamName(row.param))}</span>
+        <span class="state-pill ${row.converged ? "pill-converged" : "pill-not-converged"}">
+          ${row.converged ? "Converged" : "Not converged"}
+        </span>
+      </div>
+      <div class="recovery-flow">
+        <div class="recovery-value">
+          <span class="recovery-label">Truth</span>
+          <strong>${formatNum(row.true, 5)}</strong>
+        </div>
+        <span class="recovery-arrow" aria-hidden="true">→</span>
+        <div class="recovery-value">
+          <span class="recovery-label">Inferred</span>
+          <strong class="recovery-inferred">${formatEstimate(row.inferred)}</strong>
+        </div>
+      </div>
+      <div class="recovery-meta">
+        <span class="recovery-meta-item"><span>Error</span><strong>${formatRelError(row.rel_error)}</strong></span>
+        <span class="recovery-meta-item"><span>Uncertainty</span><strong>${row.std_error != null ? `± ${formatNum(row.std_error, 4)}` : "n/a"}</strong></span>
+        <span class="recovery-meta-item"><span>Pass</span><strong>${escapeHtml(row.pass_name)}</strong></span>
+      </div>
+    </article>
+  `).join("");
+
+  const passPath = result.passes.map((pass, idx) => {
+    if (pass.skipped) {
+      return `
+        <div class="pass-node is-skipped">
+          <span class="pass-step">${idx + 1}</span>
+          <span class="pass-info">
+            <strong>${escapeHtml(pass.name)}</strong>
+            <span>${escapeHtml(pass.skip_reason || "No matching observations.")}</span>
+          </span>
+          <span class="state-pill">Skipped</span>
+        </div>
+      `;
+    }
+    const r = pass.result;
+    if (!r) {
+      return `
+        <div class="pass-node is-skipped">
+          <span class="pass-step">${idx + 1}</span>
+          <span class="pass-info">
+            <strong>${escapeHtml(pass.name)}</strong>
+            <span>No result was returned for this pass.</span>
+          </span>
+        </div>
+      `;
+    }
+    const paramText = pass.params.map((key) => escapeHtml(formatParamName(key))).join(", ");
+    return `
+      <div class="pass-node ${r.converged ? "is-converged" : "is-not-converged"}">
+        <span class="pass-step">${idx + 1}</span>
+        <span class="pass-info">
+          <strong>${escapeHtml(pass.name)}</strong>
+          <span>${paramText || "—"} · loss ${formatLoss(r.loss)} · ${r.n_iter} iters</span>
+        </span>
+        <span class="state-pill ${r.converged ? "pill-converged" : "pill-not-converged"}">
+          ${r.converged ? "Converged" : "Not converged"}
+        </span>
+      </div>
+    `;
+  }).join(`<span class="pass-arrow" aria-hidden="true">→</span>`);
+
   const rows = result.rows.map((row) => `
     <tr>
       <td><span class="param-chip">${escapeHtml(formatParamName(row.param))}</span></td>
@@ -118,9 +184,10 @@ export function renderResultsView(container: HTMLElement, result: InferenceResul
         : `<span class="state-pill pill-not-converged">Not converged</span>`}</td>
     </tr>
   `).join("");
+
   const messages = result.messages.length
     ? `
-      <section class="panel-card inverse-subcard">
+      <section class="diagnostics-block">
         <div class="card-title-row">
           <div class="card-title"><h3>Run notes</h3><span class="meta">solver &amp; Hessian diagnostics</span></div>
         </div>
@@ -130,61 +197,69 @@ export function renderResultsView(container: HTMLElement, result: InferenceResul
       </section>
     `
     : "";
+
   container.innerHTML = `
-    <div class="summary-grid">
-      <div class="metric-card">
-        <div class="metric-label">Initial loss</div>
-        <div class="metric-value">${formatLoss(result.initial_loss)}</div>
-        <div class="metric-detail">at initial guess</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-label">Inferred loss</div>
-        <div class="metric-value accent">${formatLoss(result.inferred_loss)}</div>
-        <div class="metric-detail">relative MSE</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-label">Runtime</div>
-        <div class="metric-value">${formatValue(result.elapsed_s)} s</div>
-        <div class="metric-detail">${escapeHtml(result.optimizer_method)}</div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-label">Setup</div>
-        <div class="metric-value">${result.observations.length} obs</div>
-        <div class="metric-detail">${activePasses} pass${activePasses === 1 ? "" : "es"} completed</div>
-      </div>
+    <div class="results-view">
+      <section class="view-section">
+        <div class="card-title-row">
+          <div class="card-title"><h3>Parameter recovery</h3><span class="meta">truth → inferred · uncertainty</span></div>
+        </div>
+        <div class="recovery-grid">
+          ${recoveryCards || `<div class="empty-view">No parameter estimates.</div>`}
+        </div>
+      </section>
+      <section class="view-section">
+        <div class="card-title-row">
+          <div class="card-title">
+            <h3>Pass path</h3>
+            <span class="meta">${activePasses} active pass${activePasses === 1 ? "" : "es"}</span>
+          </div>
+        </div>
+        <div class="pass-path">
+          ${passPath || `<p class="diag-note">No passes recorded.</p>`}
+        </div>
+      </section>
+      <details class="technical-disclosure">
+        <summary>
+          Technical diagnostics
+          <span class="meta">estimates table · Hessian · covariance${result.messages.length ? " · run notes" : ""}</span>
+        </summary>
+        <div class="technical-body">
+          <section class="diagnostics-block">
+            <div class="card-title-row">
+              <div class="card-title"><h3>Parameter estimates</h3><span class="meta">truth · initial · inferred</span></div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Parameter</th>
+                    <th>Pass</th>
+                    <th class="num">Truth</th>
+                    <th class="num">Initial</th>
+                    <th class="num">Inferred</th>
+                    <th class="num">Rel. error</th>
+                    <th class="num">Std. error</th>
+                    <th class="num">Loss</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>${rows || `<tr><td colspan="9">No parameter estimates.</td></tr>`}</tbody>
+              </table>
+            </div>
+          </section>
+          <section class="diagnostics-block">
+            <div class="card-title-row">
+              <div class="card-title"><h3>Pass diagnostics</h3><span class="meta">always-computed Hessian · uncertainty</span></div>
+            </div>
+            <div class="diag-stack">
+              ${result.passes.map(renderPassDiag).join("") || `<p class="diag-note">No pass diagnostics.</p>`}
+            </div>
+          </section>
+          ${messages}
+        </div>
+      </details>
     </div>
-    <section class="panel-card inverse-subcard">
-      <div class="card-title-row">
-        <div class="card-title"><h3>Parameter estimates</h3><span class="meta">truth · initial · inferred</span></div>
-      </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Parameter</th>
-              <th>Pass</th>
-              <th class="num">Truth</th>
-              <th class="num">Initial</th>
-              <th class="num">Inferred</th>
-              <th class="num">Rel. error</th>
-              <th class="num">Std. error</th>
-              <th class="num">Loss</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>${rows || `<tr><td colspan="9">No parameter estimates.</td></tr>`}</tbody>
-        </table>
-      </div>
-    </section>
-    <section class="panel-card inverse-subcard">
-      <div class="card-title-row">
-        <div class="card-title"><h3>Pass diagnostics</h3><span class="meta">always-computed Hessian · uncertainty</span></div>
-      </div>
-      <div class="diag-stack">
-        ${result.passes.map(renderPassDiag).join("") || `<p class="diag-note">No pass diagnostics.</p>`}
-      </div>
-    </section>
-    ${messages}
   `;
   return null;
 }
@@ -226,45 +301,42 @@ export function renderStepsView(container: HTMLElement, result: InferenceResult)
   }).join("");
 
   container.innerHTML = `
-    <div class="summary-strip panel-card">
-      <div><span class="metric-label">Steps</span><strong>${steps.length}</strong></div>
-      <div><span class="metric-label">Initial loss</span><strong>${formatLoss(result.initial_loss)}</strong></div>
-      <div><span class="metric-label">Inferred loss</span><strong>${formatLoss(result.inferred_loss)}</strong></div>
-      <div><span class="metric-label">Parameters</span><strong>${paramKeys.map((k) => escapeHtml(formatParamName(k))).join(", ") || "—"}</strong></div>
-    </div>
-    <div class="chart-grid">
-      <section class="panel-card chart-card">
-        <div class="card-title"><h3>Loss</h3><span class="meta">relative MSE vs optimizer step</span></div>
-        <div class="inverse-chart-host" id="stepLossChart"></div>
-      </section>
-      ${paramHosts.map((host) => `
-        <section class="panel-card chart-card">
-          <div class="card-title"><h3>${escapeHtml(formatParamName(host.key))}</h3><span class="meta">value vs optimizer step</span></div>
-          <div class="inverse-chart-host" id="${host.id}"></div>
+    <div class="steps-view">
+      <div class="chart-grid">
+        <section class="chart-card">
+          <div class="card-title"><h3>Loss</h3><span class="meta">relative MSE vs optimizer step</span></div>
+          <div class="inverse-chart-host" id="stepLossChart"></div>
         </section>
-      `).join("")}
+        ${paramHosts.map((host) => `
+          <section class="chart-card">
+            <div class="card-title"><h3>${escapeHtml(formatParamName(host.key))}</h3><span class="meta">value vs optimizer step</span></div>
+            <div class="inverse-chart-host" id="${host.id}"></div>
+          </section>
+        `).join("")}
+      </div>
+      <details class="technical-disclosure">
+        <summary>
+          Step log
+          <span class="meta">${steps.length} steps · loss, parameters &amp; relative error</span>
+        </summary>
+        <div class="table-wrap steps-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="num">Step</th>
+                <th>Pass</th>
+                <th class="num">Loss</th>
+                <th class="num">Parameters</th>
+                <th class="num">Relative error</th>
+                <th class="num">Evals</th>
+                <th class="num">Elapsed</th>
+              </tr>
+            </thead>
+            <tbody>${stepRows}</tbody>
+          </table>
+        </div>
+      </details>
     </div>
-    <section class="panel-card inverse-subcard">
-      <div class="card-title-row">
-        <div class="card-title"><h3>Step log</h3><span class="meta">stepwise loss, parameters and relative error</span></div>
-      </div>
-      <div class="table-wrap steps-table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th class="num">Step</th>
-              <th>Pass</th>
-              <th class="num">Loss</th>
-              <th class="num">Parameters</th>
-              <th class="num">Relative error</th>
-              <th class="num">Evals</th>
-              <th class="num">Elapsed</th>
-            </tr>
-          </thead>
-          <tbody>${stepRows}</tbody>
-        </table>
-      </div>
-    </section>
   `;
 
   const charts: InverseLineChart[] = [];
@@ -306,6 +378,7 @@ export function renderStepsView(container: HTMLElement, result: InferenceResult)
 export interface FilamentViewState {
   obsIndex: number;
   frame: number;
+  autoplay: boolean;
 }
 
 const TRUTH_COLOR = "#26B8FF";
@@ -373,14 +446,14 @@ export function mountFilamentsView(
       activeCleanup();
       activeCleanup = null;
     }
+    const shouldAutoplay = state.autoplay;
+    state.autoplay = false;
     const obs = observations[state.obsIndex];
     const nNodes = nSeg + 1;
     const stride = nNodes * 2;
     const truthNodes = obs.nodes && obs.nodes.length ? obs.nodes : null;
     const initialNodes = packNodes(obs.initial);
     const inferredNodes = packNodes(obs.inferred);
-    const initialLoss = packLoss(obs.initial);
-    const inferredLoss = packLoss(obs.inferred);
     if (!truthNodes) {
       container.innerHTML = `<div class="panel-card empty-view">Observation data are unavailable.</div>`;
       return;
@@ -409,35 +482,33 @@ export function mountFilamentsView(
     const gridMeta = obs.dynamic
       ? `T ∈ [${formatValue(obs.T_min)}, ${formatValue(obs.T_max)}] · N_T = ${obs.N_T}`
       : "Static equilibrium";
+    const gridDetail = obs.dynamic
+      ? `A = ${formatValue(obs.A)} · ω₀ = ${formatValue(obs.w0)} · ψ = π/2 · initial shape ${obs.initial_kind} · T ∈ [${formatValue(obs.T_min)}, ${formatValue(obs.T_max)}] · N_T = ${obs.N_T}`
+      : `A = ${formatValue(obs.A)} · ω₀ = 0 · ψ = π/2 · initial shape ${obs.initial_kind} · static equilibrium`;
     const legendItem = (
       swatch: string,
       label: string,
       nodes: Float64Array | null,
-      loss: number | null,
     ): string => `
       <span class="legend-item${nodes ? "" : " is-unavailable"}">
         <span class="legend-swatch ${swatch}"></span>
         <span>${escapeHtml(label)}${nodes ? "" : " · unavailable"}</span>
-        ${loss != null ? `<span class="legend-loss">loss ${formatLoss(loss)}</span>` : ""}
       </span>
     `;
     container.innerHTML = `
-      <section class="panel-card inverse-subcard">
+      <section class="view-section filament-view">
         <div class="card-title-row">
           <div class="card-title">
             <h3>Filament comparison</h3>
             <span class="meta">${escapeHtml(obs.label)} · ${obs.dynamic ? "dynamic" : "static"}</span>
           </div>
-          <span class="meta">${escapeHtml(gridMeta)}</span>
-        </div>
-        <div class="obs-meta-line">
-          A = ${formatValue(obs.A)} · ω₀ = ${formatValue(obs.w0)} · ψ = π/2 · initial shape ${escapeHtml(obs.initial_kind)}
+          <span class="meta filament-grid-meta" title="${escapeHtml(gridDetail)}">${escapeHtml(gridMeta)}</span>
         </div>
         ${observations.length > 1 ? `<div class="obs-selector" role="group" aria-label="Observation">${selectorButtons}</div>` : ""}
         <div class="legend-row">
-          ${legendItem("truth", "Ground truth", truthNodes, null)}
-          ${legendItem("initial", "Initial guess", initialNodes, initialLoss)}
-          ${legendItem("inferred", "Inferred", inferredNodes, inferredLoss)}
+          ${legendItem("truth", "Ground truth", truthNodes)}
+          ${legendItem("initial", "Initial guess", initialNodes)}
+          ${legendItem("inferred", "Inferred", inferredNodes)}
         </div>
         <div class="inverse-filament-wrap">
           <canvas id="inverseFilamentCanvas" aria-label="Ground truth, initial, and inferred filament comparison"></canvas>
@@ -561,6 +632,7 @@ export function mountFilamentsView(
         if (!Number.isInteger(idx) || idx === state.obsIndex) return;
         state.obsIndex = idx;
         state.frame = 0;
+        state.autoplay = true;
         mount();
       });
     });
@@ -576,6 +648,13 @@ export function mountFilamentsView(
     };
     updatePlaybackUi();
     draw();
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (shouldAutoplay && obs.dynamic && frameCount > 1 && !prefersReducedMotion) {
+      startPlayback();
+    }
     requestAnimationFrame(() => {
       if (observer) draw();
     });

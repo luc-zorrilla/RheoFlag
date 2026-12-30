@@ -99,18 +99,25 @@ export function mountForwardShowcase(root: HTMLElement): void {
             <p class="tagline">Viscoelastic filament under imposed flow · presets ready instantly</p>
           </div>
         </div>
+        <div class="engine-pill" id="enginePill" role="status" aria-live="polite">
+          <span class="engine-dot" id="engineDot"></span>
+          <span class="engine-copy">
+            <strong id="engineTitle">Python engine</strong>
+            <span id="engineDetail">Starting in the background…</span>
+          </span>
+        </div>
       </header>
 
-      <main class="showcase-layout">
-        <aside class="sidebar">
-          <section class="panel-card presets-card">
-            <div class="section-head">
-              <h2>Presets</h2>
-              <span class="hint">Precomputed</span>
-            </div>
-            <div class="preset-list" id="presetList"></div>
-          </section>
+      <section class="preset-rail" aria-label="Presets">
+        <div class="preset-rail-head">
+          <h2>Presets</h2>
+          <span class="hint">Precomputed · instant switch</span>
+        </div>
+        <div class="preset-list" id="presetList"></div>
+      </section>
 
+      <main class="workbench">
+        <aside class="workbench-setup">
           <section class="panel-card params-card">
             <div class="section-head">
               <h2>Parameters</h2>
@@ -147,23 +154,9 @@ export function mountForwardShowcase(root: HTMLElement): void {
             </div>
             <div class="run-status" id="runStatus" role="status" aria-live="polite"></div>
           </section>
-
-          <section class="panel-card engine-card">
-            <div class="engine-row">
-              <span class="engine-dot" id="engineDot"></span>
-              <div class="engine-copy">
-                <strong id="engineTitle">Python engine</strong>
-                <span id="engineDetail">Starting in the background…</span>
-              </div>
-            </div>
-            <p class="engine-footnote">
-              Presets are served as static data. Custom runs use Pyodide + NumPy/SciPy
-              locally in your browser, with no server compute.
-            </p>
-          </section>
         </aside>
 
-        <section class="stage">
+        <section class="workbench-stage stage">
           <div class="panel-card result-head">
             <div class="result-copy">
               <div class="eyebrow" id="resultSource">Preset</div>
@@ -224,16 +217,30 @@ export function mountForwardShowcase(root: HTMLElement): void {
             </div>
           </div>
 
-          <div class="fixed-model-footer" aria-label="Fixed model parameters">
-            <span class="fixed-model-pill">
-              Fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
-              T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
-              τ<sub>b</sub> = τ<sub>s</sub> = τ / 2 ·
-              f₀ = ω₀ / (2π)
-            </span>
-          </div>
         </section>
       </main>
+
+      <footer class="info-footer">
+        <details class="info-disclosure">
+          <summary>Model &amp; engine info</summary>
+          <div class="info-grid">
+            <p>
+              <strong>Fixed model</strong><br>
+              <span class="fixed-model-pill">
+                N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
+                T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
+                τ<sub>b</sub> = τ<sub>s</sub> = τ / 2 ·
+                f₀ = ω₀ / (2π)
+              </span>
+            </p>
+            <p>
+              <strong>Browser engine</strong><br>
+              Presets are served as static data. Custom runs use Pyodide + NumPy/SciPy
+              locally in your browser, with no server compute.
+            </p>
+          </div>
+        </details>
+      </footer>
     </div>
   `;
 

@@ -59,14 +59,49 @@ export class InverseLineChart {
     const finitePositive = spec.series.every((s) =>
       s.values.every((v) => v == null || !Number.isFinite(v) || v > 0),
     );
-    const useLog = !!spec.logY && finitePositive;
+    let minValue = Infinity;
+    let maxValue = -Infinity;
+    for (const s of spec.series) {
+      for (const v of s.values) {
+        if (v != null && Number.isFinite(v) && v > 0) {
+          if (v < minValue) minValue = v;
+          if (v > maxValue) maxValue = v;
+        }
+      }
+    }
+    // Use a log axis only when values span at least two decades; otherwise a
+    // linear axis gives clearer ticks (e.g. a parameter varying around 1-6).
+    const useLog =
+      !!spec.logY &&
+      finitePositive &&
+      minValue > 0 &&
+      maxValue / minValue >= 100;
+    // Transform log data explicitly so uPlot uses its linear scale. Its
+    // built-in log splits can generate millions of ticks for wide ranges
+    // (e.g. loss dropping from 6 to 1e-23), freezing the page.
+    const transformValue = (value: number | null | undefined): number | null => {
+      if (value == null || !Number.isFinite(value)) return null;
+      if (!useLog) return value;
+      return value > 0 ? Math.log10(value) : null;
+    };
 
     const data: uPlot.AlignedData = [
       spec.x,
-      ...spec.series.map((s) => s.values.map((v) => (
-        v != null && Number.isFinite(v) ? v : null
-      ))),
+      ...spec.series.map((s) => s.values.map(transformValue)),
     ];
+    const formatLogTick = (value: number): string => {
+      if (!Number.isFinite(value)) return "";
+      const original = Math.pow(10, value);
+      if (!Number.isFinite(original) || original <= 0) return "";
+      if (original >= 1e4 || original < 1e-3) {
+        return original.toExponential(1).replace(/\.?0+e/, "e").replace("e+", "e");
+      }
+      return String(Number(original.toPrecision(3)));
+    };
+    const formatYTick = (value: number): string => {
+      if (value == null || !Number.isFinite(value)) return "";
+      return useLog ? formatLogTick(value) : formatAxisTick(value);
+    };
 
     const opts: uPlot.Options = {
       width,
@@ -79,10 +114,7 @@ export class InverseLineChart {
       },
       scales: {
         x: { time: false },
-        y: {
-          distr: useLog ? 3 : 1,
-          log: 10,
-        },
+        y: { distr: 1 },
       },
       axes: [
         {
@@ -105,9 +137,7 @@ export class InverseLineChart {
           label: spec.yLabel,
           grid: { stroke: "rgba(43,48,56,0.62)", width: 1 },
           ticks: { stroke: "#2B3038", width: 1 },
-          values: (_u, splits) => splits.map((value) => (
-            value == null ? "" : formatAxisTick(value)
-          )),
+          values: (_u, splits) => splits.map((value) => formatYTick(value)),
         },
       ],
       series: [

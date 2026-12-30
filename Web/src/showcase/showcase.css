@@ -788,12 +788,28 @@ button { color: inherit; }
   font-family: var(--mono);
   font-size: 0.7rem;
 }
-.obs-field span { flex: none; width: 1.15rem; color: var(--muted); }
+.obs-field span {
+  flex: none;
+  width: 1.15rem;
+  color: #D8DDE5;
+  font-weight: 600;
+}
+.obs-field:focus-within span { color: var(--text); }
 .obs-row .num-input {
-  width: 100%;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
-  padding: 0.22rem 0.4rem;
-  font-size: 0.72rem;
+  padding: 0.28rem 0.42rem;
+  border-color: #4A5260;
+  background: #07080A;
+  color: #F2F4F7;
+  font-size: 0.74rem;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+.obs-row .num-input:hover:not(:disabled) { border-color: #6B7585; }
+.obs-row .num-input:focus {
+  border-color: rgba(232, 235, 239, 0.75);
+  box-shadow: 0 0 0 2px rgba(232, 235, 239, 0.12);
 }
 .obs-derived {
   margin-top: 0.4rem;

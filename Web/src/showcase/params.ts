@@ -58,6 +58,7 @@ export interface ParamDef {
   key: ParamKey;
   label: string;
   symbol: string;
+  symbolLatex?: string;
   min: number;
   max: number;
   log: boolean;
@@ -91,7 +92,7 @@ export const PARAM_DEFS: Record<ParamKey, ParamDef> = {
     min: 1e-6, max: 1e6, log: true, zero: false, integer: false,
   },
   N_T: {
-    key: "N_T", label: "Time samples", symbol: "N_T",
+    key: "N_T", label: "Time samples", symbol: "N_T", symbolLatex: "N_T",
     min: 2, max: 1000, log: false, zero: false, integer: true,
   },
 };

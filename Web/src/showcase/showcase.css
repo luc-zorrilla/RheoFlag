@@ -324,6 +324,12 @@ button { color: inherit; }
   color: var(--orange-soft);
   min-width: 1.35rem;
 }
+.param-sym.is-latex {
+  display: inline-flex;
+  align-items: baseline;
+  font-weight: 400;
+}
+.param-sym .katex { font-size: 1em; }
 .param-label { line-height: 1.25; }
 .num-input {
   width: 7.6rem;

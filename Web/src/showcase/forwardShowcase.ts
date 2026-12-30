@@ -1,3 +1,5 @@
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import { EngineClient } from "../engineClient";
 import type { SimParams } from "../types";
 import showcaseDataRaw from "./forwardShowcase.generated.json";
@@ -339,6 +341,13 @@ export function mountForwardShowcase(root: HTMLElement): void {
       <input class="range-input" id="range-${def.key}" type="range" min="${bounds.min}" max="${bounds.max}" step="${bounds.step}" aria-label="${def.label}" />
     `;
     parent.appendChild(row);
+    if (def.symbolLatex) {
+      const sym = row.querySelector<HTMLSpanElement>(".param-sym");
+      if (sym) {
+        sym.classList.add("is-latex");
+        katex.render(def.symbolLatex, sym, { throwOnError: false });
+      }
+    }
     const range = row.querySelector<HTMLInputElement>(`#range-${def.key}`);
     const num = row.querySelector<HTMLInputElement>(`#num-${def.key}`);
     if (!range || !num) throw new Error(`Failed to create control ${def.key}`);

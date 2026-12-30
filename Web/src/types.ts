@@ -54,17 +54,23 @@ export interface Series {
 }
 
 // ---------------------------------------------------------------------------
-// Inference lab
+// Inverse showcase
 // ---------------------------------------------------------------------------
 export type InferParamKey = "Sp4" | "Beta" | "tau_b" | "tau_s";
 export type PassFilter = "all" | "w0_eq_0" | "w0_gt_0";
-export type OptimizerMethod = "lbfgsb" | "nelder-mead" | "powell" | "multistart-lbfgsb";
+export type PassKind = "elastic" | "viscous" | "joint";
+export type OptimizerMethod = "basinhopping" | "lbfgsb" | "nelder-mead" | "powell" | "multistart-lbfgsb";
 
 export interface ConditionConfig {
   label: string;
   A: number;
   w0: number;
   psi: number;
+  initial_kind?: string;
+  dynamic?: boolean;
+  T_min?: number;
+  T_max?: number;
+  N_T?: number;
 }
 
 export interface StoredObservation extends ConditionConfig {
@@ -74,10 +80,11 @@ export interface StoredObservation extends ConditionConfig {
 }
 
 export interface InferSimSettings {
-  dynamic: boolean;
-  initial_kind: string;
-  T_max: number;
-  N_T: number;
+  dynamic?: boolean;
+  initial_kind?: string;
+  T_min?: number;
+  T_max?: number;
+  N_T?: number;
 }
 
 export interface InferParamConfig {
@@ -88,24 +95,29 @@ export interface InferParamConfig {
 }
 
 export interface PassConfig {
-  name: string;
-  params: InferParamKey[];
-  filter: PassFilter;
-  fixed: Partial<Record<InferParamKey, number>>;
+  kind?: PassKind;
+  name?: string;
+  params?: InferParamKey[];
+  filter?: PassFilter;
+  fixed?: Partial<Record<InferParamKey, number>>;
 }
 
 export interface OptimizerConfig {
-  method: OptimizerMethod;
-  max_iter: number;
-  max_evals: number;
-  starts: number;
-  seed: number;
-  time_budget_s: number;
+  method?: OptimizerMethod;
+  max_iter?: number;
+  max_evals?: number;
+  starts?: number;
+  seed?: number;
+  niter?: number;
+  stepsize?: number;
+  T?: number;
+  tol?: number;
+  time_budget_s?: number;
 }
 
 export interface InferenceTargetRequest {
   source: "synthetic" | "observations";
-  sim: InferSimSettings;
+  sim?: InferSimSettings;
   base_internal: Record<InferParamKey, number>;
   true_internal?: Record<InferParamKey, number> | null;
   conditions?: ConditionConfig[];
@@ -117,23 +129,6 @@ export interface InferenceRequest {
   params: InferParamConfig[];
   passes: PassConfig[];
   optimizer: OptimizerConfig;
-  compute_hessian: boolean;
-}
-
-/** UI setup state; URL-encodes the synthetic configuration (not observed arrays). */
-export interface InferUiConfig {
-  targetSource: "synthetic" | "observations";
-  sim: InferSimSettings;
-  /** Assumed values for parameters not inferred (used with observations). */
-  baseInternal: Record<InferParamKey, number>;
-  trueInternal: Record<InferParamKey, number>;
-  trueInternalKnown: boolean;
-  conditions: ConditionConfig[];
-  observations: StoredObservation[];
-  paramSettings: Record<InferParamKey, InferParamConfig & { enabled: boolean }>;
-  passes: PassConfig[];
-  optimizer: OptimizerConfig;
-  computeHessian: boolean;
 }
 
 export interface PackedStates {
@@ -154,8 +149,15 @@ export interface ObservationResult extends PackedStates {
   A: number;
   w0: number;
   psi: number;
-  initial: PackedWithLoss | { loss: null };
-  inferred: PackedWithLoss | { loss: null };
+  dynamic: boolean;
+  static: boolean;
+  initial_kind: string;
+  T_min: number;
+  T_max: number;
+  N_T: number;
+  time: Float64Array;
+  initial: PackedWithLoss | { loss: number | null };
+  inferred: PackedWithLoss | { loss: number | null };
 }
 
 export interface PassResultData {
@@ -174,6 +176,7 @@ export interface PassResultData {
 
 export interface PassOut {
   name: string;
+  kind: PassKind | "custom";
   params: string[];
   filter: PassFilter;
   fixed: Record<string, number>;
@@ -205,21 +208,27 @@ export interface LossStep {
   nfev?: number | null;
   elapsed_s: number;
   params: Record<string, number>;
+  phase?: string;
+}
+
+export interface InferenceTargetResult {
+  source: string;
+  sim: InferSimSettings;
+  base_internal: Record<InferParamKey, number>;
+  true_internal: Record<InferParamKey, number> | null;
 }
 
 export interface InferenceResult {
   ok: boolean;
   elapsed_s: number;
-  target: {
-    source: string;
-    sim: InferSimSettings;
-    base_internal: Record<InferParamKey, number>;
-    true_internal: Record<InferParamKey, number> | null;
-  };
+  optimizer_method: string;
+  target: InferenceTargetResult;
   observations: ObservationResult[];
   passes: PassOut[];
   rows: ResultRow[];
   merged: Record<string, number>;
+  fitted_internal: Record<string, number>;
+  initial_internal: Record<string, number>;
   initial_loss: number | null;
   inferred_loss: number | null;
   loss_history: LossStep[];
@@ -229,22 +238,16 @@ export interface InferenceResult {
 export interface InferenceProgress {
   event: "pass_start" | "iter" | "pass_done" | "hessian" | "note";
   pass_name?: string;
+  pass_kind?: PassKind | "custom";
   start?: number | null;
   iteration?: number;
   loss?: number | null;
   nfev?: number;
   elapsed_s?: number;
   params?: Record<string, number>;
+  phase?: string;
   message?: string;
   result?: PassResultData;
   param_keys?: string[];
   starts?: number;
-}
-
-export interface LandscapeResult {
-  param: string;
-  values: number[];
-  losses: (number | null)[];
-  reference_internal: Record<InferParamKey, number>;
-  elapsed_s: number;
 }

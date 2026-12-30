@@ -40,7 +40,6 @@ interface PyodideLike {
 
 let runSim: PyProxyFunction | null = null;
 let runInfer: PyProxyFunction | null = null;
-let runLandscape: PyProxyFunction | null = null;
 
 async function bootstrap() {
   ctx.postMessage({ type: "stage", stage: "Loading Python runtime (Pyodide)…" });
@@ -72,13 +71,11 @@ async function bootstrap() {
       "sys.path.insert(0, '/')",
       "from rheoflag_web.engine import run as _run_sim",
       "from rheoflag_web.inference_runner import run_inference as _run_infer",
-      "from rheoflag_web.inference_runner import run_landscape as _run_landscape",
       "from rheoflag_web.model import states_to_geometry as _states_to_geometry",
     ].join("\n") + "\n",
   );
   runSim = py.globals.get("_run_sim") as PyProxyFunction;
   runInfer = py.globals.get("_run_infer") as PyProxyFunction;
-  runLandscape = py.globals.get("_run_landscape") as PyProxyFunction;
   (self as unknown as { __py: PyodideLike }).__py = py;
   ctx.postMessage({ type: "ready" });
 }
@@ -111,12 +108,11 @@ function errorMessage(e: unknown): string {
 type Incoming =
   | { type: "run"; id: number; params?: unknown }
   | { type: "infer"; id: number; config?: unknown }
-  | { type: "landscape"; id: number; config?: unknown; paramKey?: string; nPoints?: number; referenceInternal?: unknown };
 
 ctx.onmessage = async (ev: MessageEvent<Incoming>) => {
   const msg = ev.data;
   if (!msg || !("type" in msg)) return;
-  if (!["run", "infer", "landscape"].includes(msg.type)) return;
+  if (!["run", "infer"].includes(msg.type)) return;
   await bootPromise;
   const py = (self as unknown as { __py?: PyodideLike }).__py;
   if (!py) return; // fatal already reported
@@ -150,26 +146,6 @@ ctx.onmessage = async (ev: MessageEvent<Incoming>) => {
         ctx.postMessage({ type: "result", id, data }, buffers);
       } finally {
         progressPy?.destroy?.();
-        configPy?.destroy?.();
-      }
-    } else if (msg.type === "landscape") {
-      if (!runLandscape) return;
-      const configPy = py.toPy(msg.config);
-      const refPy = msg.referenceInternal == null ? null : py.toPy(msg.referenceInternal);
-      try {
-        const proxy = runLandscape(
-          configPy,
-          msg.paramKey ?? "Sp4",
-          msg.nPoints ?? 31,
-          refPy,
-        );
-        const data = proxy.toJs({ dict_converter: Object.fromEntries }) as Record<string, unknown>;
-        proxy.destroy();
-        const buffers: ArrayBuffer[] = [];
-        collectBuffers(data, buffers);
-        ctx.postMessage({ type: "result", id, data }, buffers);
-      } finally {
-        refPy?.destroy?.();
         configPy?.destroy?.();
       }
     }

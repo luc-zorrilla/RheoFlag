@@ -2,7 +2,9 @@
 
 `engine.py` (forward lab) and `inference_runner.py` (inverse lab) both build
 simulation inputs here, so both modes execute exactly the same model.
-Fixed browser parameters: N=10, k0=1e12, gamma=2, T_min=0, T_sim_max=30.
+Fixed browser parameters: N=10, k0=1e12, gamma=2, T_sim_max=30. The default
+time-grid start is T_min=0 for the forward lab; inverse observations may pass
+a per-simulation `T_min` (for example the [10 T0, 20 T0] measurement window).
 Dynamic runs support N_T in [2, 1000]. Forward calls may pass a single `tau`
 (then tau_b = tau_s = tau / 2) or the legacy split `tau_b`/`tau_s` keys used
 by the inference runner.
@@ -117,6 +119,11 @@ def build_case(params: dict) -> dict:
     t_max = _f(params, "T_max")
     if t_max <= 0:
         raise ValueError("T_max must be > 0.")
+    t_min = _f({"T_min": params.get("T_min", FIXED["T_min"])}, "T_min") if dynamic else 0.0
+    if dynamic and t_min < 0:
+        raise ValueError("T_min must be >= 0.")
+    if dynamic and t_max <= t_min:
+        raise ValueError("T_max must be greater than T_min in dynamic mode.")
     n_t = int(params.get("N_T", 200))
     if dynamic and not (2 <= n_t <= MAX_N_T):
         raise ValueError(f"N_T must be between 2 and {MAX_N_T} in dynamic mode.")
@@ -135,15 +142,37 @@ def build_case(params: dict) -> dict:
         "X_0": initial_state(N, kind, params.get("initial_state")),
     }
 
+    solver_options = params.get("solver_options")
+    if solver_options is not None:
+        if not isinstance(solver_options, dict):
+            raise ValueError("solver_options must be a mapping.")
+        solver_options = dict(solver_options)
+        for key, value in solver_options.items():
+            if value is None:
+                continue
+            if not isinstance(value, (int, float)) or not np.isfinite(float(value)):
+                raise ValueError(f"solver_options[{key!r}] must be a finite number.")
+            if key in ("rtol", "atol", "first_step", "max_step") and float(value) <= 0:
+                if key in ("first_step", "max_step") and float(value) == 0:
+                    continue
+                raise ValueError(f"solver_options[{key!r}] must be > 0.")
+
+    solver_method = str(params.get("solver_method") or "BDF")
     if dynamic:
-        t_eval = np.linspace(FIXED["T_min"], t_max, n_t)
-        sim_params = {"T_span": (FIXED["T_min"], t_max), "T_eval": t_eval,
-                      "method": "BDF", "T_sim_max": FIXED["T_sim_max"]}
+        if solver_method not in ("BDF", "LSODA", "Radau", "RK23", "RK45", "DOP853"):
+            raise ValueError(f"Unknown dynamic solver method: {solver_method!r}.")
+        t_eval = np.linspace(t_min, t_max, n_t)
+        sim_params = {"T_span": (t_min, t_max), "T_eval": t_eval,
+                      "method": solver_method, "T_sim_max": FIXED["T_sim_max"]}
+        if solver_options:
+            sim_params["solver_options"] = solver_options
         w0 = values["w0"]
     else:
         t_eval = np.array([t_max], dtype=float)
         sim_params = {"T_span": (t_max, t_max), "T_eval": t_eval,
                       "method": "hybr", "T_sim_max": FIXED["T_sim_max"]}
+        if solver_options:
+            sim_params["solver_options"] = solver_options
         w0 = 0.0
 
     ext_params = {"Lambdas": None, "Zetas": None, "A": values["A"],
@@ -151,9 +180,12 @@ def build_case(params: dict) -> dict:
 
     result_params = {
         **FIXED, **values, "Sp4": sp4, "tau_b": tau_b, "tau_s": tau_s,
-        "T_max": t_max, "N_T": int(n_t), "dynamic": dynamic, "w0": w0,
-        "initial_kind": kind,
+        "T_min": float(t_min), "T_max": t_max, "N_T": int(n_t),
+        "dynamic": dynamic, "w0": w0, "initial_kind": kind,
+        "solver_method": "hybr" if not dynamic else solver_method,
     }
+    if solver_options:
+        result_params["solver_options"] = dict(solver_options)
     if tau is not None:
         result_params["tau"] = tau
 

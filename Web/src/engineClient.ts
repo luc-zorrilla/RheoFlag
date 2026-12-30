@@ -1,9 +1,7 @@
 import type {
-  InferParamKey,
   InferenceProgress,
   InferenceRequest,
   InferenceResult,
-  LandscapeResult,
   SimParams,
   SimResult,
 } from "./types";
@@ -28,7 +26,7 @@ interface RawData {
 
 interface Pending {
   id: number;
-  kind: "run" | "infer" | "landscape";
+  kind: "run" | "infer";
   resolve: (data: unknown) => void;
   reject: (e: Error) => void;
   timer: number | null;
@@ -209,14 +207,4 @@ export class EngineClient {
     return this.request<InferenceResult>("infer", { config }, { onProgress });
   }
 
-  async landscape(
-    config: InferenceRequest,
-    paramKey: InferParamKey,
-    nPoints: number,
-    referenceInternal: Record<InferParamKey, number>,
-  ): Promise<LandscapeResult> {
-    return this.request<LandscapeResult>("landscape", {
-      config, paramKey, nPoints, referenceInternal,
-    });
-  }
 }

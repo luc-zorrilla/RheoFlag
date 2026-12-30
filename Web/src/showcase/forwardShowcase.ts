@@ -226,7 +226,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
             <span class="fixed-model-pill">
               Fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
               T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
-              τ<sub>b</sub> = τ<sub>s</sub> = τ / 2
+              τ<sub>b</sub> = τ<sub>s</sub> = τ / 2 ·
+              f₀ = ω₀ / (2π)
             </span>
           </div>
         </section>
@@ -427,6 +428,11 @@ export function mountForwardShowcase(root: HTMLElement): void {
       && shownParams.w0 > 0;
   }
 
+  function normalizedFrequency(): number | null {
+    if (!usesNormalizedTime() || !shownParams) return null;
+    return shownParams.w0 / (2 * Math.PI);
+  }
+
   function setEngineState(state: "loading" | "ready" | "error", detail: string): void {
     engineState = state;
     engineStage = detail;
@@ -556,23 +562,21 @@ export function mountForwardShowcase(root: HTMLElement): void {
       return;
     }
     const normalized = usesNormalizedTime();
+    const f0 = normalizedFrequency();
     const xLabel = shownTrace.static
       ? "Static equilibrium"
-      : normalized
-        ? "Normalized time ω₀t"
+      : normalized && f0 !== null
+        ? "Normalized time f₀t"
         : "Time t";
     const renderKey = `${lastDisplayKey ?? "shown"}:${requestedScale}:${xLabel}`;
     if (renderKey === lastTipRenderKey) return;
     lastTipRenderKey = renderKey;
     tipEmptyEl.hidden = true;
-    const displayTrace: TraceData = normalized && shownParams
-      ? (() => {
-          const w0 = shownParams.w0;
-          return {
-            ...shownTrace,
-            time: shownTrace.time.map((value) => value * w0),
-          };
-        })()
+    const displayTrace: TraceData = normalized && f0 !== null
+      ? {
+          ...shownTrace,
+          time: shownTrace.time.map((value) => value * f0),
+        }
       : shownTrace;
     const { effectiveScale, fallback } = tipChart.render(displayTrace, requestedScale, xLabel);
     updateScaleToggle(effectiveScale);
@@ -587,10 +591,11 @@ export function mountForwardShowcase(root: HTMLElement): void {
 
   function updatePlaybackReadout(t: number): void {
     if (!shownTrace) return;
+    const f0 = normalizedFrequency();
     if (shownTrace.static) {
       playbackReadoutEl.textContent = "Static equilibrium";
-    } else if (usesNormalizedTime() && shownParams) {
-      playbackReadoutEl.textContent = `ω₀t = ${formatValue(t * shownParams.w0)}`;
+    } else if (f0 !== null) {
+      playbackReadoutEl.textContent = `f₀t = ${formatValue(t * f0)}`;
     } else {
       playbackReadoutEl.textContent = `t = ${formatValue(t)}`;
     }
@@ -602,7 +607,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
     timeSlider.disabled = !dynamicTrace;
     timeSlider.setAttribute(
       "aria-label",
-      usesNormalizedTime() ? "Playback normalized time ω₀t" : "Playback time",
+      usesNormalizedTime() ? "Playback normalized time f₀t" : "Playback time",
     );
     timeSlider.max = dynamicTrace && shownTrace ? String(shownTrace.nT - 1) : "0";
     timeSlider.value = dynamicTrace ? String(Math.round(frameF)) : "0";

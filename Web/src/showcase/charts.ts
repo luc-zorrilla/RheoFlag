@@ -411,6 +411,12 @@ export function drawFilament(
   g.textBaseline = "top";
   g.fillText("y", 6, Math.max(2, plot.y - 2));
 
+  // Clip the trace and markers to the axes so off-axis parts stay hidden.
+  g.save();
+  g.beginPath();
+  g.rect(plot.x, plot.y, plot.w, plot.h);
+  g.clip();
+
   // Initial shape reference.
   if (opts.showReference && opts.initialNodes) {
     g.save();
@@ -477,6 +483,7 @@ export function drawFilament(
   g.arc(x1, y1, 5.2, 0, Math.PI * 2);
   g.fill();
   g.stroke();
+  g.restore();
 }
 
 export class FlowDial {

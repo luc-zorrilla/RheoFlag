@@ -640,9 +640,7 @@ button { color: inherit; }
 .fixed-model-footer {
   display: flex;
   justify-content: center;
-  margin-top: 0.85rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--border);
+  margin-top: 0.75rem;
 }
 .chart-empty {
   position: absolute;

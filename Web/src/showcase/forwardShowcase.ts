@@ -220,13 +220,14 @@ export function mountForwardShowcase(root: HTMLElement): void {
               <div class="tip-chart-host" id="tipChart"></div>
               <div class="chart-empty" id="tipEmpty">Select a preset or press Run.</div>
             </div>
-            <div class="fixed-model-footer" aria-label="Fixed model parameters">
-              <span class="fixed-model-pill">
-                Fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
-                T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
-                τ<sub>b</sub> = τ<sub>s</sub> = τ / 2
-              </span>
-            </div>
+          </div>
+
+          <div class="fixed-model-footer" aria-label="Fixed model parameters">
+            <span class="fixed-model-pill">
+              Fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
+              T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
+              τ<sub>b</sub> = τ<sub>s</sub> = τ / 2
+            </span>
           </div>
         </section>
       </main>
@@ -591,7 +592,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
     } else if (usesNormalizedTime() && shownParams) {
       playbackReadoutEl.textContent = `ω₀t = ${formatValue(t * shownParams.w0)}`;
     } else {
-      playbackReadoutEl.textContent = `t = ${formatValue(t)} s`;
+      playbackReadoutEl.textContent = `t = ${formatValue(t)}`;
     }
   }
 

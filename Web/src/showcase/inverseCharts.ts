@@ -201,6 +201,11 @@ export interface ComparisonFrame {
   color: string;
   width: number;
   dashed?: boolean;
+  /** Optional wider translucent under-stroke (e.g. inferred error band). */
+  bandWidth?: number;
+  bandAlpha?: number;
+  alpha?: number;
+  nodeRadius?: number;
   glow?: boolean;
   name: string;
 }
@@ -316,17 +321,7 @@ export function drawComparisonFilaments(
   g.rect(plot.x, plot.y, plot.w, plot.h);
   g.clip();
 
-  for (const frame of frames) {
-    g.save();
-    g.strokeStyle = frame.color;
-    g.lineWidth = frame.width;
-    g.lineCap = "round";
-    g.lineJoin = "round";
-    if (frame.dashed) g.setLineDash([5, 5]);
-    if (frame.glow) {
-      g.shadowColor = frame.color;
-      g.shadowBlur = 12;
-    }
+  const tracePath = (frame: ComparisonFrame): void => {
     g.beginPath();
     for (let j = 0; j <= nSeg; j++) {
       const px = mapX(Number(frame.nodes[j * 2]));
@@ -334,20 +329,55 @@ export function drawComparisonFilaments(
       if (j === 0) g.moveTo(px, py);
       else g.lineTo(px, py);
     }
+  };
+
+  for (const frame of frames) {
+    g.save();
+    g.strokeStyle = frame.color;
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    if (frame.bandWidth) {
+      // Wide soft under-stroke used as an error band; the crisp trace and
+      // later frames (such as truth) stay readable on top of it.
+      g.save();
+      g.globalAlpha = frame.bandAlpha ?? 0.3;
+      g.lineWidth = frame.bandWidth;
+      if (frame.glow) {
+        g.shadowColor = frame.color;
+        g.shadowBlur = 10;
+      }
+      tracePath(frame);
+      g.stroke();
+      g.restore();
+    }
+    g.globalAlpha = frame.alpha ?? 1;
+    g.lineWidth = frame.width;
+    if (frame.dashed) g.setLineDash([4, 5]);
+    if (frame.glow && !frame.bandWidth) {
+      g.shadowColor = frame.color;
+      g.shadowBlur = 10;
+    }
+    tracePath(frame);
     g.stroke();
     g.restore();
   }
 
-  // Node markers and base anchor.
+  // Node markers and base anchor. Markers follow the same frame order, so a
+  // final truth frame keeps its cyan nodes visible over the inferred trace.
   for (const frame of frames) {
+    if (frame.nodeRadius === 0) continue;
+    g.save();
+    g.globalAlpha = frame.alpha ?? 1;
     g.fillStyle = frame.color;
+    const radius = frame.nodeRadius ?? 1.4;
     for (let j = 0; j <= nSeg; j++) {
       const px = mapX(Number(frame.nodes[j * 2]));
       const py = mapY(Number(frame.nodes[j * 2 + 1]));
       g.beginPath();
-      g.arc(px, py, 1.5, 0, Math.PI * 2);
+      g.arc(px, py, radius, 0, Math.PI * 2);
       g.fill();
     }
+    g.restore();
   }
   g.fillStyle = "#F2F4F7";
   g.beginPath();

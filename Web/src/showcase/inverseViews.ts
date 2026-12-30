@@ -378,7 +378,6 @@ export function renderStepsView(container: HTMLElement, result: InferenceResult)
 export interface FilamentViewState {
   obsIndex: number;
   frame: number;
-  autoplay: boolean;
 }
 
 const TRUTH_COLOR = "#26B8FF";
@@ -446,8 +445,6 @@ export function mountFilamentsView(
       activeCleanup();
       activeCleanup = null;
     }
-    const shouldAutoplay = state.autoplay;
-    state.autoplay = false;
     const obs = observations[state.obsIndex];
     const nNodes = nSeg + 1;
     const stride = nNodes * 2;
@@ -539,26 +536,35 @@ export function mountFilamentsView(
         frames.push({
           nodes: nodesAtFrame(initialNodes, initialNT, nNodes, state.frame),
           color: INITIAL_COLOR,
-          width: 1.6,
+          width: 1.2,
+          alpha: 0.5,
           dashed: true,
+          nodeRadius: 0,
           name: "Initial guess",
         });
       }
-      frames.push({
-        nodes: nodesAtFrame(truthNodes, truthNT, nNodes, state.frame),
-        color: TRUTH_COLOR,
-        width: 2.2,
-        name: "Ground truth",
-      });
       if (inferredNodes) {
         frames.push({
           nodes: nodesAtFrame(inferredNodes, inferredNT, nNodes, state.frame),
           color: INFERRED_COLOR,
-          width: 2.4,
-          glow: true,
+          width: 2.2,
+          alpha: 0.88,
+          bandWidth: 6.5,
+          bandAlpha: 0.4,
+          nodeRadius: 1.2,
           name: "Inferred",
         });
       }
+      // Truth is drawn last as a crisp centerline over the translucent inferred
+      // band, so it stays visible when the recovery is nearly exact.
+      frames.push({
+        nodes: nodesAtFrame(truthNodes, truthNT, nNodes, state.frame),
+        color: TRUTH_COLOR,
+        width: 1.6,
+        alpha: 1,
+        nodeRadius: 1.4,
+        name: "Ground truth",
+      });
       drawComparisonFilaments(canvas, frames, nSeg, bounds);
     };
 
@@ -621,8 +627,11 @@ export function mountFilamentsView(
     });
     slider.addEventListener("input", () => {
       if (!obs.dynamic || frameCount <= 1) return;
+      // Capture the requested frame before stopPlayback() syncs the slider
+      // back to the current state, which would otherwise discard this input.
+      const nextFrame = Number(slider.value);
       stopPlayback();
-      state.frame = Number(slider.value);
+      state.frame = nextFrame;
       draw();
       updatePlaybackUi();
     });
@@ -632,7 +641,6 @@ export function mountFilamentsView(
         if (!Number.isInteger(idx) || idx === state.obsIndex) return;
         state.obsIndex = idx;
         state.frame = 0;
-        state.autoplay = true;
         mount();
       });
     });
@@ -648,13 +656,6 @@ export function mountFilamentsView(
     };
     updatePlaybackUi();
     draw();
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (shouldAutoplay && obs.dynamic && frameCount > 1 && !prefersReducedMotion) {
-      startPlayback();
-    }
     requestAnimationFrame(() => {
       if (observer) draw();
     });

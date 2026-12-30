@@ -1456,10 +1456,26 @@ details[open] > summary::before { content: "▾"; }
 }
 .legend-item { display: inline-flex; align-items: center; gap: 0.32rem; }
 .legend-item.is-unavailable { color: var(--dim); }
-.legend-swatch { width: 18px; height: 0; border-top: 2px solid; flex: none; }
-.legend-swatch.truth { border-color: #26B8FF; }
-.legend-swatch.initial { border-color: #7E8794; border-top-style: dashed; }
-.legend-swatch.inferred { border-color: #FF7A1A; }
+.legend-swatch { width: 22px; height: 0; border-top: 2px solid; flex: none; }
+.legend-swatch.truth { border-color: #26B8FF; border-top-width: 1.8px; }
+.legend-swatch.initial {
+  border-color: rgba(126, 135, 148, 0.6);
+  border-top-width: 1.2px;
+  border-top-style: dashed;
+}
+.legend-swatch.inferred {
+  height: 6px;
+  border-top: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 122, 26, 0) 0%,
+    rgba(255, 122, 26, 0.4) 25%,
+    rgba(255, 122, 26, 0.9) 50%,
+    rgba(255, 122, 26, 0.4) 75%,
+    rgba(255, 122, 26, 0) 100%
+  );
+}
 .inverse-filament-wrap {
   position: relative;
   width: 100%;

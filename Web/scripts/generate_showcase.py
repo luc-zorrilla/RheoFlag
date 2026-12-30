@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
@@ -29,6 +30,29 @@ from rheoflag_web.engine import run  # noqa: E402
 from rheoflag_web.model import FIXED  # noqa: E402
 
 DEST = WEB / "src" / "showcase" / "forwardShowcase.generated.json"
+
+PROVENANCE_FILES = (
+    "scripts/generate_showcase.py",
+    "python/rheoflag_web/model.py",
+    "python/rheoflag_web/physics.py",
+    "python/rheoflag_web/models.py",
+    "python/rheoflag_web/engine.py",
+)
+
+
+def _provenance() -> dict:
+    """Deterministic fingerprint of the source files that produce this asset."""
+    digest = hashlib.sha256()
+    for rel in PROVENANCE_FILES:
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update((WEB / rel).read_bytes())
+        digest.update(b"\0")
+    return {
+        "schemaVersion": 1,
+        "sourceHash": digest.hexdigest(),
+        "sources": list(PROVENANCE_FILES),
+    }
 
 # ---------------------------------------------------------------------------
 # Preset catalogue (edit here and regenerate; placeholders until final values)
@@ -209,6 +233,7 @@ def build_payload() -> dict:
     return {
         "schemaVersion": SCHEMA_VERSION,
         "generatedBy": "Web/scripts/generate_showcase.py",
+        "provenance": _provenance(),
         "fixed": {
             "N": int(FIXED["N"]),
             "k0": float(FIXED["k0"]),
@@ -243,6 +268,8 @@ def check_payload(existing: dict, recomputed: dict) -> list[str]:
     problems: list[str] = []
     if existing.get("schemaVersion") != recomputed["schemaVersion"]:
         problems.append("schemaVersion differs")
+    if existing.get("provenance") != recomputed["provenance"]:
+        problems.append("provenance differs (simulation/model source changed)")
     if existing.get("fixed") != recomputed["fixed"]:
         problems.append("fixed parameters differ")
     old_bent = existing.get("bent") or {}
@@ -286,14 +313,25 @@ def check_payload(existing: dict, recomputed: dict) -> list[str]:
 
 
 def main() -> int:
-    payload = build_payload()
-    text = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
     check = "--check" in sys.argv[1:]
+    existing = None
     if check:
         if not DEST.is_file():
             print(f"Missing generated showcase asset: {DEST.relative_to(WEB)}")
             return 1
         existing = json.loads(DEST.read_text())
+        expected = _provenance()
+        if existing.get("provenance") != expected:
+            print(
+                "Stored forward showcase asset provenance is stale "
+                "(simulation/model source changed; run npm run gen:showcase):"
+            )
+            print(f"  stored:   {existing.get('provenance')}")
+            print(f"  expected: {expected}")
+            return 1
+    payload = build_payload()
+    text = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
+    if check:
         problems = check_payload(existing, payload)
         if problems:
             print("Stored forward showcase asset is stale (run npm run gen:showcase):")

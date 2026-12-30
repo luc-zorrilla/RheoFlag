@@ -272,7 +272,6 @@ export function mountInverseShowcase(root: HTMLElement): void {
   const filamentState: FilamentViewState = {
     obsIndex: preferredObservationIndex(PRESET_STATES[0].result),
     frame: 0,
-    autoplay: true,
   };
   let engineState: "loading" | "ready" | "error" = "loading";
   let engineStage = "Starting Python engine in the background…";
@@ -280,7 +279,6 @@ export function mountInverseShowcase(root: HTMLElement): void {
   function resetFilamentState(result: InferenceResult): void {
     filamentState.obsIndex = preferredObservationIndex(result);
     filamentState.frame = 0;
-    filamentState.autoplay = true;
   }
 
   boundsPillEl.textContent =

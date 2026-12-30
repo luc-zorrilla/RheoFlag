@@ -22,10 +22,11 @@ The Vite multi-page app serves dedicated showcase GUIs:
   and filament traces instantly. Editing the setup switches to **Custom**,
   keeps the previous result visible with a stale-result notice, and enables
   **Run** for in-browser inference via Pyodide with progress and **Cancel**.
-  Three inspection views: **Inference results** (default; estimates, relative
-  error, loss, always-computed Hessian/covariance diagnostics), **Inference
-  steps** (loss/parameter charts and step log) and **Filaments** (ground truth
-  vs initial guess vs inferred, with dynamic playback).
+  Three inspection views: **Filaments** (default; ground truth, initial guess
+  and inferred traces with manual Play/Pause playback for dynamic
+  observations), **Results** (estimates, relative error, loss, and technical
+  Hessian/covariance diagnostics) and **Steps** (loss/parameter charts and
+  collapsible step log).
 - `/RheoFlag/` — redirects to `./forward/`.
 
 ## Model contract
@@ -93,9 +94,12 @@ npm run gen:inverse      # regenerate inverseShowcase.generated.json
 npm run check:inverse    # verify the committed inverse asset matches
 ```
 
-`npm run build` runs both `check:showcase` and `check:inverse` automatically
-via `prebuild`, so CI fails if either generated asset drifts from its preset
-catalogue or the Python engine.
+Both generated assets include a deterministic `provenance` fingerprint
+(SHA-256 over the generator and simulation/model/inference sources that
+produced them). `npm run build` runs both `check:showcase` and `check:inverse`
+automatically via `prebuild`, so CI fails immediately if the source fingerprint
+changes or either generated asset drifts from its preset catalogue or the
+Python engine.
 
 ## Architecture
 

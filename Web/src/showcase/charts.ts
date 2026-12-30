@@ -18,6 +18,38 @@ export interface WorldBounds {
   maxY: number;
 }
 
+export function wheelZoomFactor(deltaY: number, deltaMode = 0): number {
+  const unit = deltaMode === 1 ? 16 : deltaMode === 2 ? 100 : 1;
+  const delta = Math.max(-120, Math.min(120, deltaY * unit));
+  return Math.exp(delta * 0.0015);
+}
+
+export function scaleAxisAround(
+  min: number,
+  max: number,
+  anchor: number,
+  factor: number,
+  minSpan: number,
+  maxSpan: number,
+): [number, number] {
+  const span = max - min;
+  const safeSpan = span > 1e-15 ? span : Math.max(minSpan, 1e-12);
+  const ratio = Math.max(0, Math.min(1, (anchor - min) / safeSpan));
+  const nextSpan = Math.max(minSpan, Math.min(maxSpan, safeSpan * factor));
+  return [anchor - ratio * nextSpan, anchor + (1 - ratio) * nextSpan];
+}
+
+export function boundsEqual(a: WorldBounds, b: WorldBounds): boolean {
+  const tolX = Math.max(Math.abs(b.maxX - b.minX) * 1e-6, 1e-12);
+  const tolY = Math.max(Math.abs(b.maxY - b.minY) * 1e-6, 1e-12);
+  return (
+    Math.abs(a.minX - b.minX) <= tolX &&
+    Math.abs(a.maxX - b.maxX) <= tolX &&
+    Math.abs(a.minY - b.minY) <= tolY &&
+    Math.abs(a.maxY - b.maxY) <= tolY
+  );
+}
+
 export function frameAt(trace: TraceData, f: number): Float64Array {
   const last = trace.nT - 1;
   const fClamped = Math.max(0, Math.min(last, f));
@@ -117,10 +149,10 @@ export interface FlowLayoutOptions {
   nNodes: number;
 }
 
-const PAD_LEFT = 48;
+const PAD_LEFT = 56;
 const PAD_RIGHT = 18;
 const PAD_TOP = 14;
-const PAD_BOTTOM = 32;
+const PAD_BOTTOM = 34;
 const FLOW_CARD_MARGIN = 8;
 const FLOW_CARD_CLEARANCE = 4;
 
@@ -321,6 +353,16 @@ export function drawFilament(
   const visMinY = bounds.minY;
   const visMaxY = bounds.maxY;
 
+  // Fixed plot spines and tick marks stay visible while panning/zooming.
+  const axisStroke = "rgba(70,77,89,0.85)";
+  g.strokeStyle = axisStroke;
+  g.lineWidth = 1;
+  g.beginPath();
+  g.moveTo(plot.x + 0.5, plot.y);
+  g.lineTo(plot.x + 0.5, plot.y + plot.h + 0.5);
+  g.lineTo(plot.x + plot.w, plot.y + plot.h + 0.5);
+  g.stroke();
+
   // Axis tick labels (no grid lines).
   g.fillStyle = "#8E97A6";
   g.font = "10px system-ui, -apple-system, 'Segoe UI', sans-serif";
@@ -330,6 +372,11 @@ export function drawFilament(
   for (let x = startX; x <= visMaxX + stepX * 0.001; x += stepX) {
     const px = mapX(x);
     if (px < plot.x - 0.5 || px > plot.x + plot.w + 0.5) continue;
+    g.strokeStyle = axisStroke;
+    g.beginPath();
+    g.moveTo(px, plot.y + plot.h);
+    g.lineTo(px, plot.y + plot.h + 4);
+    g.stroke();
     if (Math.abs(x) > stepX * 1e-6) {
       g.textAlign = "center";
       g.textBaseline = "top";
@@ -342,6 +389,11 @@ export function drawFilament(
   for (let y = startY; y <= visMaxY + stepY * 0.001; y += stepY) {
     const py = mapY(y);
     if (py < plot.y - 0.5 || py > plot.y + plot.h + 0.5) continue;
+    g.strokeStyle = axisStroke;
+    g.beginPath();
+    g.moveTo(plot.x - 4, py);
+    g.lineTo(plot.x, py);
+    g.stroke();
     if (Math.abs(y) > stepY * 1e-6) {
       g.textAlign = "right";
       g.textBaseline = "middle";
@@ -354,7 +406,7 @@ export function drawFilament(
   g.font = "10px system-ui, -apple-system, 'Segoe UI', sans-serif";
   g.textAlign = "right";
   g.textBaseline = "bottom";
-  g.fillText("x", Math.min(cssW - 4, plot.x + plot.w), Math.min(cssH - 3, plot.y + plot.h + 24));
+  g.fillText("x", Math.min(cssW - 4, plot.x + plot.w), Math.min(cssH - 3, plot.y + plot.h + 26));
   g.textAlign = "left";
   g.textBaseline = "top";
   g.fillText("y", 6, Math.max(2, plot.y - 2));
@@ -596,13 +648,90 @@ export interface TipChartResult {
   fallback: boolean;
 }
 
+interface TipView {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+function computeTipBaseView(trace: TraceData, scale: TipScale): TipView {
+  let minX: number;
+  let maxX: number;
+  if (trace.static) {
+    minX = -1;
+    maxX = 1;
+  } else {
+    minX = Infinity;
+    maxX = -Infinity;
+    for (const value of trace.time) {
+      if (!Number.isFinite(value)) continue;
+      minX = Math.min(minX, value);
+      maxX = Math.max(maxX, value);
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+      minX = 0;
+      maxX = 1;
+    } else if (minX === maxX) {
+      minX -= 0.5;
+      maxX += 0.5;
+    }
+  }
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const ys = trace.static ? [trace.tipY[0] ?? 0] : trace.tipY;
+  for (const value of ys) {
+    if (!Number.isFinite(value)) continue;
+    minY = Math.min(minY, value);
+    maxY = Math.max(maxY, value);
+  }
+  if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    minY = 0;
+    maxY = 1;
+  }
+
+  if (scale === "log") {
+    const safeMin = Math.max(minY, 1e-300);
+    const safeMax = Math.max(maxY, safeMin);
+    const [lo, hi] = uPlot.rangeLog(safeMin, safeMax, 10, false);
+    return {
+      minX,
+      maxX,
+      minY: lo ?? safeMin / 10,
+      maxY: hi ?? safeMax * 10,
+    };
+  }
+  const [lo, hi] = uPlot.rangeNum(minY, maxY, 0.1, true);
+  return {
+    minX,
+    maxX,
+    minY: lo ?? minY - 0.5,
+    maxY: hi ?? maxY + 0.5,
+  };
+}
+
+interface TipDragState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  startView: TipView;
+}
+
 export class TipChart {
   private plot: uPlot | null = null;
   private currentScale: TipScale | null = null;
   private currentStatic: boolean | null = null;
   private observer: ResizeObserver;
+  private baseView: TipView | null = null;
+  private view: TipView | null = null;
+  private interactionController: AbortController | null = null;
+  private drag: TipDragState | null = null;
 
-  constructor(private readonly host: HTMLElement) {
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly onViewChange: (modified: boolean) => void = () => undefined,
+  ) {
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(this.host);
   }
@@ -612,15 +741,213 @@ export class TipChart {
     const width = this.host.clientWidth;
     if (width > 0) {
       this.plot.setSize({ width, height: this.host.clientHeight || 240 });
+      // Re-apply the tracked view after the resize commit.
+      this.applyView();
     }
   }
 
+  private emitViewChange(): void {
+    const modified = !!this.view && !!this.baseView && !this.currentStatic
+      && !boundsEqual(this.view, this.baseView);
+    this.onViewChange(modified);
+  }
+
+  private applyView(): void {
+    const plot = this.plot;
+    const view = this.view;
+    if (!plot || !view) return;
+    plot.batch(() => {
+      plot.setScale("x", { min: view.minX, max: view.maxX });
+      plot.setScale("y", { min: view.minY, max: view.maxY });
+    });
+  }
+
+  private applyData(xData: number[], yData: number[]): void {
+    const plot = this.plot;
+    const view = this.view;
+    if (!plot || !view) return;
+    plot.batch(() => {
+      plot.setData([xData, yData] as uPlot.AlignedData);
+      plot.setScale("x", { min: view.minX, max: view.maxX });
+      plot.setScale("y", { min: view.minY, max: view.maxY });
+    });
+  }
+
+  private attachInteractions(): void {
+    const plot = this.plot;
+    if (!plot || this.currentStatic) return;
+    const controller = new AbortController();
+    this.interactionController = controller;
+    const { signal } = controller;
+
+    plot.over.addEventListener("wheel", (event) => this.handleWheel(event), {
+      passive: false,
+      signal,
+    });
+    plot.over.addEventListener("pointerdown", (event) => this.handlePointerDown(event), { signal });
+    plot.over.addEventListener("pointermove", (event) => this.handlePointerMove(event), { signal });
+    plot.over.addEventListener("pointerup", (event) => this.handlePointerUp(event), { signal });
+    plot.over.addEventListener("pointercancel", (event) => this.handlePointerUp(event), { signal });
+    plot.over.addEventListener("lostpointercapture", (event) => this.handlePointerUp(event), { signal });
+    plot.over.addEventListener("dblclick", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.resetView();
+    }, { capture: true, signal });
+  }
+
+  private handleWheel(event: WheelEvent): void {
+    if (!this.plot || !this.view || !this.baseView || this.currentStatic) return;
+    event.preventDefault();
+    const rect = this.plot.over.getBoundingClientRect();
+    const width = rect.width || 1;
+    const height = rect.height || 1;
+    const fx = Math.max(0, Math.min(1, (event.clientX - rect.left) / width));
+    const fy = Math.max(0, Math.min(1, (event.clientY - rect.top) / height));
+    const factor = wheelZoomFactor(event.deltaY, event.deltaMode);
+    const view = this.view;
+    const base = this.baseView;
+
+    const baseSpanX = Math.max(base.maxX - base.minX, 1e-12);
+    const anchorX = view.minX + fx * (view.maxX - view.minX);
+    const [minX, maxX] = scaleAxisAround(
+      view.minX,
+      view.maxX,
+      anchorX,
+      factor,
+      Math.max(baseSpanX * 1e-4, 1e-12),
+      Math.max(baseSpanX * 1e4, 1),
+    );
+
+    let minY: number;
+    let maxY: number;
+    if (this.currentScale === "log") {
+      const lo = Math.log10(view.minY);
+      const hi = Math.log10(view.maxY);
+      const baseLo = Math.log10(base.minY);
+      const baseHi = Math.log10(base.maxY);
+      const baseSpan = Math.max(baseHi - baseLo, 1e-3);
+      const anchor = lo + (1 - fy) * (hi - lo);
+      const [rawLo, rawHi] = scaleAxisAround(
+        lo,
+        hi,
+        anchor,
+        factor,
+        Math.max(baseSpan * 1e-4, 1e-4),
+        Math.min(250, baseSpan * 100),
+      );
+      const clampedLo = Math.max(-250, Math.min(250, rawLo));
+      const clampedHi = Math.max(clampedLo + 1e-6, Math.min(250, rawHi));
+      minY = Math.pow(10, clampedLo);
+      maxY = Math.pow(10, clampedHi);
+    } else {
+      const baseSpanY = Math.max(base.maxY - base.minY, 1e-12);
+      const anchorY = view.minY + (1 - fy) * (view.maxY - view.minY);
+      [minY, maxY] = scaleAxisAround(
+        view.minY,
+        view.maxY,
+        anchorY,
+        factor,
+        Math.max(baseSpanY * 1e-4, 1e-12),
+        Math.max(baseSpanY * 1e4, 1),
+      );
+    }
+
+    this.view = { minX, maxX, minY, maxY };
+    this.applyView();
+    this.emitViewChange();
+  }
+
+  private handlePointerDown(event: PointerEvent): void {
+    if (!this.plot || !this.view || !this.baseView || this.currentStatic) return;
+    if (event.pointerType === "touch" || event.button !== 0) return;
+    event.preventDefault();
+    this.drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startView: { ...this.view },
+    };
+    this.host.classList.add("is-dragging");
+    try {
+      this.plot.over.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort; dragging still works while over the plot.
+    }
+  }
+
+  private handlePointerMove(event: PointerEvent): void {
+    const drag = this.drag;
+    const plot = this.plot;
+    if (!drag || !plot || !this.currentScale || event.pointerId !== drag.pointerId) return;
+    event.preventDefault();
+    const rect = plot.over.getBoundingClientRect();
+    const width = rect.width || 1;
+    const height = rect.height || 1;
+    const fx = (event.clientX - drag.startX) / width;
+    const fy = (event.clientY - drag.startY) / height;
+    const start = drag.startView;
+    const spanX = start.maxX - start.minX;
+    const minX = start.minX - fx * spanX;
+    const maxX = start.maxX - fx * spanX;
+
+    let minY: number;
+    let maxY: number;
+    if (this.currentScale === "log") {
+      const lo = Math.log10(start.minY);
+      const hi = Math.log10(start.maxY);
+      const span = Math.min(hi - lo, 250);
+      const shifted = Math.max(-250, Math.min(250 - span, lo + fy * span));
+      minY = Math.pow(10, shifted);
+      maxY = Math.pow(10, shifted + span);
+    } else {
+      const spanY = start.maxY - start.minY;
+      minY = start.minY + fy * spanY;
+      maxY = start.maxY + fy * spanY;
+    }
+
+    this.view = { minX, maxX, minY, maxY };
+    this.applyView();
+    this.emitViewChange();
+  }
+
+  private handlePointerUp(event: PointerEvent): void {
+    const drag = this.drag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    this.drag = null;
+    this.host.classList.remove("is-dragging");
+    const over = this.plot?.over;
+    if (over) {
+      try {
+        if (over.hasPointerCapture(event.pointerId)) {
+          over.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore cleanup errors from pointer capture.
+      }
+    }
+  }
+
+  resetView(): void {
+    if (!this.plot || !this.baseView || this.currentStatic) return;
+    this.view = { ...this.baseView };
+    this.applyView();
+    this.emitViewChange();
+  }
+
   destroy(): void {
+    this.interactionController?.abort();
+    this.interactionController = null;
+    this.drag = null;
     this.plot?.destroy();
     this.plot = null;
+    this.baseView = null;
+    this.view = null;
     this.currentScale = null;
     this.currentStatic = null;
+    this.host.classList.remove("is-dragging", "is-static");
     this.host.innerHTML = "";
+    this.onViewChange(false);
   }
 
   render(trace: TraceData, requestedScale: TipScale): TipChartResult {
@@ -632,6 +959,10 @@ export class TipChart {
     if (this.plot && (this.currentScale !== effectiveScale || this.currentStatic !== trace.static)) {
       this.destroy();
     }
+
+    const baseView = computeTipBaseView(trace, effectiveScale);
+    this.baseView = baseView;
+    this.view = { ...baseView };
 
     if (!this.plot) {
       const width = Math.max(260, this.host.clientWidth || 560);
@@ -649,17 +980,18 @@ export class TipChart {
         scales: {
           x: {
             time: false,
-            range: (_u, min, max) => {
-              if (trace.static) return [-1, 1];
-              if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
-              if (min === max) return [min - 0.5, max + 0.5];
-              return [min, max];
+            range: () => {
+              const view = this.view;
+              return view ? [view.minX, view.maxX] : [0, 1];
             },
           },
           y: {
-            auto: true,
             distr: effectiveScale === "log" ? 3 : 1,
             log: 10,
+            range: () => {
+              const view = this.view;
+              return view ? [view.minY, view.maxY] : [0, 1];
+            },
           },
         },
         axes: [
@@ -668,7 +1000,7 @@ export class TipChart {
             font,
             labelFont: font,
             labelSize: 24,
-            label: trace.static ? "Static equilibrium" : "Time t (s)",
+            label: trace.static ? "Static equilibrium" : "Time t",
             grid: { stroke: "rgba(43,48,56,0.72)", width: 1 },
             ticks: { stroke: "#2B3038", width: 1 },
             values: trace.static ? () => [""] : undefined,
@@ -703,11 +1035,14 @@ export class TipChart {
       this.plot = new uPlot(opts, [[], []], this.host);
       this.currentScale = effectiveScale;
       this.currentStatic = trace.static;
+      this.host.classList.toggle("is-static", trace.static);
+      this.attachInteractions();
     }
 
     const xData = trace.static ? [0] : trace.time;
     const yData = trace.static ? [trace.tipY[0] ?? 0] : trace.tipY;
-    this.plot.setData([xData, yData] as uPlot.AlignedData);
+    this.applyData(xData, yData);
+    this.emitViewChange();
     return { effectiveScale, fallback };
   }
 }

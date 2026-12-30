@@ -4,15 +4,17 @@ import showcaseDataRaw from "./forwardShowcase.generated.json";
 import {
   FlowDial,
   TipChart,
+  boundsEqual,
   chooseFlowLayout,
   computeWorldBounds,
   drawFilament,
   filamentCanvasSize,
   frameAt,
+  scaleAxisAround,
   timeAt,
-  tipYAt,
   traceFromPreset,
   traceFromResult,
+  wheelZoomFactor,
   type FlowLayout,
   type TraceData,
   type WorldBounds,
@@ -94,13 +96,6 @@ export function mountForwardShowcase(root: HTMLElement): void {
             <h1>RheoFlag <span class="brand-tag">forward showcase</span></h1>
             <p class="tagline">Viscoelastic filament under imposed flow · presets ready instantly</p>
           </div>
-        </div>
-        <div class="header-facts" aria-label="Fixed model parameters">
-          <span class="fixed-model-pill">
-            Fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
-            T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
-            τ<sub>b</sub> = τ<sub>s</sub> = τ / 2
-          </span>
         </div>
       </header>
 
@@ -185,14 +180,16 @@ export function mountForwardShowcase(root: HTMLElement): void {
                 <h3>Filament</h3>
                 <span class="meta">deformed shape</span>
               </div>
-              <span class="meta" id="frameMeta"></span>
+              <div class="card-tools">
+                <span class="meta" id="frameMeta"></span>
+                <button type="button" class="view-reset-btn" id="filamentResetBtn" hidden>Reset view</button>
+              </div>
             </div>
-            <div class="filament-wrap">
+            <div class="filament-wrap" id="filamentWrap">
               <canvas id="filamentCanvas" aria-label="Filament shape playback"></canvas>
               <div class="flow-dial-card" id="flowCard" title="Flow direction dial · orange: steady imposed flow; purple: instantaneous oscillatory flow">
                 <canvas id="flowDial" aria-label="Flow direction dial"></canvas>
                 <div class="flow-dial-caption">
-                  <span>ψ = π/2</span>
                   <span id="flowNow">steady</span>
                 </div>
               </div>
@@ -210,15 +207,25 @@ export function mountForwardShowcase(root: HTMLElement): void {
                 <h3>Tip trajectory</h3>
                 <span class="meta">y<sub>tip</sub>(t)</span>
               </div>
-              <div class="segmented compact" id="scaleToggle" role="group" aria-label="Tip chart scale">
-                <button type="button" class="seg-btn" data-scale="linear" aria-pressed="false">Linear</button>
-                <button type="button" class="seg-btn" data-scale="log" aria-pressed="false">Log</button>
+              <div class="card-tools">
+                <button type="button" class="view-reset-btn" id="tipResetBtn" hidden>Reset view</button>
+                <div class="segmented compact" id="scaleToggle" role="group" aria-label="Tip chart scale">
+                  <button type="button" class="seg-btn" data-scale="linear" aria-pressed="false">Linear</button>
+                  <button type="button" class="seg-btn" data-scale="log" aria-pressed="false">Log</button>
+                </div>
               </div>
             </div>
             <p class="scale-note" id="scaleNote" hidden></p>
             <div class="tip-chart-area">
               <div class="tip-chart-host" id="tipChart"></div>
               <div class="chart-empty" id="tipEmpty">Select a preset or press Run.</div>
+            </div>
+            <div class="fixed-model-footer" aria-label="Fixed model parameters">
+              <span class="fixed-model-pill">
+                Fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
+                T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
+                τ<sub>b</sub> = τ<sub>s</sub> = τ / 2
+              </span>
             </div>
           </div>
         </section>
@@ -245,6 +252,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
   const resultBadgeEl = byId<HTMLSpanElement>("resultBadge");
   const elapsedTextEl = byId<HTMLSpanElement>("elapsedText");
   const frameMetaEl = byId<HTMLSpanElement>("frameMeta");
+  const filamentWrapEl = byId<HTMLDivElement>("filamentWrap");
+  const filamentResetBtn = byId<HTMLButtonElement>("filamentResetBtn");
   const filamentCanvas = byId<HTMLCanvasElement>("filamentCanvas");
   const flowCardEl = byId<HTMLDivElement>("flowCard");
   const flowDialCanvas = byId<HTMLCanvasElement>("flowDial");
@@ -255,9 +264,12 @@ export function mountForwardShowcase(root: HTMLElement): void {
   const scaleNoteEl = byId<HTMLParagraphElement>("scaleNote");
   const tipChartHost = byId<HTMLDivElement>("tipChart");
   const tipEmptyEl = byId<HTMLDivElement>("tipEmpty");
+  const tipResetBtn = byId<HTMLButtonElement>("tipResetBtn");
 
   const flowDial = new FlowDial(flowDialCanvas, flowNowEl, DATA.fixed.psi);
-  const tipChart = new TipChart(tipChartHost);
+  const tipChart = new TipChart(tipChartHost, (modified) => {
+    tipResetBtn.hidden = !modified;
+  });
   const engine = new EngineClient();
 
   let params: ForwardParams = cloneParams(PRESETS[0].params);
@@ -267,14 +279,24 @@ export function mountForwardShowcase(root: HTMLElement): void {
   let activeKind: ActiveKind = "pending";
   let activePreset: PresetDef | null = null;
   let activeTrace: TraceData | null = null;
+  let shownTrace: TraceData | null = null;
+  let shownParams: ForwardParams | null = null;
   let customResult: CustomResult | null = null;
   let customSeq = 0;
   let displayBounds: WorldBounds | null = null;
+  let viewBounds: WorldBounds | null = null;
+  let filamentDrag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startBounds: WorldBounds;
+  } | null = null;
   let displayInitialNodes: Float64Array | null = null;
   let pendingPreviewNodes = initialShapeNodes(params.initial_kind, N_SEG, BENT_STATE);
   let pendingBounds = computeWorldBounds(pendingPreviewNodes);
   let flowLayout: FlowLayout | null = null;
   let lastDisplayKey: string | null = null;
+  let lastTipRenderKey: string | null = null;
   let frameF = 0;
   let playing = false;
   let rafId = 0;
@@ -512,7 +534,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
   }
 
   function updateTipChart(): void {
-    if (!activeTrace) {
+    if (!shownTrace) {
+      lastTipRenderKey = null;
       tipChart.destroy();
       tipEmptyEl.hidden = false;
       tipEmptyEl.textContent = running
@@ -523,8 +546,11 @@ export function mountForwardShowcase(root: HTMLElement): void {
       updateScaleToggle(requestedScale);
       return;
     }
+    const renderKey = `${lastDisplayKey ?? "shown"}:${requestedScale}`;
+    if (renderKey === lastTipRenderKey) return;
+    lastTipRenderKey = renderKey;
     tipEmptyEl.hidden = true;
-    const { effectiveScale, fallback } = tipChart.render(activeTrace, requestedScale);
+    const { effectiveScale, fallback } = tipChart.render(shownTrace, requestedScale);
     updateScaleToggle(effectiveScale);
     if (fallback) {
       scaleNoteEl.hidden = false;
@@ -535,30 +561,30 @@ export function mountForwardShowcase(root: HTMLElement): void {
     }
   }
 
-  function updatePlaybackReadout(t: number, y: number): void {
-    if (!activeTrace) return;
-    if (activeTrace.static) {
-      playbackReadoutEl.textContent = `Static equilibrium · y_tip = ${formatValue(y)}`;
+  function updatePlaybackReadout(t: number): void {
+    if (!shownTrace) return;
+    if (shownTrace.static) {
+      playbackReadoutEl.textContent = "Static equilibrium";
     } else {
-      playbackReadoutEl.textContent = `t = ${formatValue(t)} s · y_tip = ${formatValue(y)}`;
+      playbackReadoutEl.textContent = `t = ${formatValue(t)} s`;
     }
   }
 
   function updatePlaybackBar(): void {
-    const dynamicTrace = !!activeTrace && !activeTrace.static && activeTrace.nT > 1;
+    const dynamicTrace = !!shownTrace && !shownTrace.static && shownTrace.nT > 1;
     playBtn.disabled = !dynamicTrace;
     timeSlider.disabled = !dynamicTrace;
-    timeSlider.max = dynamicTrace && activeTrace ? String(activeTrace.nT - 1) : "0";
+    timeSlider.max = dynamicTrace && shownTrace ? String(shownTrace.nT - 1) : "0";
     timeSlider.value = dynamicTrace ? String(Math.round(frameF)) : "0";
     if (dynamicTrace) {
       playBtn.textContent = playing ? "Pause" : "Play";
     } else {
-      playBtn.textContent = activeTrace?.static ? "Static" : "Play";
+      playBtn.textContent = shownTrace?.static ? "Static" : "Play";
     }
-    if (activeTrace) {
-      const f = activeTrace.static ? 0 : frameF;
-      const t = activeTrace.static ? 0 : timeAt(activeTrace, f);
-      updatePlaybackReadout(t, tipYAt(activeTrace, activeTrace.static ? 0 : f));
+    if (shownTrace) {
+      const f = shownTrace.static ? 0 : frameF;
+      const t = shownTrace.static ? 0 : timeAt(shownTrace, f);
+      updatePlaybackReadout(t);
     } else {
       playbackReadoutEl.textContent = running ? "Simulating…" : "Preview only · press Run to simulate";
     }
@@ -573,6 +599,136 @@ export function mountForwardShowcase(root: HTMLElement): void {
     }
   }
 
+  function baseFilamentBounds(): WorldBounds | null {
+    return shownTrace && displayBounds ? displayBounds : pendingBounds;
+  }
+
+  function currentFilamentBounds(): WorldBounds | null {
+    return viewBounds ?? baseFilamentBounds();
+  }
+
+  function updateFilamentResetButton(): void {
+    const base = baseFilamentBounds();
+    const modified = !!viewBounds && !!base && !boundsEqual(viewBounds, base);
+    filamentResetBtn.hidden = !modified;
+  }
+
+  function resetFilamentView(): void {
+    viewBounds = null;
+    if (shownTrace) {
+      renderFrame(frameF);
+    } else {
+      renderPendingPreview();
+    }
+    updateFilamentResetButton();
+  }
+
+  function handleFilamentWheel(event: WheelEvent): void {
+    const bounds = currentFilamentBounds();
+    const base = baseFilamentBounds();
+    const plot = flowLayout?.plot;
+    if (!bounds || !base || !plot) return;
+    const rect = filamentCanvas.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    if (px < plot.x || px > plot.x + plot.w || py < plot.y || py > plot.y + plot.h) {
+      return;
+    }
+    event.preventDefault();
+    const fx = Math.max(0, Math.min(1, (px - plot.x) / plot.w));
+    const fy = Math.max(0, Math.min(1, (py - plot.y) / plot.h));
+    const factor = wheelZoomFactor(event.deltaY, event.deltaMode);
+    const anchorX = bounds.minX + fx * (bounds.maxX - bounds.minX);
+    const anchorY = bounds.minY + (1 - fy) * (bounds.maxY - bounds.minY);
+    const baseSpanX = Math.max(base.maxX - base.minX, 1e-12);
+    const baseSpanY = Math.max(base.maxY - base.minY, 1e-12);
+    const [minX, maxX] = scaleAxisAround(
+      bounds.minX,
+      bounds.maxX,
+      anchorX,
+      factor,
+      Math.max(baseSpanX * 1e-4, 1e-12),
+      Math.max(baseSpanX * 1e4, 1),
+    );
+    const [minY, maxY] = scaleAxisAround(
+      bounds.minY,
+      bounds.maxY,
+      anchorY,
+      factor,
+      Math.max(baseSpanY * 1e-4, 1e-12),
+      Math.max(baseSpanY * 1e4, 1),
+    );
+    viewBounds = { minX, maxX, minY, maxY };
+    if (shownTrace) {
+      renderFrame(frameF);
+    } else {
+      renderPendingPreview();
+    }
+    updateFilamentResetButton();
+  }
+
+  function handleFilamentPointerDown(event: PointerEvent): void {
+    const bounds = currentFilamentBounds();
+    const plot = flowLayout?.plot;
+    if (!bounds || !plot) return;
+    if (event.pointerType === "touch" || event.button !== 0) return;
+    event.preventDefault();
+    filamentDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startBounds: { ...bounds },
+    };
+    filamentWrapEl.classList.add("is-dragging");
+    try {
+      filamentCanvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort; dragging still works while over the canvas.
+    }
+  }
+
+  function handleFilamentPointerMove(event: PointerEvent): void {
+    const drag = filamentDrag;
+    const plot = flowLayout?.plot;
+    if (!drag || !plot || event.pointerId !== drag.pointerId) return;
+    event.preventDefault();
+    const fx = (event.clientX - drag.startX) / Math.max(1, plot.w);
+    const fy = (event.clientY - drag.startY) / Math.max(1, plot.h);
+    const spanX = drag.startBounds.maxX - drag.startBounds.minX;
+    const spanY = drag.startBounds.maxY - drag.startBounds.minY;
+    viewBounds = {
+      minX: drag.startBounds.minX - fx * spanX,
+      maxX: drag.startBounds.maxX - fx * spanX,
+      minY: drag.startBounds.minY + fy * spanY,
+      maxY: drag.startBounds.maxY + fy * spanY,
+    };
+    if (shownTrace) {
+      renderFrame(frameF);
+    } else {
+      renderPendingPreview();
+    }
+    updateFilamentResetButton();
+  }
+
+  function handleFilamentPointerUp(event: PointerEvent): void {
+    const drag = filamentDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    filamentDrag = null;
+    filamentWrapEl.classList.remove("is-dragging");
+    try {
+      if (filamentCanvas.hasPointerCapture(event.pointerId)) {
+        filamentCanvas.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore cleanup errors from pointer capture.
+    }
+  }
+
+  function handleFilamentDoubleClick(event: MouseEvent): void {
+    event.preventDefault();
+    resetFilamentView();
+  }
+
   function updateFlowLayout(): void {
     const { width, height } = filamentCanvasSize(filamentCanvas);
     const cardRect = flowCardEl.getBoundingClientRect();
@@ -582,11 +738,11 @@ export function mountForwardShowcase(root: HTMLElement): void {
     let nodes: ArrayLike<number>;
     let nT: number;
     let nNodes: number;
-    if (activeTrace && displayBounds) {
+    if (shownTrace && displayBounds) {
       bounds = displayBounds;
-      nodes = activeTrace.nodes;
-      nT = activeTrace.static ? 1 : activeTrace.nT;
-      nNodes = activeTrace.nNodes;
+      nodes = shownTrace.nodes;
+      nT = shownTrace.static ? 1 : shownTrace.nT;
+      nNodes = shownTrace.nNodes;
     } else {
       bounds = pendingBounds;
       nodes = pendingPreviewNodes;
@@ -609,7 +765,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
 
   function renderPendingPreview(): void {
     drawFilament(filamentCanvas, pendingPreviewNodes, N_SEG, {
-      bounds: pendingBounds,
+      bounds: viewBounds ?? pendingBounds,
       plot: flowLayout?.plot,
       pending: true,
     });
@@ -620,45 +776,48 @@ export function mountForwardShowcase(root: HTMLElement): void {
       staticMode: !params.dynamic,
     });
     frameMetaEl.textContent = "Initial shape preview";
+    updateFilamentResetButton();
   }
 
   function renderFrame(f: number): void {
-    if (!activeTrace || !displayBounds) {
+    if (!shownTrace || !displayBounds) {
       renderPendingPreview();
       return;
     }
-    const frame = frameAt(activeTrace, f);
+    const frame = frameAt(shownTrace, f);
     drawFilament(filamentCanvas, frame, N_SEG, {
-      bounds: displayBounds,
+      bounds: viewBounds ?? displayBounds,
       plot: flowLayout?.plot,
       initialNodes: displayInitialNodes,
-      showReference: !activeTrace.static && activeTrace.nT > 1,
+      showReference: !!displayInitialNodes,
       pending: false,
     });
-    const t = activeTrace.static ? 0 : timeAt(activeTrace, f);
+    const t = shownTrace.static ? 0 : timeAt(shownTrace, f);
+    const flowParams = shownParams ?? params;
     flowDial.render({
-      amplitude: params.A,
-      w0: params.dynamic ? params.w0 : 0,
+      amplitude: flowParams.A,
+      w0: flowParams.dynamic ? flowParams.w0 : 0,
       time: t,
-      staticMode: activeTrace.static,
+      staticMode: shownTrace.static,
     });
-    if (activeTrace.static) {
+    if (shownTrace.static) {
       frameMetaEl.textContent = "Static equilibrium";
-      updatePlaybackReadout(0, tipYAt(activeTrace, 0));
+      updatePlaybackReadout(0);
     } else {
-      const frameIndex = Math.min(activeTrace.nT, Math.round(f) + 1);
-      frameMetaEl.textContent = `Frame ${frameIndex} / ${activeTrace.nT}`;
-      updatePlaybackReadout(t, tipYAt(activeTrace, f));
-      if (timeSlider.max !== String(activeTrace.nT - 1)) {
-        timeSlider.max = String(activeTrace.nT - 1);
+      const frameIndex = Math.min(shownTrace.nT, Math.round(f) + 1);
+      frameMetaEl.textContent = `Frame ${frameIndex} / ${shownTrace.nT}`;
+      updatePlaybackReadout(t);
+      if (timeSlider.max !== String(shownTrace.nT - 1)) {
+        timeSlider.max = String(shownTrace.nT - 1);
       }
       timeSlider.value = String(Math.round(f));
     }
+    updateFilamentResetButton();
   }
 
   function playTick(ts: number): void {
-    if (!playing || !activeTrace) return;
-    const maxF = activeTrace.nT - 1;
+    if (!playing || !shownTrace) return;
+    const maxF = shownTrace.nT - 1;
     if (maxF <= 0) {
       stopPlayback();
       updatePlaybackBar();
@@ -682,8 +841,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
   }
 
   function startPlayback(): void {
-    if (!activeTrace || activeTrace.static || activeTrace.nT <= 1) return;
-    if (frameF >= activeTrace.nT - 1) frameF = 0;
+    if (!shownTrace || shownTrace.static || shownTrace.nT <= 1) return;
+    if (frameF >= shownTrace.nT - 1) frameF = 0;
     playing = true;
     lastTs = 0;
     updatePlaybackBar();
@@ -716,23 +875,22 @@ export function mountForwardShowcase(root: HTMLElement): void {
     }
 
     const key = traceKey();
-    if (key !== lastDisplayKey) {
+    if (activeTrace && key && key !== lastDisplayKey) {
       lastDisplayKey = key;
+      lastTipRenderKey = null;
+      viewBounds = null;
       stopPlayback();
       frameF = 0;
-      if (activeTrace) {
-        displayBounds = computeWorldBounds(activeTrace.nodes);
-        displayInitialNodes = activeTrace.static ? null : frameAt(activeTrace, 0);
-      } else {
-        displayBounds = null;
-        displayInitialNodes = null;
-      }
+      shownTrace = activeTrace;
+      shownParams = cloneParams(params);
+      displayBounds = computeWorldBounds(activeTrace.nodes);
+      displayInitialNodes = initialShapeNodes(params.initial_kind, N_SEG, BENT_STATE);
     }
 
     syncControls(exclude);
     updateChrome();
     updateFlowLayout();
-    if (activeTrace) {
+    if (shownTrace) {
       renderFrame(frameF);
     } else {
       renderPendingPreview();
@@ -843,6 +1001,16 @@ export function mountForwardShowcase(root: HTMLElement): void {
     });
   }
 
+  filamentCanvas.addEventListener("wheel", handleFilamentWheel, { passive: false });
+  filamentCanvas.addEventListener("pointerdown", handleFilamentPointerDown);
+  filamentCanvas.addEventListener("pointermove", handleFilamentPointerMove);
+  filamentCanvas.addEventListener("pointerup", handleFilamentPointerUp);
+  filamentCanvas.addEventListener("pointercancel", handleFilamentPointerUp);
+  filamentCanvas.addEventListener("lostpointercapture", handleFilamentPointerUp);
+  filamentCanvas.addEventListener("dblclick", handleFilamentDoubleClick);
+  filamentResetBtn.addEventListener("click", resetFilamentView);
+  tipResetBtn.addEventListener("click", () => tipChart.resetView());
+
   playBtn.addEventListener("click", () => {
     if (playing) {
       stopPlayback();
@@ -853,7 +1021,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
   });
 
   timeSlider.addEventListener("input", () => {
-    if (!activeTrace || activeTrace.static) return;
+    if (!shownTrace || shownTrace.static) return;
     stopPlayback();
     frameF = Number(timeSlider.value);
     renderFrame(frameF);
@@ -867,20 +1035,20 @@ export function mountForwardShowcase(root: HTMLElement): void {
     const snapshot = cloneParams(params);
     const token = ++runToken;
     stopPlayback();
-    frameF = 0;
     running = true;
     runMessage = null;
     activeKind = "pending";
     activePreset = null;
     activeTrace = null;
-    lastDisplayKey = null;
-    displayBounds = null;
-    displayInitialNodes = null;
     pendingPreviewNodes = initialShapeNodes(snapshot.initial_kind, N_SEG, BENT_STATE);
     pendingBounds = computeWorldBounds(pendingPreviewNodes);
     syncControls();
     updateChrome();
-    renderPendingPreview();
+    if (shownTrace) {
+      renderFrame(frameF);
+    } else {
+      renderPendingPreview();
+    }
     updatePlaybackBar();
     updateTipChart();
 
@@ -948,7 +1116,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
   // Clean up the flow dial when resizing changes canvas geometry.
   const canvasObserver = new ResizeObserver(() => {
     updateFlowLayout();
-    if (activeTrace) {
+    if (shownTrace) {
       renderFrame(frameF);
       updatePlaybackBar();
     } else {

@@ -38,7 +38,7 @@ PSI = math.pi / 2.0
 PRESETS = [
     {
         "id": "pure-bending",
-        "name": "Constant vertical flow",
+        "name": "Pure bending",
         "summary": "Bending elasticity",
         "description": (
             "Filament with bending elasticity reaches a deflected shape under "
@@ -59,7 +59,7 @@ PRESETS = [
     },
     {
         "id": "counterbend",
-        "name": "Constant vertical flow",
+        "name": "Counterbend",
         "summary": "Bending+Shear elasticity",
         "description": (
             "Bending and shear elasticity together produce a counterbend: "
@@ -80,7 +80,7 @@ PRESETS = [
     },
     {
         "id": "relaxation",
-        "name": "Bent filament",
+        "name": "Relaxation",
         "summary": "Bending elasticity",
         "description": (
             "An initially bent filament relaxes with no imposed flow. The tip "

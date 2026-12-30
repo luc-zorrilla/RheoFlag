@@ -104,16 +104,17 @@ button { color: inherit; }
   padding: 0.16rem 0.55rem;
 }
 .tagline { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.8rem; }
-.header-facts { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
-.fact-chip {
+.header-facts { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; }
+.fixed-model-pill {
   font-family: var(--mono);
   font-size: 0.7rem;
+  line-height: 1.45;
   color: #C7CDD6;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.26rem 0.62rem;
-  white-space: nowrap;
+  border-radius: 18px;
+  padding: 0.34rem 0.78rem;
+  text-align: center;
 }
 
 /* ------------------------------------------------------------------ layout */
@@ -299,7 +300,7 @@ button { color: inherit; }
   color: var(--orange-soft);
   min-width: 1.35rem;
 }
-.param-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.param-label { line-height: 1.25; }
 .num-input {
   width: 7.6rem;
   flex: none;
@@ -515,8 +516,8 @@ button { color: inherit; }
 
 .flow-dial-card {
   position: absolute;
-  top: 0.7rem;
-  right: 0.7rem;
+  top: 8px;
+  left: 8px;
   width: 154px;
   padding: 0.5rem 0.55rem 0.42rem;
   display: flex;
@@ -614,14 +615,6 @@ button { color: inherit; }
 .uplot { max-width: 100%; font-family: var(--sans); }
 .u-legend { display: none; }
 
-.showcase-footer {
-  padding: 1.1rem 0 0.2rem;
-  color: #6F7785;
-  font-size: 0.7rem;
-  line-height: 1.5;
-  text-align: center;
-}
-
 /* -------------------------------------------------------------- inverse */
 .placeholder-shell {
   max-width: 760px;
@@ -648,12 +641,12 @@ button { color: inherit; }
   .brand-mark { width: 36px; height: 36px; font-size: 1.3rem; }
   .showcase-header h1 { font-size: 1.08rem; }
   .tagline { font-size: 0.74rem; }
-  .header-facts { gap: 0.3rem; }
-  .fact-chip { font-size: 0.64rem; padding: 0.22rem 0.5rem; }
+  .header-facts { width: 100%; justify-content: flex-start; }
+  .fixed-model-pill { font-size: 0.63rem; padding: 0.28rem 0.6rem; }
   .panel-card { padding: 0.8rem; }
   .preset-list { grid-template-columns: 1fr; }
   .filament-wrap { height: 320px; }
-  .flow-dial-card { top: 0.45rem; right: 0.45rem; width: 132px; padding: 0.38rem 0.42rem 0.34rem; }
+  .flow-dial-card { width: 132px; padding: 0.38rem 0.42rem 0.34rem; }
   #flowDial { width: 112px; height: 112px; }
   .flow-dial-caption { font-size: 0.57rem; }
   .result-side { flex-direction: row; align-items: center; flex-wrap: wrap; }

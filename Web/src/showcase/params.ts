@@ -63,22 +63,20 @@ export interface ParamDef {
   log: boolean;
   zero: boolean;
   integer: boolean;
-  hint?: string;
 }
 
 export const PARAM_DEFS: Record<ParamKey, ParamDef> = {
   Sp4: {
-    key: "Sp4", label: "Hydrodynamic timescale", symbol: "Sp⁴",
+    key: "Sp4", label: "Elasto-hydrodynamic timescale", symbol: "Sp⁴",
     min: 1e-3, max: 1e3, log: true, zero: false, integer: false,
   },
   Beta: {
-    key: "Beta", label: "Shear elasticity", symbol: "β",
+    key: "Beta", label: "Shear-to-bending elasticities ratio", symbol: "β",
     min: 1e-3, max: 1e3, log: true, zero: true, integer: false,
   },
   tau: {
     key: "tau", label: "Viscoelastic timescale", symbol: "τ",
     min: 1e-6, max: 1e6, log: true, zero: true, integer: false,
-    hint: "τ_b = τ_s = τ / 2",
   },
   A: {
     key: "A", label: "Flow amplitude", symbol: "A",

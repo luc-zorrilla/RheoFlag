@@ -4,13 +4,16 @@ import showcaseDataRaw from "./forwardShowcase.generated.json";
 import {
   FlowDial,
   TipChart,
+  chooseFlowLayout,
   computeWorldBounds,
   drawFilament,
+  filamentCanvasSize,
   frameAt,
   timeAt,
   tipYAt,
   traceFromPreset,
   traceFromResult,
+  type FlowLayout,
   type TraceData,
   type WorldBounds,
 } from "./charts";
@@ -93,11 +96,11 @@ export function mountForwardShowcase(root: HTMLElement): void {
           </div>
         </div>
         <div class="header-facts" aria-label="Fixed model parameters">
-          <span class="fact-chip">N = ${DATA.fixed.N}</span>
-          <span class="fact-chip">k₀ = 1e12</span>
-          <span class="fact-chip">γ = 2</span>
-          <span class="fact-chip">ψ = π/2</span>
-          <span class="fact-chip">T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s</span>
+          <span class="fixed-model-pill">
+            Fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2, ψ = π/2,
+            T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
+            τ<sub>b</sub> = τ<sub>s</sub> = τ / 2
+          </span>
         </div>
       </header>
 
@@ -186,7 +189,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
             </div>
             <div class="filament-wrap">
               <canvas id="filamentCanvas" aria-label="Filament shape playback"></canvas>
-              <div class="flow-dial-card" title="Fixed flow direction ψ (orange) and instantaneous imposed flow (purple)">
+              <div class="flow-dial-card" id="flowCard" title="Flow direction dial · orange: steady imposed flow; purple: instantaneous oscillatory flow">
                 <canvas id="flowDial" aria-label="Flow direction dial"></canvas>
                 <div class="flow-dial-caption">
                   <span>ψ = π/2</span>
@@ -220,12 +223,6 @@ export function mountForwardShowcase(root: HTMLElement): void {
           </div>
         </section>
       </main>
-
-      <footer class="showcase-footer">
-        RheoFlag forward showcase · fixed model N = ${DATA.fixed.N}, k₀ = 1e12, γ = 2,
-        ψ = π/2, T<sub>sim,max</sub> = ${formatValue(DATA.fixed.T_sim_max)} s ·
-        τ<sub>b</sub> = τ<sub>s</sub> = τ / 2
-      </footer>
     </div>
   `;
 
@@ -249,6 +246,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
   const elapsedTextEl = byId<HTMLSpanElement>("elapsedText");
   const frameMetaEl = byId<HTMLSpanElement>("frameMeta");
   const filamentCanvas = byId<HTMLCanvasElement>("filamentCanvas");
+  const flowCardEl = byId<HTMLDivElement>("flowCard");
   const flowDialCanvas = byId<HTMLCanvasElement>("flowDial");
   const flowNowEl = byId<HTMLSpanElement>("flowNow");
   const playBtn = byId<HTMLButtonElement>("playBtn");
@@ -275,6 +273,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
   let displayInitialNodes: Float64Array | null = null;
   let pendingPreviewNodes = initialShapeNodes(params.initial_kind, N_SEG, BENT_STATE);
   let pendingBounds = computeWorldBounds(pendingPreviewNodes);
+  let flowLayout: FlowLayout | null = null;
   let lastDisplayKey: string | null = null;
   let frameF = 0;
   let playing = false;
@@ -300,7 +299,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
     </button>
   `).join("");
 
-  function createParamControl(def: ParamDef, parent: HTMLElement, hint?: string): NumericControl {
+  function createParamControl(def: ParamDef, parent: HTMLElement): NumericControl {
     const row = document.createElement("div");
     row.className = `param-row${def.zero ? " has-zero" : ""}`;
     row.dataset.param = def.key;
@@ -314,7 +313,6 @@ export function mountForwardShowcase(root: HTMLElement): void {
         <input class="num-input" id="num-${def.key}" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" />
       </div>
       <input class="range-input" id="range-${def.key}" type="range" min="${bounds.min}" max="${bounds.max}" step="${bounds.step}" aria-label="${def.label}" />
-      ${hint ? `<div class="param-hint">${hint}</div>` : ""}
     `;
     parent.appendChild(row);
     const range = row.querySelector<HTMLInputElement>(`#range-${def.key}`);
@@ -327,7 +325,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
 
   for (const key of FORWARD_PARAM_KEYS) {
     const def = PARAM_DEFS[key];
-    createParamControl(def, paramControlsEl, key === "tau" ? def.hint : undefined);
+    createParamControl(def, paramControlsEl);
   }
   createParamControl(PARAM_DEFS.T_max, timeControlsEl);
   createParamControl(PARAM_DEFS.N_T, timeControlsEl);
@@ -575,9 +573,44 @@ export function mountForwardShowcase(root: HTMLElement): void {
     }
   }
 
+  function updateFlowLayout(): void {
+    const { width, height } = filamentCanvasSize(filamentCanvas);
+    const cardRect = flowCardEl.getBoundingClientRect();
+    const cardWidth = cardRect.width || 154;
+    const cardHeight = cardRect.height || 178;
+    let bounds: WorldBounds;
+    let nodes: ArrayLike<number>;
+    let nT: number;
+    let nNodes: number;
+    if (activeTrace && displayBounds) {
+      bounds = displayBounds;
+      nodes = activeTrace.nodes;
+      nT = activeTrace.static ? 1 : activeTrace.nT;
+      nNodes = activeTrace.nNodes;
+    } else {
+      bounds = pendingBounds;
+      nodes = pendingPreviewNodes;
+      nT = 1;
+      nNodes = N_SEG + 1;
+    }
+    flowLayout = chooseFlowLayout({
+      width,
+      height,
+      cardWidth,
+      cardHeight,
+      bounds,
+      nodes,
+      nT,
+      nNodes,
+    });
+    flowCardEl.style.left = `${flowLayout.x}px`;
+    flowCardEl.style.top = `${flowLayout.y}px`;
+  }
+
   function renderPendingPreview(): void {
     drawFilament(filamentCanvas, pendingPreviewNodes, N_SEG, {
       bounds: pendingBounds,
+      plot: flowLayout?.plot,
       pending: true,
     });
     flowDial.render({
@@ -585,7 +618,6 @@ export function mountForwardShowcase(root: HTMLElement): void {
       w0: params.dynamic ? params.w0 : 0,
       time: 0,
       staticMode: !params.dynamic,
-      playing: false,
     });
     frameMetaEl.textContent = "Initial shape preview";
   }
@@ -598,6 +630,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
     const frame = frameAt(activeTrace, f);
     drawFilament(filamentCanvas, frame, N_SEG, {
       bounds: displayBounds,
+      plot: flowLayout?.plot,
       initialNodes: displayInitialNodes,
       showReference: !activeTrace.static && activeTrace.nT > 1,
       pending: false,
@@ -608,7 +641,6 @@ export function mountForwardShowcase(root: HTMLElement): void {
       w0: params.dynamic ? params.w0 : 0,
       time: t,
       staticMode: activeTrace.static,
-      playing,
     });
     if (activeTrace.static) {
       frameMetaEl.textContent = "Static equilibrium";
@@ -699,6 +731,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
 
     syncControls(exclude);
     updateChrome();
+    updateFlowLayout();
     if (activeTrace) {
       renderFrame(frameF);
     } else {
@@ -914,6 +947,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
 
   // Clean up the flow dial when resizing changes canvas geometry.
   const canvasObserver = new ResizeObserver(() => {
+    updateFlowLayout();
     if (activeTrace) {
       renderFrame(frameF);
       updatePlaybackBar();

@@ -73,14 +73,195 @@ export function computeWorldBounds(nodes: ArrayLike<number>): WorldBounds {
     minY = Math.min(minY, y);
     maxY = Math.max(maxY, y);
   }
-  const span = Math.max(maxX - minX, maxY - minY, 1);
-  const pad = span * 0.12;
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  // Pad each axis independently so a small deflection is not flattened by the
+  // filament's much larger streamwise extent.
+  const fallbackPad = Math.max(spanX, spanY, 1) * 0.05;
+  const padX = spanX > 1e-12 ? spanX * 0.12 : fallbackPad;
+  const padY = spanY > 1e-12 ? spanY * 0.12 : fallbackPad;
   return {
-    minX: minX - pad,
-    maxX: maxX + pad,
-    minY: minY - pad,
-    maxY: maxY + pad,
+    minX: minX - padX,
+    maxX: maxX + padX,
+    minY: minY - padY,
+    maxY: maxY + padY,
   };
+}
+
+export interface PlotRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type FlowReserve = "none" | "left" | "right" | "top" | "bottom";
+export type FlowCorner = "top-right" | "top-left" | "bottom-right" | "bottom-left";
+
+export interface FlowLayout {
+  x: number;
+  y: number;
+  plot: PlotRect;
+  reserve: FlowReserve;
+  corner: FlowCorner;
+}
+
+export interface FlowLayoutOptions {
+  width: number;
+  height: number;
+  cardWidth: number;
+  cardHeight: number;
+  bounds: WorldBounds;
+  nodes: ArrayLike<number>;
+  nT: number;
+  nNodes: number;
+}
+
+const PAD_LEFT = 48;
+const PAD_RIGHT = 18;
+const PAD_TOP = 14;
+const PAD_BOTTOM = 32;
+const FLOW_CARD_MARGIN = 8;
+const FLOW_CARD_CLEARANCE = 4;
+
+export function filamentCanvasSize(canvas: HTMLCanvasElement): { width: number; height: number } {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    width: Math.max(240, rect.width || 600),
+    height: Math.max(240, rect.height || 360),
+  };
+}
+
+function basePlotRect(width: number, height: number): PlotRect {
+  return {
+    x: PAD_LEFT,
+    y: PAD_TOP,
+    w: Math.max(40, width - PAD_LEFT - PAD_RIGHT),
+    h: Math.max(40, height - PAD_TOP - PAD_BOTTOM),
+  };
+}
+
+function makeMapper(bounds: WorldBounds, plot: PlotRect) {
+  const worldW = Math.max(bounds.maxX - bounds.minX, 1e-12);
+  const worldH = Math.max(bounds.maxY - bounds.minY, 1e-12);
+  const sx = plot.w / worldW;
+  const sy = plot.h / worldH;
+  return {
+    x: (value: number) => plot.x + (value - bounds.minX) * sx,
+    y: (value: number) => plot.y + plot.h - (value - bounds.minY) * sy,
+  };
+}
+
+function segmentHitsRect(
+  x1: number, y1: number, x2: number, y2: number, r: PlotRect,
+): boolean {
+  if (Math.max(x1, x2) < r.x || Math.min(x1, x2) > r.x + r.w ||
+      Math.max(y1, y2) < r.y || Math.min(y1, y2) > r.y + r.h) {
+    return false;
+  }
+  const inside = (x: number, y: number) =>
+    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  if (inside(x1, y1) || inside(x2, y2)) return true;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const p = [-dx, dx, -dy, dy];
+  const q = [x1 - r.x, r.x + r.w - x1, y1 - r.y, r.y + r.h - y1];
+  let t0 = 0;
+  let t1 = 1;
+  for (let i = 0; i < 4; i++) {
+    if (p[i] === 0) {
+      if (q[i] < 0) return false;
+    } else {
+      const t = q[i] / p[i];
+      if (p[i] < 0) {
+        if (t > t1) return false;
+        if (t > t0) t0 = t;
+      } else {
+        if (t < t0) return false;
+        if (t < t1) t1 = t;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+export function chooseFlowLayout(opts: FlowLayoutOptions): FlowLayout {
+  const plot = basePlotRect(opts.width, opts.height);
+  const margin = FLOW_CARD_MARGIN;
+  const cw = Math.min(opts.cardWidth, Math.max(40, plot.w - margin * 2));
+  const ch = Math.min(opts.cardHeight, Math.max(40, plot.h - margin * 2));
+  const left = plot.x + margin;
+  const right = plot.x + plot.w - margin - cw;
+  const top = plot.y + margin;
+  const bottom = plot.y + plot.h - margin - ch;
+
+  const map = makeMapper(opts.bounds, plot);
+  const stride = opts.nNodes * 2;
+  const frameStep = Math.max(1, Math.floor(opts.nT / 56));
+  const frames: number[] = [];
+  for (let t = 0; t < opts.nT; t += frameStep) frames.push(t);
+  if (opts.nT > 0 && frames[frames.length - 1] !== opts.nT - 1) frames.push(opts.nT - 1);
+
+  const overlaps = (rect: PlotRect): boolean => {
+    const hitRect: PlotRect = {
+      x: rect.x - FLOW_CARD_CLEARANCE,
+      y: rect.y - FLOW_CARD_CLEARANCE,
+      w: rect.w + FLOW_CARD_CLEARANCE * 2,
+      h: rect.h + FLOW_CARD_CLEARANCE * 2,
+    };
+    for (const t of frames) {
+      const base = t * stride;
+      for (let j = 0; j < opts.nNodes - 1; j++) {
+        const i = base + j * 2;
+        const x1 = map.x(Number(opts.nodes[i]));
+        const y1 = map.y(Number(opts.nodes[i + 1]));
+        const x2 = map.x(Number(opts.nodes[i + 2]));
+        const y2 = map.y(Number(opts.nodes[i + 3]));
+        if (segmentHitsRect(x1, y1, x2, y2, hitRect)) return true;
+      }
+    }
+    return false;
+  };
+
+  const corners: Array<{ corner: FlowCorner; x: number; y: number }> = [
+    { corner: "top-right", x: right, y: top },
+    { corner: "top-left", x: left, y: top },
+    { corner: "bottom-right", x: right, y: bottom },
+    { corner: "bottom-left", x: left, y: bottom },
+  ];
+  for (const candidate of corners) {
+    const rect: PlotRect = { x: candidate.x, y: candidate.y, w: cw, h: ch };
+    if (!overlaps(rect)) {
+      return { x: candidate.x, y: candidate.y, plot, reserve: "none", corner: candidate.corner };
+    }
+  }
+
+  // No free corner: reserve a strip for the panel and fit the filament in the
+  // remaining plot area. Pick the orientation that keeps the largest plot area.
+  const minPlot = 80;
+  const verticalW = plot.w - cw - margin * 2;
+  const horizontalH = plot.h - ch - margin * 2;
+  const verticalArea = verticalW >= minPlot ? verticalW * plot.h : 0;
+  const horizontalArea = horizontalH >= minPlot ? plot.w * horizontalH : 0;
+  if (verticalArea >= horizontalArea && verticalArea > 0) {
+    return {
+      x: right,
+      y: top,
+      plot: { ...plot, w: verticalW },
+      reserve: "right",
+      corner: "top-right",
+    };
+  }
+  if (horizontalArea > 0) {
+    return {
+      x: right,
+      y: top,
+      plot: { ...plot, y: plot.y + ch + margin * 2, h: horizontalH },
+      reserve: "top",
+      corner: "top-right",
+    };
+  }
+  return { x: left, y: top, plot, reserve: "none", corner: "top-left" };
 }
 
 function niceStep(span: number, target = 5): number {
@@ -103,6 +284,7 @@ function formatTick(value: number, step: number): string {
 
 export interface FilamentRenderOptions {
   bounds: WorldBounds;
+  plot?: PlotRect;
   initialNodes?: ArrayLike<number> | null;
   showReference?: boolean;
   pending?: boolean;
@@ -115,9 +297,8 @@ export function drawFilament(
   opts: FilamentRenderOptions,
 ): void {
   const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
-  const cssW = Math.max(240, rect.width || 600);
-  const cssH = Math.max(240, rect.height || 360);
+  const { width: cssW, height: cssH } = filamentCanvasSize(canvas);
+  const plot = opts.plot ?? basePlotRect(cssW, cssH);
   const W = Math.round(cssW * dpr);
   const H = Math.round(cssH * dpr);
   if (canvas.width !== W || canvas.height !== H) {
@@ -131,44 +312,24 @@ export function drawFilament(
   g.fillStyle = "#07080A";
   g.fillRect(0, 0, cssW, cssH);
 
-  const padL = 48, padR = 18, padT = 14, padB = 32;
-  const plot = {
-    x: padL,
-    y: padT,
-    w: Math.max(40, cssW - padL - padR),
-    h: Math.max(40, cssH - padT - padB),
-  };
   const { bounds } = opts;
-  const worldW = Math.max(bounds.maxX - bounds.minX, 1e-9);
-  const worldH = Math.max(bounds.maxY - bounds.minY, 1e-9);
-  const s = Math.min(plot.w / worldW, plot.h / worldH);
-  const midX = (bounds.minX + bounds.maxX) / 2;
-  const midY = (bounds.minY + bounds.maxY) / 2;
-  const cx = plot.x + plot.w / 2;
-  const cy = plot.y + plot.h / 2;
-  const mapX = (x: number) => cx + (x - midX) * s;
-  const mapY = (y: number) => cy - (y - midY) * s;
+  const mapper = makeMapper(bounds, plot);
+  const mapX = mapper.x;
+  const mapY = mapper.y;
+  const visMinX = bounds.minX;
+  const visMaxX = bounds.maxX;
+  const visMinY = bounds.minY;
+  const visMaxY = bounds.maxY;
 
-  const visMinX = midX - (plot.w / 2) / s;
-  const visMaxX = midX + (plot.w / 2) / s;
-  const visMinY = midY - (plot.h / 2) / s;
-  const visMaxY = midY + (plot.h / 2) / s;
-
-  // Grid and tick labels.
-  g.font = "10px system-ui, -apple-system, 'Segoe UI', sans-serif";
-  g.lineWidth = 1;
-  g.strokeStyle = "rgba(43,48,56,0.72)";
+  // Axis tick labels (no grid lines).
   g.fillStyle = "#8E97A6";
+  g.font = "10px system-ui, -apple-system, 'Segoe UI', sans-serif";
 
   const stepX = niceStep(visMaxX - visMinX, Math.max(2, Math.round(plot.w / 88)));
   const startX = Math.ceil(visMinX / stepX) * stepX;
   for (let x = startX; x <= visMaxX + stepX * 0.001; x += stepX) {
     const px = mapX(x);
     if (px < plot.x - 0.5 || px > plot.x + plot.w + 0.5) continue;
-    g.beginPath();
-    g.moveTo(px, plot.y);
-    g.lineTo(px, plot.y + plot.h);
-    g.stroke();
     if (Math.abs(x) > stepX * 1e-6) {
       g.textAlign = "center";
       g.textBaseline = "top";
@@ -181,10 +342,6 @@ export function drawFilament(
   for (let y = startY; y <= visMaxY + stepY * 0.001; y += stepY) {
     const py = mapY(y);
     if (py < plot.y - 0.5 || py > plot.y + plot.h + 0.5) continue;
-    g.beginPath();
-    g.moveTo(plot.x, py);
-    g.lineTo(plot.x + plot.w, py);
-    g.stroke();
     if (Math.abs(y) > stepY * 1e-6) {
       g.textAlign = "right";
       g.textBaseline = "middle";
@@ -192,32 +349,15 @@ export function drawFilament(
     }
   }
 
-  // Highlight the coordinate axes when visible.
-  g.strokeStyle = "rgba(70,77,89,0.85)";
-  if (visMinX <= 0 && visMaxX >= 0) {
-    const px = mapX(0);
-    g.beginPath();
-    g.moveTo(px, plot.y);
-    g.lineTo(px, plot.y + plot.h);
-    g.stroke();
-  }
-  if (visMinY <= 0 && visMaxY >= 0) {
-    const py = mapY(0);
-    g.beginPath();
-    g.moveTo(plot.x, py);
-    g.lineTo(plot.x + plot.w, py);
-    g.stroke();
-  }
-
   // Axis labels.
   g.fillStyle = "#8E97A6";
   g.font = "10px system-ui, -apple-system, 'Segoe UI', sans-serif";
   g.textAlign = "right";
   g.textBaseline = "bottom";
-  g.fillText("x", plot.x + plot.w, cssH - 3);
+  g.fillText("x", Math.min(cssW - 4, plot.x + plot.w), Math.min(cssH - 3, plot.y + plot.h + 24));
   g.textAlign = "left";
   g.textBaseline = "top";
-  g.fillText("y", 6, plot.y - 2);
+  g.fillText("y", 6, Math.max(2, plot.y - 2));
 
   // Initial shape reference.
   if (opts.showReference && opts.initialNodes) {
@@ -339,7 +479,6 @@ export class FlowDial {
     w0: number;
     time: number;
     staticMode: boolean;
-    playing: boolean;
   }): void {
     const dpr = window.devicePixelRatio || 1;
     const rect = this.canvas.getBoundingClientRect();
@@ -385,17 +524,21 @@ export class FlowDial {
       g.stroke();
     }
 
-    // Fixed flow direction psi (orange).
-    g.globalAlpha = opts.playing ? 0.72 : 1;
-    this.drawArrow(g, cx, cy, this.psi, radius * 0.82, "#FF7A1A", 3);
-    g.globalAlpha = 1;
-
-    // Instantaneous imposed flow (purple): A sin(w0 t), steady A on statics.
     const amplitude = Math.max(0, opts.amplitude);
+    const hasFlow = amplitude > 1e-15;
     const component = (opts.staticMode || opts.w0 <= 0)
       ? amplitude
       : amplitude * Math.sin(opts.w0 * opts.time);
-    if (amplitude > 1e-15 && Math.abs(component) > 1e-15) {
+
+    if (opts.staticMode) {
+      // Static equilibrium: show only the fixed flow direction (orange), and
+      // only when a flow is actually imposed.
+      if (hasFlow) {
+        this.drawArrow(g, cx, cy, this.psi, radius * 0.82, "#FF7A1A", 3);
+      }
+    } else if (hasFlow && Math.abs(component) > 1e-15) {
+      // Dynamic mode: show the instantaneous imposed flow (purple), including
+      // its sign and amplitude; the fixed static orientation is omitted.
       const liveAngle = component >= 0 ? this.psi : this.psi + Math.PI;
       const scale = Math.max(0, Math.min(1, Math.abs(component) / amplitude));
       if (scale > 1e-4) {

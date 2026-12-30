@@ -38,12 +38,11 @@ PSI = math.pi / 2.0
 PRESETS = [
     {
         "id": "pure-bending",
-        "name": "Pure bending",
-        "summary": "Small constant flow vs. analytical solution",
+        "name": "Constant vertical flow",
+        "summary": "Bending elasticity",
         "description": (
-            "Pure bending elasticity under a small, steady vertical flow. "
-            "The equilibrium is the small-deflection benchmark used to build "
-            "the stored Bent initial shape."
+            "Filament with bending elasticity reaches a deflected shape under "
+            "a constant vertical flow."
         ),
         "defaultScale": "linear",
         "params": {
@@ -60,8 +59,8 @@ PRESETS = [
     },
     {
         "id": "counterbend",
-        "name": "Counterbend",
-        "summary": "Bending + shear elasticity",
+        "name": "Constant vertical flow",
+        "summary": "Bending+Shear elasticity",
         "description": (
             "Bending and shear elasticity together produce a counterbend: "
             "the tip bends back against the imposed flow direction."
@@ -81,12 +80,11 @@ PRESETS = [
     },
     {
         "id": "relaxation",
-        "name": "Relaxation",
-        "summary": "Bent filament · exponential decay",
+        "name": "Bent filament",
+        "summary": "Bending elasticity",
         "description": (
-            "A filament initialized from the stored Bent shape relaxes with no "
-            "imposed flow. The tip height decays exponentially and stays "
-            "positive, so the chart defaults to logarithmic scale."
+            "An initially bent filament relaxes with no imposed flow. The tip "
+            "deflection decays exponentially."
         ),
         "defaultScale": "log",
         "params": {
@@ -103,12 +101,12 @@ PRESETS = [
     },
     {
         "id": "oscillatory-tau-0",
-        "name": "Oscillatory flow · τ = 0",
-        "summary": "Instantaneous viscous response",
+        "name": "Harmonic response · τ = 0",
+        "summary": "Oscillatory flow without internal dissipation",
         "description": (
-            "Reversing oscillatory flow with no internal viscoelastic "
-            "timescale (τ = 0). The tip oscillates roughly in phase with the "
-            "imposed flow."
+            "Filament with no internal dissipation oscillates in response to "
+            "flow oscillations. The tip is roughly in phase with the imposed "
+            "flow."
         ),
         "defaultScale": "linear",
         "params": {
@@ -125,12 +123,12 @@ PRESETS = [
     },
     {
         "id": "oscillatory-tau",
-        "name": "Oscillatory flow · τ > 0",
-        "summary": "Viscoelastic lag and damping",
+        "name": "Harmonic response · τ > 0",
+        "summary": "Oscillatory flow with internal dissipation",
         "description": (
-            "The same oscillatory flow with a finite viscoelastic timescale "
-            "(τ = 10, split as τ_b = τ_s = τ / 2). The response lags and is "
-            "damped compared with the τ = 0 case."
+            "Filament with internal dissipation oscillates in response to "
+            "flow oscillations. The response lags and is damped compared with "
+            "the τ = 0 case."
         ),
         "defaultScale": "linear",
         "params": {

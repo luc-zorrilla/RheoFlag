@@ -418,6 +418,14 @@ export function mountForwardShowcase(root: HTMLElement): void {
     return null;
   }
 
+  function usesNormalizedTime(): boolean {
+    return !!shownTrace
+      && !shownTrace.static
+      && !!shownParams
+      && shownParams.dynamic
+      && shownParams.w0 > 0;
+  }
+
   function setEngineState(state: "loading" | "ready" | "error", detail: string): void {
     engineState = state;
     engineStage = detail;
@@ -546,11 +554,26 @@ export function mountForwardShowcase(root: HTMLElement): void {
       updateScaleToggle(requestedScale);
       return;
     }
-    const renderKey = `${lastDisplayKey ?? "shown"}:${requestedScale}`;
+    const normalized = usesNormalizedTime();
+    const xLabel = shownTrace.static
+      ? "Static equilibrium"
+      : normalized
+        ? "Normalized time ω₀t"
+        : "Time t";
+    const renderKey = `${lastDisplayKey ?? "shown"}:${requestedScale}:${xLabel}`;
     if (renderKey === lastTipRenderKey) return;
     lastTipRenderKey = renderKey;
     tipEmptyEl.hidden = true;
-    const { effectiveScale, fallback } = tipChart.render(shownTrace, requestedScale);
+    const displayTrace: TraceData = normalized && shownParams
+      ? (() => {
+          const w0 = shownParams.w0;
+          return {
+            ...shownTrace,
+            time: shownTrace.time.map((value) => value * w0),
+          };
+        })()
+      : shownTrace;
+    const { effectiveScale, fallback } = tipChart.render(displayTrace, requestedScale, xLabel);
     updateScaleToggle(effectiveScale);
     if (fallback) {
       scaleNoteEl.hidden = false;
@@ -565,6 +588,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
     if (!shownTrace) return;
     if (shownTrace.static) {
       playbackReadoutEl.textContent = "Static equilibrium";
+    } else if (usesNormalizedTime() && shownParams) {
+      playbackReadoutEl.textContent = `ω₀t = ${formatValue(t * shownParams.w0)}`;
     } else {
       playbackReadoutEl.textContent = `t = ${formatValue(t)} s`;
     }
@@ -574,6 +599,10 @@ export function mountForwardShowcase(root: HTMLElement): void {
     const dynamicTrace = !!shownTrace && !shownTrace.static && shownTrace.nT > 1;
     playBtn.disabled = !dynamicTrace;
     timeSlider.disabled = !dynamicTrace;
+    timeSlider.setAttribute(
+      "aria-label",
+      usesNormalizedTime() ? "Playback normalized time ω₀t" : "Playback time",
+    );
     timeSlider.max = dynamicTrace && shownTrace ? String(shownTrace.nT - 1) : "0";
     timeSlider.value = dynamicTrace ? String(Math.round(frameF)) : "0";
     if (dynamicTrace) {

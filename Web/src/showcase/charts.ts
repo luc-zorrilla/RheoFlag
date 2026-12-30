@@ -722,6 +722,7 @@ export class TipChart {
   private plot: uPlot | null = null;
   private currentScale: TipScale | null = null;
   private currentStatic: boolean | null = null;
+  private currentXLabel: string | null = null;
   private observer: ResizeObserver;
   private baseView: TipView | null = null;
   private view: TipView | null = null;
@@ -945,18 +946,30 @@ export class TipChart {
     this.view = null;
     this.currentScale = null;
     this.currentStatic = null;
+    this.currentXLabel = null;
     this.host.classList.remove("is-dragging", "is-static");
     this.host.innerHTML = "";
     this.onViewChange(false);
   }
 
-  render(trace: TraceData, requestedScale: TipScale): TipChartResult {
+  render(
+    trace: TraceData,
+    requestedScale: TipScale,
+    xLabel = trace.static ? "Static equilibrium" : "Time t",
+  ): TipChartResult {
     const canLog = trace.tipY.length > 0
       && trace.tipY.every((v) => Number.isFinite(v) && v > 0);
     const effectiveScale: TipScale = requestedScale === "log" && canLog ? "log" : "linear";
     const fallback = requestedScale === "log" && !canLog;
 
-    if (this.plot && (this.currentScale !== effectiveScale || this.currentStatic !== trace.static)) {
+    if (
+      this.plot
+      && (
+        this.currentScale !== effectiveScale
+        || this.currentStatic !== trace.static
+        || this.currentXLabel !== xLabel
+      )
+    ) {
       this.destroy();
     }
 
@@ -1000,7 +1013,7 @@ export class TipChart {
             font,
             labelFont: font,
             labelSize: 24,
-            label: trace.static ? "Static equilibrium" : "Time t",
+            label: xLabel,
             grid: { stroke: "rgba(43,48,56,0.72)", width: 1 },
             ticks: { stroke: "#2B3038", width: 1 },
             values: trace.static ? () => [""] : undefined,
@@ -1013,7 +1026,9 @@ export class TipChart {
             label: "Tip height y_tip",
             grid: { stroke: "rgba(43,48,56,0.72)", width: 1 },
             ticks: { stroke: "#2B3038", width: 1 },
-            values: (_u, splits) => splits.map(formatAxisValue),
+            values: (_u, splits) => splits.map((value) => (
+              value == null ? "" : formatAxisValue(value)
+            )),
           },
         ],
         series: [
@@ -1035,6 +1050,7 @@ export class TipChart {
       this.plot = new uPlot(opts, [[], []], this.host);
       this.currentScale = effectiveScale;
       this.currentStatic = trace.static;
+      this.currentXLabel = xLabel;
       this.host.classList.toggle("is-static", trace.static);
       this.attachInteractions();
     }

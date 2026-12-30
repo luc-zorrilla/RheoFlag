@@ -1,5 +1,6 @@
 import { EngineClient } from "../engineClient";
 import type { InferenceProgress, InferenceResult } from "../types";
+import { renderSiteFooter, renderSiteHeader } from "./siteChrome";
 import {
   PRESET_STATES,
   SHOWCASE_DATA,
@@ -84,24 +85,9 @@ function preferredObservationIndex(result: InferenceResult): number {
 export function mountInverseShowcase(root: HTMLElement): void {
   const fixed = SHOWCASE_DATA.fixed;
   root.innerHTML = `
-    <div class="showcase-app" id="inverseApp">
-      <header class="showcase-header">
-        <div class="brand-block">
-          <div class="brand-mark" aria-hidden="true">∿</div>
-          <div>
-            <h1>RheoFlag <span class="brand-tag">inverse showcase</span></h1>
-            <p class="tagline">Parameter inference for the viscoelastic filament model · presets ready instantly</p>
-          </div>
-        </div>
-        <div class="engine-pill" id="enginePill" role="status" aria-live="polite">
-          <span class="engine-dot" id="engineDot"></span>
-          <span class="engine-copy">
-            <strong id="engineTitle">Python engine</strong>
-            <span id="engineDetail">Starting in the background…</span>
-          </span>
-        </div>
-      </header>
+    ${renderSiteHeader("inverse")}
 
+    <div class="showcase-app" id="inverseApp">
       <section class="preset-rail" aria-label="Presets">
         <div class="preset-rail-head">
           <h2>Presets</h2>
@@ -174,6 +160,13 @@ export function mountInverseShowcase(root: HTMLElement): void {
               <div class="run-progress-track"><span></span></div>
             </div>
             <div class="run-status" id="runStatus" role="status" aria-live="polite"></div>
+            <div class="engine-pill" id="enginePill" role="status" aria-live="polite">
+              <span class="engine-dot" id="engineDot"></span>
+              <span class="engine-copy">
+                <strong id="engineTitle">Python engine</strong>
+                <span id="engineDetail">Starting in the background…</span>
+              </span>
+            </div>
           </section>
         </aside>
 
@@ -220,6 +213,8 @@ export function mountInverseShowcase(root: HTMLElement): void {
         </details>
       </footer>
     </div>
+
+    ${renderSiteFooter("inverse")}
   `;
 
   const appEl = byId<HTMLDivElement>("inverseApp");

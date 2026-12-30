@@ -29,6 +29,15 @@ The Vite multi-page app serves dedicated showcase GUIs:
   collapsible step log).
 - `/RheoFlag/` — redirects to `./forward/`.
 
+Both showcase pages share the portfolio-style header and footer from
+`src/showcase/siteChrome.{ts,css}`: the `LZ` brand links back to
+`https://luc-zorrilla.github.io/`, and `Forward` / `Inverse` links switch
+between the two showcases (active page highlighted) in both the top header and
+the footer. The footer also carries the same contact links as the portfolio.
+The chrome mirrors the portfolio's Jekyll templates/styles from
+`luc-zorrilla.github.io`, so keep those small header/footer blocks in sync when
+the portfolio chrome changes; the workspace palette remains unchanged.
+
 ## Model contract
 
 ### Forward
@@ -105,7 +114,8 @@ Python engine.
 
 - **Frontend:** Vite + vanilla TypeScript, uPlot (`y_tip(t)` and inference-step
   charts), 2D-canvas playback/flow dial/filament comparison — no framework, no
-  server GUI. Dark graphite/electric theme shared by both showcase pages.
+  server GUI. Dark graphite/electric theme shared by both showcase pages,
+  framed by the portfolio-style shared header/footer chrome.
 - **Shared physics core:** `python/rheoflag_web/model.py` builds cases and runs
   the solver; `engine.py` is the forward adapter used by the generator and the
   browser worker. `physics.py`/`models.py` are a vendored copy of the desktop

@@ -3,6 +3,7 @@ import "katex/dist/katex.min.css";
 import { EngineClient } from "../engineClient";
 import type { SimParams } from "../types";
 import showcaseDataRaw from "./forwardShowcase.generated.json";
+import { renderSiteFooter, renderSiteHeader } from "./siteChrome";
 import {
   FlowDial,
   TipChart,
@@ -90,24 +91,9 @@ function escapeHtml(text: string): string {
 
 export function mountForwardShowcase(root: HTMLElement): void {
   root.innerHTML = `
-    <div class="showcase-app" id="showcaseApp">
-      <header class="showcase-header">
-        <div class="brand-block">
-          <div class="brand-mark" aria-hidden="true">∿</div>
-          <div>
-            <h1>RheoFlag <span class="brand-tag">forward showcase</span></h1>
-            <p class="tagline">Viscoelastic filament under imposed flow · presets ready instantly</p>
-          </div>
-        </div>
-        <div class="engine-pill" id="enginePill" role="status" aria-live="polite">
-          <span class="engine-dot" id="engineDot"></span>
-          <span class="engine-copy">
-            <strong id="engineTitle">Python engine</strong>
-            <span id="engineDetail">Starting in the background…</span>
-          </span>
-        </div>
-      </header>
+    ${renderSiteHeader("forward")}
 
+    <div class="showcase-app" id="showcaseApp">
       <section class="preset-rail" aria-label="Presets">
         <div class="preset-rail-head">
           <h2>Presets</h2>
@@ -153,6 +139,13 @@ export function mountForwardShowcase(root: HTMLElement): void {
               <button type="button" class="btn danger" id="cancelBtn" hidden>Cancel</button>
             </div>
             <div class="run-status" id="runStatus" role="status" aria-live="polite"></div>
+            <div class="engine-pill" id="enginePill" role="status" aria-live="polite">
+              <span class="engine-dot" id="engineDot"></span>
+              <span class="engine-copy">
+                <strong id="engineTitle">Python engine</strong>
+                <span id="engineDetail">Starting in the background…</span>
+              </span>
+            </div>
           </section>
         </aside>
 
@@ -242,6 +235,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
         </details>
       </footer>
     </div>
+
+    ${renderSiteFooter("forward")}
   `;
 
   const appEl = byId<HTMLDivElement>("showcaseApp");

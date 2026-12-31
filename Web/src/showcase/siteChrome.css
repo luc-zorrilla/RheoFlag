@@ -223,8 +223,14 @@
   color: var(--rf-text-soft);
 }
 
+.site-footer a.site-footer-label {
+  color: var(--rf-muted);
+}
+
 .site-footer a:hover,
-.site-footer a[aria-current="page"] {
+.site-footer a[aria-current="page"],
+.site-footer a.site-footer-label:hover,
+.site-footer a.site-footer-label:focus-visible {
   color: var(--rf-accent);
 }
 

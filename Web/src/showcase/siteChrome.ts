@@ -68,7 +68,7 @@ export function renderSiteFooter(mode: ShowcaseMode): string {
       <div class="rf-shell site-footer-inner">
         <span>Luc Zorrilla · Computational physics, scientific software, data science, and interactive simulation.</span>
         <span class="site-footer-links">
-          <span class="site-footer-label">RheoFlag</span>
+          <a class="site-footer-label" href="${WALKTHROUGH_URL}" title="Read the RheoFlag walkthrough">RheoFlag</a>
           <a href="${WALKTHROUGH_URL}">Walkthrough</a>
           ${modeLink("forward", "Forward", mode)}
           ${modeLink("inverse", "Inverse", mode)}

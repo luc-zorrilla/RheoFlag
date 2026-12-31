@@ -31,8 +31,8 @@ The Vite multi-page app serves dedicated showcase GUIs:
 
 Both showcase pages share the portfolio-style header and footer from
 `src/showcase/siteChrome.{ts,css}`: the `LZ` brand links back to
-`https://luc-zorrilla.github.io/`, the RheoFlag wordmark and `Walkthrough` link
-open the portfolio walkthrough at
+`https://luc-zorrilla.github.io/`, the RheoFlag wordmark in both the header and
+footer, along with the `Walkthrough` links, open the portfolio walkthrough at
 `https://luc-zorrilla.github.io/projects/rheoflag/`, and `Forward` / `Inverse`
 links switch between the two showcases (active page highlighted) in both the
 top header and the footer. The footer also carries the same contact links as

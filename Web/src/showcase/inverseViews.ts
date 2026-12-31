@@ -1,4 +1,4 @@
-import type { InferenceResult, LossStep, PassOut } from "../types";
+import type { InferenceResult, LossStep, PassOut, PassResultData } from "../types";
 import type { WorldBounds } from "./charts";
 import {
   InverseLineChart,
@@ -264,7 +264,43 @@ export function renderResultsView(container: HTMLElement, result: InferenceResul
   return null;
 }
 
-export function renderStepsView(container: HTMLElement, result: InferenceResult): Cleanup {
+function renderStepRow(
+  step: LossStep,
+  idx: number,
+  paramKeys: string[],
+  truthByParam: Map<string, number | null>,
+): string {
+  const paramText = paramKeys
+    .filter((key) => step.params && Object.prototype.hasOwnProperty.call(step.params, key))
+    .map((key) => `${formatParamName(key)} = ${formatNum(step.params[key], 5)}`)
+    .join(" · ") || "—";
+  const errorText = paramKeys
+    .filter((key) => step.params && Object.prototype.hasOwnProperty.call(step.params, key))
+    .map((key) => `${formatParamName(key)} ${relativeErrorText(step.params[key], truthByParam.get(key))}`)
+    .join(" · ") || "—";
+  const passText = `${escapeHtml(step.pass_name)}${step.start != null ? ` · start ${step.start}` : ""}`;
+  return `
+    <tr>
+      <td class="num">${idx + 1}</td>
+      <td>${passText}</td>
+      <td class="num">${formatLoss(step.loss)}</td>
+      <td class="num">${escapeHtml(paramText)}</td>
+      <td class="num">${escapeHtml(errorText)}</td>
+      <td class="num">${step.nfev != null ? step.nfev : "—"}</td>
+      <td class="num">${formatValue(step.elapsed_s)} s</td>
+    </tr>
+  `;
+}
+
+export interface StepsViewOptions {
+  openLog?: boolean;
+}
+
+export function renderStepsView(
+  container: HTMLElement,
+  result: InferenceResult,
+  options: StepsViewOptions = {},
+): Cleanup {
   const steps: LossStep[] = result.loss_history || [];
   if (!steps.length) {
     container.innerHTML = `<div class="panel-card empty-view">No optimization steps were recorded for this result.</div>`;
@@ -277,28 +313,9 @@ export function renderStepsView(container: HTMLElement, result: InferenceResult)
     step.loss != null && Number.isFinite(step.loss) ? step.loss : null,
   );
   const paramHosts = paramKeys.map((key, idx) => ({ key, id: `stepParamChart${idx}` }));
-  const stepRows = steps.map((step, idx) => {
-    const paramText = paramKeys
-      .filter((key) => step.params && Object.prototype.hasOwnProperty.call(step.params, key))
-      .map((key) => `${formatParamName(key)} = ${formatNum(step.params[key], 5)}`)
-      .join(" · ") || "—";
-    const errorText = paramKeys
-      .filter((key) => step.params && Object.prototype.hasOwnProperty.call(step.params, key))
-      .map((key) => `${formatParamName(key)} ${relativeErrorText(step.params[key], truthByParam.get(key))}`)
-      .join(" · ") || "—";
-    const passText = `${escapeHtml(step.pass_name)}${step.start != null ? ` · start ${step.start}` : ""}`;
-    return `
-      <tr>
-        <td class="num">${idx + 1}</td>
-        <td>${passText}</td>
-        <td class="num">${formatLoss(step.loss)}</td>
-        <td class="num">${escapeHtml(paramText)}</td>
-        <td class="num">${escapeHtml(errorText)}</td>
-        <td class="num">${step.nfev != null ? step.nfev : "—"}</td>
-        <td class="num">${formatValue(step.elapsed_s)} s</td>
-      </tr>
-    `;
-  }).join("");
+  const stepRows = steps.map((step, idx) =>
+    renderStepRow(step, idx, paramKeys, truthByParam),
+  ).join("");
 
   container.innerHTML = `
     <div class="steps-view">
@@ -314,7 +331,7 @@ export function renderStepsView(container: HTMLElement, result: InferenceResult)
           </section>
         `).join("")}
       </div>
-      <details class="technical-disclosure">
+      <details class="technical-disclosure"${options.openLog ? " open" : ""}>
         <summary>
           Step log
           <span class="meta">${steps.length} steps · loss, parameters &amp; relative error</span>
@@ -372,6 +389,245 @@ export function renderStepsView(container: HTMLElement, result: InferenceResult)
   }
   return () => {
     for (const chart of charts) chart.destroy();
+  };
+}
+
+export type LivePassStatus = "pending" | "active" | "hessian" | "done";
+
+export interface LivePassView {
+  name: string;
+  params: string[];
+  status: LivePassStatus;
+  result?: PassResultData | null;
+}
+
+export interface LiveStepsViewState {
+  steps: LossStep[];
+  paramKeys: string[];
+  truthByParam: Map<string, number | null>;
+  passes: LivePassView[];
+  statusText?: string;
+}
+
+export interface LiveStepsViewController {
+  update(state: LiveStepsViewState): void;
+  destroy(): void;
+}
+
+function renderLivePassCard(pass: LivePassView, index: number, steps: LossStep[]): string {
+  let latest: LossStep | null = null;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].pass_name === pass.name) {
+      latest = steps[i];
+      break;
+    }
+  }
+  let statusLabel = "Pending";
+  let statusClass = "";
+  let detail = "Waiting for earlier passes.";
+  if (pass.status === "active") {
+    statusLabel = "Running";
+    statusClass = " pill-running";
+    detail = latest
+      ? `Iteration ${latest.iteration} · loss ${formatLoss(latest.loss)} · ${formatValue(latest.elapsed_s)} s`
+      : "Starting optimizer…";
+  } else if (pass.status === "hessian") {
+    statusLabel = "Hessian";
+    statusClass = " pill-running";
+    detail = latest
+      ? `Computing Hessian… · best loss ${formatLoss(latest.loss)}`
+      : "Computing Hessian…";
+  } else if (pass.status === "done") {
+    const result = pass.result;
+    if (result) {
+      statusLabel = result.converged ? "Converged" : "Not converged";
+      statusClass = result.converged ? " pill-converged" : " pill-not-converged";
+      detail = `loss ${formatLoss(result.loss)} · ${result.n_iter} iters · ${result.nfev} evals`;
+    } else {
+      statusLabel = "Done";
+      statusClass = " pill-converged";
+      detail = "Pass complete.";
+    }
+  }
+  const paramLabels = pass.params.map((key) => escapeHtml(formatParamName(key))).join(", ") || "—";
+  const latestParams = latest?.params
+    ? pass.params
+        .filter((key) => latest!.params && Object.prototype.hasOwnProperty.call(latest!.params, key))
+        .map((key) => `${formatParamName(key)} = ${formatNum(latest!.params[key], 5)}`)
+        .join(" · ")
+    : "";
+  const cardClass = `live-pass-card is-${pass.status}${pass.status === "done" && pass.result ? (pass.result.converged ? " is-converged" : " is-not-converged") : ""}`;
+  return `
+    <article class="${cardClass}">
+      <div class="live-pass-top">
+        <span class="pass-step">${index + 1}</span>
+        <strong class="live-pass-name">${escapeHtml(pass.name)}</strong>
+        <span class="state-pill${statusClass}">${statusLabel}</span>
+      </div>
+      <div class="live-pass-params">${paramLabels}</div>
+      <div class="live-pass-detail">${escapeHtml(detail)}${latestParams ? ` · ${escapeHtml(latestParams)}` : ""}</div>
+    </article>
+  `;
+}
+
+export function mountLiveStepsView(
+  container: HTMLElement,
+  initial: LiveStepsViewState,
+  options: {
+    openLog?: boolean;
+    onLogToggle?: (open: boolean) => void;
+  } = {},
+): LiveStepsViewController {
+  const paramKeys = initial.paramKeys;
+  const paramHosts = paramKeys.map((key, idx) => ({ key, id: `liveStepParamChart${idx}` }));
+  const openAttr = options.openLog === false ? "" : " open";
+  container.innerHTML = `
+    <div class="steps-view live-steps-view">
+      <section class="live-pass-panel" aria-label="Live pass progress">
+        <div class="live-pass-head-row">
+          <h3>Live progress</h3>
+          <span class="live-steps-status" id="liveStepsStatus">
+            <span class="live-steps-pulse" aria-hidden="true"></span>
+            <span id="liveStepsStatusText"></span>
+          </span>
+        </div>
+        <div class="live-pass-grid" id="livePassList"></div>
+      </section>
+      <div class="panel-card empty-view live-chart-placeholder" id="liveChartPlaceholder">
+        Preparing observations — waiting for the first optimizer step…
+      </div>
+      <div class="chart-grid" id="liveChartGrid" hidden>
+        <section class="chart-card">
+          <div class="card-title"><h3>Loss</h3><span class="meta">relative MSE vs optimizer step · live</span></div>
+          <div class="inverse-chart-host" id="liveStepLossChart"></div>
+        </section>
+        ${paramHosts.map((host) => `
+          <section class="chart-card">
+            <div class="card-title"><h3>${escapeHtml(formatParamName(host.key))}</h3><span class="meta">value vs optimizer step · live</span></div>
+            <div class="inverse-chart-host" id="${host.id}"></div>
+          </section>
+        `).join("")}
+      </div>
+      <details class="technical-disclosure"${openAttr}>
+        <summary>
+          Step log
+          <span class="meta" id="liveStepLogMeta">0 steps · loss, parameters &amp; relative error</span>
+        </summary>
+        <div class="table-wrap steps-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="num">Step</th>
+                <th>Pass</th>
+                <th class="num">Loss</th>
+                <th class="num">Parameters</th>
+                <th class="num">Relative error</th>
+                <th class="num">Evals</th>
+                <th class="num">Elapsed</th>
+              </tr>
+            </thead>
+            <tbody id="liveStepLogBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  `;
+
+  const passListEl = container.querySelector<HTMLElement>("#livePassList");
+  const statusTextEl = container.querySelector<HTMLElement>("#liveStepsStatusText");
+  const placeholderEl = container.querySelector<HTMLElement>("#liveChartPlaceholder");
+  const chartGridEl = container.querySelector<HTMLElement>("#liveChartGrid");
+  const metaEl = container.querySelector<HTMLElement>("#liveStepLogMeta");
+  const bodyEl = container.querySelector<HTMLElement>("#liveStepLogBody");
+  const detailsEl = container.querySelector<HTMLDetailsElement>(".technical-disclosure");
+  if (!passListEl || !statusTextEl || !placeholderEl || !chartGridEl || !metaEl || !bodyEl) {
+    throw new Error("Failed to mount live steps view.");
+  }
+  detailsEl?.addEventListener("toggle", () => options.onLogToggle?.(detailsEl.open));
+
+  const charts = new Map<string, InverseLineChart>();
+  let renderedSteps = 0;
+  let chartedSteps = 0;
+
+  function chartFor(id: string): InverseLineChart | null {
+    const existing = charts.get(id);
+    if (existing) return existing;
+    const host = container.querySelector<HTMLElement>(`#${id}`);
+    if (!host) return null;
+    const chart = new InverseLineChart(host);
+    charts.set(id, chart);
+    return chart;
+  }
+
+  function renderCharts(state: LiveStepsViewState, x: number[]): void {
+    const lossValues = state.steps.map((step) =>
+      step.loss != null && Number.isFinite(step.loss) ? step.loss : null,
+    );
+    const lossChart = chartFor("liveStepLossChart");
+    if (lossChart) {
+      lossChart.render({
+        x,
+        series: [{ label: "Loss", color: "#FF7A1A", values: lossValues }],
+        xLabel: "Optimizer step",
+        yLabel: "Relative MSE loss",
+        logY: true,
+      });
+    }
+    for (const host of paramHosts) {
+      const chart = chartFor(host.id);
+      if (!chart) continue;
+      const values = state.steps.map((step) =>
+        step.params && Object.prototype.hasOwnProperty.call(step.params, host.key)
+          ? step.params[host.key]
+          : null,
+      );
+      chart.render({
+        x,
+        series: [{ label: formatParamName(host.key), color: paramColor(host.key), values }],
+        xLabel: "Optimizer step",
+        yLabel: `${formatParamName(host.key)} value`,
+        logY: true,
+      });
+    }
+  }
+
+  function update(state: LiveStepsViewState): void {
+    passListEl!.innerHTML = state.passes.length
+      ? state.passes.map((pass, idx) => renderLivePassCard(pass, idx, state.steps)).join("")
+      : `<div class="live-pass-empty">Waiting for pass information…</div>`;
+    statusTextEl!.textContent = state.statusText ?? "Running inference…";
+
+    if (state.steps.length < renderedSteps) {
+      bodyEl!.innerHTML = "";
+      renderedSteps = 0;
+    }
+    for (let idx = renderedSteps; idx < state.steps.length; idx++) {
+      bodyEl!.insertAdjacentHTML(
+        "beforeend",
+        renderStepRow(state.steps[idx], idx, paramKeys, state.truthByParam),
+      );
+    }
+    renderedSteps = state.steps.length;
+    metaEl!.textContent = `${state.steps.length} step${state.steps.length === 1 ? "" : "s"} · loss, parameters & relative error`;
+
+    const hasSteps = state.steps.length > 0;
+    placeholderEl!.hidden = hasSteps;
+    chartGridEl!.hidden = !hasSteps;
+    if (hasSteps && state.steps.length !== chartedSteps) {
+      chartedSteps = state.steps.length;
+      const x = state.steps.map((_, idx) => idx + 1);
+      renderCharts(state, x);
+    }
+  }
+
+  update(initial);
+
+  return {
+    update,
+    destroy() {
+      for (const chart of charts.values()) chart.destroy();
+      charts.clear();
+    },
   };
 }
 

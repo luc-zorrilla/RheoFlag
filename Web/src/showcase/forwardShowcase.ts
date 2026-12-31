@@ -66,6 +66,13 @@ interface CustomResult {
   trace: TraceData;
 }
 
+interface PreviousCustomDisplay {
+  custom: CustomResult;
+  frameF: number;
+  viewBounds: WorldBounds | null;
+  requestedScale: TipScale;
+}
+
 interface RunMessage {
   kind: "info" | "error";
   text: string;
@@ -309,6 +316,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
   let lastTs = 0;
   let running = false;
   let runToken = 0;
+  let runPreviousCustom: PreviousCustomDisplay | null = null;
   let runMessage: RunMessage | null = null;
   let engineState: "loading" | "ready" | "error" = "loading";
   let engineStage = "Starting Python engine in the background…";
@@ -821,7 +829,9 @@ export function mountForwardShowcase(root: HTMLElement): void {
       time: 0,
       staticMode: !params.dynamic,
     });
-    frameMetaEl.textContent = "Initial shape preview";
+    frameMetaEl.textContent = running
+      ? "Initial shape preview · simulation running"
+      : "Initial shape preview";
     updateFilamentResetButton();
   }
 
@@ -931,6 +941,16 @@ export function mountForwardShowcase(root: HTMLElement): void {
       shownParams = cloneParams(params);
       displayBounds = computeWorldBounds(activeTrace.nodes);
       displayInitialNodes = initialShapeNodes(params.initial_kind, N_SEG, BENT_STATE);
+    } else if (!activeTrace) {
+      stopPlayback();
+      frameF = 0;
+      viewBounds = null;
+      shownTrace = null;
+      shownParams = null;
+      displayBounds = null;
+      displayInitialNodes = null;
+      lastDisplayKey = null;
+      lastTipRenderKey = null;
     }
 
     syncControls(exclude);
@@ -1074,11 +1094,38 @@ export function mountForwardShowcase(root: HTMLElement): void {
     updatePlaybackBar();
   });
 
+  function restorePreviousCustom(previous: PreviousCustomDisplay | null): void {
+    if (!previous) return;
+    if (!paramsEqual(previous.custom.params, params)) return;
+    activeKind = "custom-result";
+    activePreset = null;
+    activeTrace = previous.custom.trace;
+    shownTrace = previous.custom.trace;
+    shownParams = cloneParams(params);
+    displayBounds = computeWorldBounds(previous.custom.trace.nodes);
+    displayInitialNodes = initialShapeNodes(params.initial_kind, N_SEG, BENT_STATE);
+    viewBounds = previous.viewBounds ? { ...previous.viewBounds } : null;
+    requestedScale = previous.requestedScale;
+    const maxFrame = previous.custom.trace.static ? 0 : previous.custom.trace.nT - 1;
+    frameF = Math.max(0, Math.min(previous.frameF, maxFrame));
+    lastDisplayKey = `custom:${previous.custom.id}`;
+    lastTipRenderKey = null;
+  }
+
   async function runCustom(): Promise<void> {
     if (running) return;
     const matched = findMatchingPreset(PRESETS, params);
     if (matched) return;
     const snapshot = cloneParams(params);
+    runPreviousCustom =
+      activeKind === "custom-result" && customResult && paramsEqual(customResult.params, snapshot)
+        ? {
+            custom: customResult,
+            frameF,
+            viewBounds: viewBounds ? { ...viewBounds } : null,
+            requestedScale,
+          }
+        : null;
     const token = ++runToken;
     stopPlayback();
     running = true;
@@ -1086,15 +1133,20 @@ export function mountForwardShowcase(root: HTMLElement): void {
     activeKind = "pending";
     activePreset = null;
     activeTrace = null;
+    shownTrace = null;
+    shownParams = null;
+    displayBounds = null;
+    displayInitialNodes = null;
+    viewBounds = null;
+    lastDisplayKey = null;
+    lastTipRenderKey = null;
+    frameF = 0;
     pendingPreviewNodes = initialShapeNodes(snapshot.initial_kind, N_SEG, BENT_STATE);
     pendingBounds = computeWorldBounds(pendingPreviewNodes);
     syncControls();
     updateChrome();
-    if (shownTrace) {
-      renderFrame(frameF);
-    } else {
-      renderPendingPreview();
-    }
+    updateFlowLayout();
+    renderPendingPreview();
     updatePlaybackBar();
     updateTipChart();
 
@@ -1119,6 +1171,7 @@ export function mountForwardShowcase(root: HTMLElement): void {
       const trace = traceFromResult(result);
       customSeq += 1;
       customResult = { id: customSeq, params: snapshot, trace };
+      runPreviousCustom = null;
       running = false;
       runMessage = {
         kind: "info",
@@ -1130,6 +1183,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
       running = false;
       const message = err instanceof Error ? err.message : String(err);
       runMessage = { kind: "error", text: message };
+      restorePreviousCustom(runPreviousCustom);
+      runPreviousCustom = null;
       refreshFromParams(null);
     }
   }
@@ -1144,6 +1199,8 @@ export function mountForwardShowcase(root: HTMLElement): void {
     running = false;
     runMessage = { kind: "info", text: "Run cancelled — press Run to retry." };
     engine.cancel("Run cancelled.");
+    restorePreviousCustom(runPreviousCustom);
+    runPreviousCustom = null;
     syncControls();
     refreshFromParams(null);
   });

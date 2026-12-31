@@ -1,5 +1,5 @@
 import { EngineClient } from "../engineClient";
-import type { InferenceProgress, InferenceResult } from "../types";
+import type { InferenceProgress, InferenceResult, LossStep, PassResultData } from "../types";
 import { renderSiteFooter, renderSiteHeader } from "./siteChrome";
 import {
   PRESET_STATES,
@@ -17,6 +17,7 @@ import {
   hydrateResult,
   planNeedsSp4,
   planNeedsTau,
+  planPassKinds,
   planSteps,
   planTitle,
   setupsEqual,
@@ -27,9 +28,13 @@ import {
 } from "./inverseModel";
 import {
   mountFilamentsView,
+  mountLiveStepsView,
   renderResultsView,
   renderStepsView,
   type FilamentViewState,
+  type LivePassView,
+  type LiveStepsViewController,
+  type LiveStepsViewState,
 } from "./inverseViews";
 import { formatInput, formatValue, parseNumeric } from "./params";
 
@@ -54,6 +59,28 @@ interface ProgressState {
   loss?: number | null;
   elapsed?: number;
   message?: string;
+}
+
+interface LiveRunState {
+  setup: SetupState;
+  steps: LossStep[];
+  passes: LivePassView[];
+}
+
+function plannedPasses(setup: SetupState): LivePassView[] {
+  return planPassKinds(setup.planKind).map((kind) => ({
+    name: kind === "elastic" ? "Elastic" : kind === "viscous" ? "Viscous" : "Joint",
+    params: kind === "elastic" ? ["Sp4"] : kind === "viscous" ? ["tau_b"] : ["Sp4", "tau_b"],
+    status: "pending" as const,
+    result: null,
+  }));
+}
+
+function truthMapForSetup(setup: SetupState): Map<string, number | null> {
+  return new Map<string, number | null>([
+    ["Sp4", setup.trueSp4],
+    ["tau_b", setup.trueTau],
+  ]);
 }
 
 interface ObsRowRefs {
@@ -264,6 +291,10 @@ export function mountInverseShowcase(root: HTMLElement): void {
   let progress: ProgressState | null = null;
   let activeView: ViewKind = "filaments";
   let viewCleanup: (() => void) | null = null;
+  let liveRun: LiveRunState | null = null;
+  let liveController: LiveStepsViewController | null = null;
+  let liveUpdateRaf = 0;
+  let stepsLogOpen = false;
   const filamentState: FilamentViewState = {
     obsIndex: preferredObservationIndex(PRESET_STATES[0].result),
     frame: 0,
@@ -313,6 +344,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
     sourcePresetId = stored.preset.id;
     runMessage = null;
     progress = null;
+    stepsLogOpen = false;
     resetFilamentState(stored.result);
     applySetupToControls();
     renderActiveView();
@@ -530,7 +562,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
     if (!running) return "";
     if (!progress) {
       return engineState === "ready"
-        ? "Running inference…"
+        ? "Preparing observations…"
         : `Preparing engine: ${engineStage}`;
     }
     if (progress.passName) {
@@ -545,6 +577,10 @@ export function mountInverseShowcase(root: HTMLElement): void {
   }
 
   function renderAnswerStrip(): void {
+    if (running) {
+      answerStripEl.innerHTML = `<div class="answer-empty">Inference running — new estimates will appear when complete.</div>`;
+      return;
+    }
     if (!currentResult) {
       answerStripEl.innerHTML = `<div class="answer-empty">No result yet — adjust the setup and press Run.</div>`;
       return;
@@ -638,6 +674,40 @@ export function mountInverseShowcase(root: HTMLElement): void {
       runStatusEl.textContent = "Adjust the setup and press Run.";
     }
     updateViewTabs();
+    if (running) scheduleLiveUpdate();
+  }
+
+  function buildLiveState(): LiveStepsViewState | null {
+    if (!liveRun) return null;
+    const paramKeys = Array.from(new Set([
+      ...liveRun.passes.flatMap((pass) => pass.params),
+      ...liveRun.steps.flatMap((step) => Object.keys(step.params ?? {})),
+    ]));
+    return {
+      steps: liveRun.steps,
+      paramKeys,
+      truthByParam: truthMapForSetup(liveRun.setup),
+      passes: liveRun.passes,
+      statusText: progressText(),
+    };
+  }
+
+  function scheduleLiveUpdate(): void {
+    if (liveUpdateRaf) return;
+    liveUpdateRaf = requestAnimationFrame(() => {
+      liveUpdateRaf = 0;
+      if (!running || activeView !== "steps" || !liveController) return;
+      const state = buildLiveState();
+      if (state) liveController.update(state);
+    });
+  }
+
+  function stopLiveRun(): void {
+    if (liveUpdateRaf) {
+      cancelAnimationFrame(liveUpdateRaf);
+      liveUpdateRaf = 0;
+    }
+    liveRun = null;
   }
 
   function renderActiveView(): void {
@@ -645,7 +715,29 @@ export function mountInverseShowcase(root: HTMLElement): void {
       viewCleanup();
       viewCleanup = null;
     }
+    liveController = null;
     inverseViewEl.innerHTML = "";
+    if (running) {
+      if (activeView === "steps" && liveRun) {
+        const state = buildLiveState();
+        if (state) {
+          const controller = mountLiveStepsView(inverseViewEl, state, {
+            openLog: stepsLogOpen,
+            onLogToggle: (open) => {
+              stepsLogOpen = open;
+            },
+          });
+          liveController = controller;
+          viewCleanup = () => {
+            controller.destroy();
+            if (liveController === controller) liveController = null;
+          };
+        }
+      } else {
+        inverseViewEl.innerHTML = `<div class="panel-card empty-view is-running">Inference running — live progress is shown in the Steps tab.</div>`;
+      }
+      return;
+    }
     if (!currentResult) {
       inverseViewEl.innerHTML = `<div class="panel-card empty-view">Select a preset or press Run to see inference results.</div>`;
       return;
@@ -653,7 +745,9 @@ export function mountInverseShowcase(root: HTMLElement): void {
     if (activeView === "results") {
       viewCleanup = renderResultsView(inverseViewEl, currentResult.result);
     } else if (activeView === "steps") {
-      viewCleanup = renderStepsView(inverseViewEl, currentResult.result);
+      viewCleanup = renderStepsView(inverseViewEl, currentResult.result, {
+        openLog: currentResult.origin === "custom" ? stepsLogOpen : false,
+      });
     } else {
       viewCleanup = mountFilamentsView(
         inverseViewEl,
@@ -790,10 +884,27 @@ export function mountInverseShowcase(root: HTMLElement): void {
     });
   }
 
+  function livePassNamed(name: string): LivePassView | null {
+    if (!liveRun) return null;
+    let pass = liveRun.passes.find((item) => item.name === name);
+    if (!pass) {
+      pass = { name, params: [], status: "pending", result: null };
+      liveRun.passes.push(pass);
+    }
+    return pass;
+  }
+
   function handleProgress(p: InferenceProgress): void {
     if (!running) return;
+    const passName = p.pass_name ?? "Pass";
+    const pass = p.event === "note" ? null : livePassNamed(passName);
     if (p.event === "pass_start") {
-      progress = { message: `${p.pass_name ?? "Pass"} started…` };
+      progress = { message: `${passName} started…` };
+      if (pass) {
+        pass.status = "active";
+        pass.result = null;
+        if (p.param_keys?.length) pass.params = [...p.param_keys];
+      }
     } else if (p.event === "iter") {
       progress = {
         passName: p.pass_name,
@@ -801,13 +912,31 @@ export function mountInverseShowcase(root: HTMLElement): void {
         loss: p.loss,
         elapsed: p.elapsed_s,
       };
+      if (pass) pass.status = "active";
+      if (liveRun) {
+        liveRun.steps.push({
+          pass_name: passName,
+          start: p.start ?? null,
+          iteration: p.iteration ?? liveRun.steps.length + 1,
+          loss: p.loss ?? null,
+          nfev: p.nfev ?? null,
+          elapsed_s: p.elapsed_s ?? 0,
+          params: { ...(p.params ?? {}) },
+          phase: p.phase ?? "local",
+        });
+      }
     } else if (p.event === "hessian") {
-      progress = { message: `${p.pass_name ?? "Pass"} · computing Hessian…` };
+      progress = { message: `${passName} · computing Hessian…` };
+      if (pass) pass.status = "hessian";
     } else if (p.event === "pass_done") {
       const loss = p.result?.loss;
       progress = {
-        message: `${p.pass_name ?? "Pass"} complete${loss != null ? ` · loss ${formatLoss(loss)}` : ""}`,
+        message: `${passName} complete${loss != null ? ` · loss ${formatLoss(loss)}` : ""}`,
       };
+      if (pass) {
+        pass.status = "done";
+        pass.result = (p.result as PassResultData | undefined) ?? null;
+      }
     } else if (p.event === "note") {
       progress = { message: p.message ?? "Run note" };
     }
@@ -823,9 +952,17 @@ export function mountInverseShowcase(root: HTMLElement): void {
     running = true;
     runMessage = null;
     progress = null;
+    stepsLogOpen = true;
+    liveRun = {
+      setup: snapshot,
+      steps: [],
+      passes: plannedPasses(snapshot),
+    };
+    activeView = "steps";
     applyDisabledState();
     updateValidationAndRun();
     updateChrome();
+    renderActiveView();
     try {
       const request = buildInferenceRequest(snapshot);
       const raw = await engine.infer(request, (p) => {
@@ -840,6 +977,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
         setup: snapshot,
         result,
       };
+      stopLiveRun();
       running = false;
       progress = null;
       runMessage = {
@@ -853,6 +991,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
       renderActiveView();
     } catch (err) {
       if (token !== runToken) return;
+      stopLiveRun();
       running = false;
       progress = null;
       const message = err instanceof Error ? err.message : String(err);
@@ -860,6 +999,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
       applyDisabledState();
       updateValidationAndRun();
       updateChrome();
+      renderActiveView();
     }
   }
 
@@ -870,6 +1010,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
   cancelBtn.addEventListener("click", () => {
     if (!running) return;
     runToken += 1;
+    stopLiveRun();
     running = false;
     progress = null;
     runMessage = { kind: "info", text: "Inference cancelled — press Run to retry." };
@@ -878,6 +1019,7 @@ export function mountInverseShowcase(root: HTMLElement): void {
     applyDisabledState();
     updateValidationAndRun();
     updateChrome();
+    renderActiveView();
   });
 
   function setEngineState(state: "loading" | "ready" | "error", detail: string): void {

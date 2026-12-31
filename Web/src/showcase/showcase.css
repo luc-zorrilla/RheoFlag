@@ -1064,6 +1064,11 @@ details[open] > summary::before { content: "▾"; }
   font-size: 0.82rem;
   text-align: center;
 }
+.empty-view.is-running {
+  border-color: rgba(38, 184, 255, 0.34);
+  background: rgba(38, 184, 255, 0.05);
+  color: #B9E5FF;
+}
 
 /* ------------------------------------------------------------- results */
 .recovery-grid {
@@ -1344,6 +1349,98 @@ details[open] > summary::before { content: "▾"; }
 .note-list li + li { margin-top: 0.18rem; }
 
 /* --------------------------------------------------------------- steps */
+.live-pass-panel {
+  min-width: 0;
+  padding: 0.72rem 0.78rem;
+  border: 1px solid rgba(38, 184, 255, 0.28);
+  border-radius: 10px;
+  background: rgba(38, 184, 255, 0.055);
+}
+.live-pass-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+.live-pass-head-row h3 {
+  margin: 0;
+  font-size: 0.82rem;
+}
+.live-steps-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  color: #B9E5FF;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.live-steps-pulse {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #26B8FF;
+  box-shadow: 0 0 10px rgba(38, 184, 255, 0.75);
+  animation: engine-pulse 1.25s ease-in-out infinite;
+}
+.live-pass-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 0.45rem;
+}
+.live-pass-card {
+  min-width: 0;
+  padding: 0.5rem 0.58rem;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(10, 11, 13, 0.34);
+}
+.live-pass-card.is-pending { border-style: dashed; opacity: 0.78; }
+.live-pass-card.is-active,
+.live-pass-card.is-hessian {
+  border-color: rgba(38, 184, 255, 0.42);
+  background: rgba(38, 184, 255, 0.075);
+}
+.live-pass-card.is-done.is-converged { border-color: rgba(25, 227, 168, 0.25); }
+.live-pass-card.is-done.is-not-converged { border-color: rgba(255, 107, 107, 0.28); }
+.live-pass-top {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.24rem;
+}
+.live-pass-name {
+  margin-right: auto;
+  min-width: 0;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+.live-pass-params {
+  margin-bottom: 0.16rem;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  line-height: 1.35;
+}
+.live-pass-detail {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  line-height: 1.42;
+  overflow-wrap: anywhere;
+}
+.live-pass-empty {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.64rem;
+}
+.live-chart-placeholder { margin-top: 0.1rem; }
 .chart-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));

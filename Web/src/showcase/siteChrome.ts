@@ -14,6 +14,7 @@ const MODES: Record<ShowcaseMode, { label: string; tagline: string }> = {
 };
 
 const HOME_URL = "https://luc-zorrilla.github.io/";
+const WALKTHROUGH_URL = "https://luc-zorrilla.github.io/projects/rheoflag/";
 
 const CONTACT_LINKS = [
   { label: "Email", url: "mailto:luc.zorrilla@epfl.ch", external: false },
@@ -39,13 +40,16 @@ export function renderSiteHeader(mode: ShowcaseMode): string {
         <span class="site-brand-divider" aria-hidden="true"></span>
         <div class="site-context">
           <span class="site-product">
-            <span class="site-product-mark" aria-hidden="true">∿</span>
-            RheoFlag
+            <a class="site-product-link" href="${WALKTHROUGH_URL}" title="Read the RheoFlag walkthrough">
+              <span class="site-product-mark" aria-hidden="true">∿</span>
+              RheoFlag
+            </a>
             <span class="site-mode-tag">${meta.label}</span>
           </span>
           <span class="site-tagline">${meta.tagline}</span>
         </div>
         <ul class="site-links" aria-label="RheoFlag views">
+          <li><a href="${WALKTHROUGH_URL}">Walkthrough</a></li>
           <li>${modeLink("forward", "Forward", mode)}</li>
           <li>${modeLink("inverse", "Inverse", mode)}</li>
         </ul>
@@ -65,6 +69,7 @@ export function renderSiteFooter(mode: ShowcaseMode): string {
         <span>Luc Zorrilla · Computational physics, scientific software, data science, and interactive simulation.</span>
         <span class="site-footer-links">
           <span class="site-footer-label">RheoFlag</span>
+          <a href="${WALKTHROUGH_URL}">Walkthrough</a>
           ${modeLink("forward", "Forward", mode)}
           ${modeLink("inverse", "Inverse", mode)}
           <span class="site-footer-label">Contact</span>

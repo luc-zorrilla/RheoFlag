@@ -114,6 +114,17 @@
   color: var(--rf-text);
 }
 
+.site-product-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--rf-text);
+}
+
+.site-product-link:hover {
+  color: var(--rf-accent);
+}
+
 .site-product-mark {
   color: var(--rf-orange);
   font-size: 1.15rem;

@@ -1084,8 +1084,8 @@ def basinhopping_optimizer(
         - X_global, F_global, accept_global: Global search trajectory
     """
     
-    # --- Set defaults ---
-    local_minimizer_kwargs = local_minimizer_kwargs or {
+    # --- Set defaults (copy caller dictionaries before mutating them) ---
+    local_minimizer_kwargs = copy.deepcopy(local_minimizer_kwargs) if local_minimizer_kwargs else {
         'method': 'L-BFGS-B', # Local optimization method
         'jac': '3-point',  # Jacobian specification
         'options':{
@@ -1096,7 +1096,7 @@ def basinhopping_optimizer(
         }
     }
 
-    global_minimizer_kwargs = global_minimizer_kwargs or {
+    global_minimizer_kwargs = copy.deepcopy(global_minimizer_kwargs) if global_minimizer_kwargs else {
         'niter': 49,  # Basin-hopping iterations
         'stepsize': 10,  # Maximum step size for perturbations
         'T': 1,  # Temperature for Metropolis acceptance
@@ -1461,8 +1461,8 @@ def dual_annealing_optimizer(
             return True
         return False
 
-    # --- Set defaults for global minimizer ---
-    global_minimizer_kwargs = global_minimizer_kwargs or {
+    # --- Set defaults for global minimizer (copy caller dict before popping) ---
+    global_minimizer_kwargs = copy.deepcopy(global_minimizer_kwargs) if global_minimizer_kwargs else {
         'maxiter': 1000,
         'initial_temp': 40,
         'restart_temp_ratio': 1e-3,
@@ -1485,8 +1485,8 @@ def dual_annealing_optimizer(
     no_local_search = global_minimizer_kwargs.pop('no_local_search', False)
     tol = global_minimizer_kwargs.pop('tol', 1e-10)
 
-    # --- Set defaults for local minimizer ---
-    local_minimizer_kwargs = local_minimizer_kwargs or {
+    # --- Set defaults for local minimizer (copy caller dict before updating) ---
+    local_minimizer_kwargs = copy.deepcopy(local_minimizer_kwargs) if local_minimizer_kwargs else {
         'method': 'L-BFGS-B',
         'jac': '3-point',
         'options': {
@@ -1623,13 +1623,19 @@ def dual_annealing_optimizer_multistart( # TODO: early stop of the multi-inferen
 def _generate_diverse_starts(bounds, n_starts: int, seed=None, use_log_scale: bool = True):
     """
     Generate `n_starts` diverse initial guesses using Latin hypercube sampling.
-    
+
+    Log-scale sampling is applied only to dimensions with strictly positive
+    finite bounds.  Dimensions with a zero lower bound use a small positive
+    floor (12 decades below the upper bound) so sampling stays finite and
+    covers the useful multi-magnitude range without producing ``log10(0)``.
+    Other non-positive/negative dimensions fall back to linear sampling.
+
     Args:
         bounds: scipy.optimize.Bounds with .lb, .ub attributes
         n_starts: Number of samples
         seed: Random seed
-        use_log_scale: If True, sample uniformly in log10 space (better for multi-magnitude params)
-    
+        use_log_scale: If True, sample uniformly in log10 space where valid
+
     Returns:
         List of initial guesses (numpy arrays in original space)
     """
@@ -1637,27 +1643,41 @@ def _generate_diverse_starts(bounds, n_starts: int, seed=None, use_log_scale: bo
     rng = np.random.default_rng(seed)
 
     # Extract bounds
-    lb = np.asarray(bounds.lb)
-    ub = np.asarray(bounds.ub)
+    lb = np.asarray(bounds.lb, dtype=float)
+    ub = np.asarray(bounds.ub, dtype=float)
     n_params = len(lb)
 
     # Latin hypercube sampling in [0, 1]^n
     sampler = qmc.LatinHypercube(d=n_params, seed=rng)
     samples_unit = sampler.random(n_starts)  # Shape: (n_starts, n_params)
 
-    if use_log_scale:
-        # Sample uniformly in log10 space
-        log_lb = np.log10(lb)
-        log_ub = np.log10(ub)
-        x0_list = [
-            10 ** (log_lb + (log_ub - log_lb) * sample)
-            for sample in samples_unit
-        ]
-    else:
-        # Original: scale linearly to [lb, ub]
-        x0_list = [lb + (ub - lb) * sample for sample in samples_unit]
+    values = np.empty_like(samples_unit, dtype=float)
+    tiny = np.finfo(float).tiny
+    for j in range(n_params):
+        a = float(lb[j])
+        b = float(ub[j])
+        u = samples_unit[:, j]
+        if a == b:
+            values[:, j] = a
+            continue
+        if (
+            use_log_scale
+            and np.isfinite(a)
+            and np.isfinite(b)
+            and b > 0.0
+            and a >= 0.0
+        ):
+            log_lb = math.log10(a) if a > 0.0 else math.log10(
+                max(b * 1e-12, tiny)
+            )
+            log_ub = math.log10(b)
+            values[:, j] = 10.0 ** (log_lb + (log_ub - log_lb) * u)
+        else:
+            values[:, j] = a + (b - a) * u
 
-    return x0_list
+    # Guard against floating-point overshoot and keep fixed bounds exact.
+    values = np.clip(values, lb, ub)
+    return [values[i].copy() for i in range(n_starts)]
 
 def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if they is better than results in pass 1
     objective,
@@ -1681,9 +1701,9 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
             → Select best result
             → If f < early_stop_ftol, skip Pass 2 and go directly to Pass 3
     
-    Pass 2: Global-local optimization WITHOUT log-tanh transformation (n_starts=10)
+    Pass 2: Global-local optimization WITH log-tanh transformation (n_starts=10)
             → Uses REDUCED BOUNDS (centered logarithmically around Pass 1 result)
-            → Linear sampling within reduced space (no log transformation)
+            → Log-space sampling within the reduced space
             → Select best result
             → (Skipped if early stop triggered after Pass 1)
     
@@ -1766,7 +1786,7 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
         x_best_for_pass3 = x_best_pass1
     else:
         print("\n" + "-"*70)
-        print("PASS 2: Global-local optimization WITHOUT log-tanh transformation")
+        print("PASS 2: Global-local optimization WITH log-tanh transformation")
         print(f"        n_starts = {n_starts_pass2}")
         print(f"        Bounds reduced logarithmically from Pass 1 result")
         print(f"        reduction_factor = {pass2_reduction_factor}")
@@ -1786,7 +1806,7 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
         print(f"  Reduced bounds.lb:  {bounds_pass2.lb}")
         print(f"  Reduced bounds.ub:  {bounds_pass2.ub}")
 
-        # Run multistart on reduced bounds WITHOUT log-tanh transformation # TODO: not sure whether it's better with or without
+        # Run multistart on reduced bounds using the same log-tanh transform.
         result_pass2 = dual_annealing_optimizer_multistart(
             objective=objective,
             x0=x_best_pass1,
@@ -1794,7 +1814,7 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
             n_starts=n_starts_pass2,
             local_minimizer_kwargs=local_minimizer_kwargs,
             global_minimizer_kwargs=global_minimizer_kwargs,
-            use_log10_bounded_transform=True,  # No log-tanh in reduced space
+            use_log10_bounded_transform=True,
             n_jobs=n_jobs,
             seed=seed,
         )
@@ -1911,7 +1931,7 @@ def dual_annealing_optimizer_three_pass( # TODO: Keep results from pass 1 if the
     print("="*70)
     print(f"Pass 1 (log-tanh):   f = {f_best_pass1:.2e}")
     if not early_stop_triggered:
-        print(f"Pass 2 (reduced bounds, no log-tanh): f = {f_best_pass2:.2e}")
+        print(f"Pass 2 (reduced bounds, log-tanh): f = {f_best_pass2:.2e}")
         print(f"Pass 3 (L-BFGS-B):   f = {f_best_pass3:.2e}")
         print(f"\nImprovement:")
         print(f"  Pass 1 → Pass 2: {(f_best_pass1 - f_best_pass2)/abs(f_best_pass1) * 100:.2f}%")
@@ -1969,42 +1989,71 @@ def _generate_pass2_bounds(
 ) -> scipy.optimize.Bounds:
     """
     Create reduced bounds centered (in log space) around x_best.
-    
+
+    The reduction is performed dimension by dimension.  Positive dimensions
+    use the original multiplicative log-space window.  Dimensions whose best
+    point or lower bound is zero avoid ``log10(0)``: if ``x_best > 0`` only
+    the positive side is reduced, otherwise the original dimension bounds are
+    kept.  Dimensions that cannot be represented safely in log space fall back
+    to their original bounds.
+
     Args:
         x_best: Best solution from Pass 1
         bounds: Original bounds (scipy.optimize.Bounds)
         reduction_factor: How many orders of magnitude to reduce the search space
-                        (e.g., 1.5 means the new space is 10^(-1.5) to 10^(+1.5) 
+                        (e.g., 1.5 means the new space is 10^(-1.5) to 10^(+1.5)
                         times the original bounds)
-    
+
     Returns:
         New scipy.optimize.Bounds with tighter ranges
     """
-    lb = np.asarray(bounds.lb)
-    ub = np.asarray(bounds.ub)
-    x_best = np.asarray(x_best)
-    
-    # Clamp x_best within original bounds
+    lb = np.asarray(bounds.lb, dtype=float)
+    ub = np.asarray(bounds.ub, dtype=float)
+    x_best = np.asarray(x_best, dtype=float)
+
+    # Replace non-finite best points before clipping; clamp within bounds.
+    x_best = np.where(np.isfinite(x_best), x_best, lb)
     x_best = np.clip(x_best, lb, ub)
-    
-    # Work in log10 space
-    log_x_best = np.log10(x_best)
-    log_lb = np.log10(lb)
-    log_ub = np.log10(ub)
-    
-    # Calculate reduced bounds in log space
-    # The new space extends ±reduction_factor orders of magnitude around x_best
-    new_log_lb = log_x_best - reduction_factor
-    new_log_ub = log_x_best + reduction_factor
-    
-    # Clip to original bounds
-    new_log_lb = np.maximum(new_log_lb, log_lb)
-    new_log_ub = np.minimum(new_log_ub, log_ub)
-    
-    # Convert back to original space
-    new_lb = 10 ** new_log_lb
-    new_ub = 10 ** new_log_ub
-    
+
+    new_lb = lb.copy()
+    new_ub = ub.copy()
+
+    for i in range(len(lb)):
+        a = float(lb[i])
+        b = float(ub[i])
+        x = float(x_best[i])
+
+        if not (np.isfinite(a) and np.isfinite(b)) or a >= b:
+            continue
+
+        if a > 0.0 and x > 0.0:
+            log_x = math.log10(x)
+            log_lb = math.log10(a)
+            log_ub = math.log10(b)
+            candidate_lb = 10.0 ** max(log_x - reduction_factor, log_lb)
+            candidate_ub = 10.0 ** min(log_x + reduction_factor, log_ub)
+            candidate_lb = max(candidate_lb, a)
+            candidate_ub = min(candidate_ub, b)
+        elif a == 0.0 and b > 0.0 and x > 0.0:
+            # Lower bound is zero, but the best point is positive: reduce the
+            # upper side logarithmically while keeping the reduced lower side
+            # positive (Pass 3 still searches the full original bounds).
+            log_x = math.log10(x)
+            candidate_lb = max(10.0 ** (log_x - reduction_factor), 0.0)
+            candidate_ub = min(10.0 ** (log_x + reduction_factor), b)
+        else:
+            # Zero/negative best point or bounds crossing zero: log-space
+            # reduction is not meaningful, so keep this dimension unchanged.
+            continue
+
+        if (
+            np.isfinite(candidate_lb)
+            and np.isfinite(candidate_ub)
+            and candidate_lb < candidate_ub
+        ):
+            new_lb[i] = max(a, candidate_lb)
+            new_ub[i] = min(b, candidate_ub)
+
     return Bounds(new_lb, new_ub)
 
 def _refine_with_lbfgsb_tight(

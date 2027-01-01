@@ -45,6 +45,7 @@ from .plot_legend import (
 )
 from .plot_settings import (
     PlotSettingsController,
+    add_log_infinite_line,
     data_bounds as shared_data_bounds,
     make_plot_settings_button,
     padded_range as shared_padded_range,
@@ -377,12 +378,13 @@ class ForwardWindow(QMainWindow):
         )
         plot_curves = tuple(plot_curves or ())
         if not hasattr(self, "cursor_line"):
-            self.cursor_line = pg.InfiniteLine(
+            self.cursor_line = add_log_infinite_line(
+                self.ax_secondary,
+                pos=0.0,
                 angle=90,
                 movable=False,
                 pen=pg.mkPen(MUTED, style=Qt.PenStyle.DashLine),
             )
-            self.ax_secondary.addItem(self.cursor_line)
         self.cursor_line.setVisible(False)
 
         self.custom_curves = [

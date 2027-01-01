@@ -64,6 +64,7 @@ from .plot_alignment import align_plot_axes
 from .plot_legend import auto_legend_corner, plot_viewport_rect
 from .plot_settings import (
     PlotSettingsController,
+    add_log_infinite_line,
     apply_plot_trace_style,
     autofit_plot,
     data_bounds,
@@ -2948,7 +2949,8 @@ class InverseWindow(QMainWindow):
             plot, "left", self._scan_quantity_axis_label(quantity)
         )
         if quantity == "gradient":
-            zero_line = pg.InfiniteLine(
+            zero_line = add_log_infinite_line(
+                plot,
                 pos=0.0,
                 angle=0,
                 movable=False,
@@ -2958,7 +2960,6 @@ class InverseWindow(QMainWindow):
             )
             zero_line._trace_role = "reference"
             zero_line._zero_gradient_line = True
-            plot.addItem(zero_line)
 
         entries = []
 
@@ -3038,13 +3039,11 @@ class InverseWindow(QMainWindow):
                 return
             if not np.isfinite(pos):
                 return
-            line_pos = pos
-            if use_log:
-                if pos <= 0.0:
-                    return
-                line_pos = math.log10(pos)
-            line = pg.InfiniteLine(
-                pos=line_pos,
+            if use_log and pos <= 0.0:
+                return
+            line = add_log_infinite_line(
+                plot,
+                pos=pos,
                 angle=90,
                 movable=False,
                 pen=pen or pg.mkPen(
@@ -3052,7 +3051,6 @@ class InverseWindow(QMainWindow):
                 ),
             )
             line._trace_role = "reference"
-            plot.addItem(line)
             if show_legend:
                 add_legend(
                     label, display_label, color, marker,
@@ -5593,7 +5591,8 @@ class InverseWindow(QMainWindow):
         plot = getattr(self, "loss_plot", None)
         if plot is None:
             return None
-        line = pg.InfiniteLine(
+        line = add_log_infinite_line(
+            plot,
             pos=0.0,
             angle=0,
             movable=False,
@@ -5602,7 +5601,6 @@ class InverseWindow(QMainWindow):
         line._trace_role = "reference"
         line._trace_kind = "reference"
         line._trace_param = None
-        plot.addItem(line)
         return line
 
     _X_RANGE_FIELDS = frozenset({"x_log", "x_auto", "x_min", "x_max"})
@@ -6929,7 +6927,8 @@ class InverseWindow(QMainWindow):
 
         if self._plot_mode == "value":
             for param, true_value in true_refs:
-                line = pg.InfiniteLine(
+                line = add_log_infinite_line(
+                    self.value_plot,
                     pos=float(true_value),
                     angle=0,
                     pen=self._trajectory_reference_pen(
@@ -6939,9 +6938,9 @@ class InverseWindow(QMainWindow):
                 line._trace_role = "reference"
                 line._trace_kind = "reference"
                 line._trace_param = param
-                self.value_plot.addItem(line)
         elif top_has_data:
-            line = pg.InfiniteLine(
+            line = add_log_infinite_line(
+                self.value_plot,
                 pos=0.0,
                 angle=0,
                 pen=self._trajectory_reference_pen(MUTED, 3.0),
@@ -6949,7 +6948,6 @@ class InverseWindow(QMainWindow):
             line._trace_role = "reference"
             line._trace_kind = "reference"
             line._trace_param = None
-            self.value_plot.addItem(line)
 
         self._schedule_plot_styles()
         self._render_legends(

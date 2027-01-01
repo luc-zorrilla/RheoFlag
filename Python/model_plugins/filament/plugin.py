@@ -57,6 +57,7 @@ from model_plugins.filament import (
 from model_plugins.filament.adapter import default_adapter
 
 from gui_common.plot_settings import (
+    add_log_infinite_line,
     apply_plot_trace_style,
     prune_all_nan_scatters,
     trace_line_width,
@@ -249,12 +250,13 @@ class FilamentForwardPlugin:
         host.tip_x_curve._trace_role = "standard"
         host.tip_y_curve._trace_role = "standard"
         host.fourier_phase_curve._trace_role = "standard"
-        host.cursor_line = pg.InfiniteLine(
+        host.cursor_line = add_log_infinite_line(
+            ax_secondary,
+            pos=0.0,
             angle=90,
             movable=False,
             pen=pg.mkPen(MUTED, style=Qt.PenStyle.DashLine),
         )
-        ax_secondary.addItem(host.cursor_line)
         host.cursor_line.setVisible(False)
         return (
             host.initial_curve,

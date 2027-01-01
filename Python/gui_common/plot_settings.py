@@ -103,6 +103,118 @@ def format_number(value: float) -> str:
     return f"{value:.10g}"
 
 
+class LogInfiniteLine(pg.InfiniteLine):
+    """InfiniteLine that follows a plot's log-axis transform.
+
+    PyQtGraph's ``PlotItem.setLogMode`` calls ``setLogMode`` on items that
+    implement it, but ``pg.InfiniteLine`` does not.  This subclass keeps the
+    caller-facing position in raw data units and maps horizontal/vertical
+    lines to log10 view coordinates when the relevant axis is logarithmic.
+    Non-positive values are hidden on a log axis because they cannot be
+    represented there, and are restored when the axis returns to linear scale.
+    """
+
+    def __init__(self, pos=0.0, angle=90, **kwargs):
+        self._log_x = False
+        self._log_y = False
+        self._data_value = None
+        self._user_visible = True
+        self._log_invalid = False
+        super().__init__(pos=pos, angle=angle, **kwargs)
+        if self._is_orthogonal():
+            self._data_value = self._scalar_value(pos)
+        self._apply_log_mode()
+
+    def _is_orthogonal(self) -> bool:
+        angle = abs(float(getattr(self, "angle", 0.0))) % 180.0
+        return angle < 1e-6 or abs(angle - 90.0) < 1e-6
+
+    def _is_vertical(self) -> bool:
+        return abs(abs(float(getattr(self, "angle", 0.0))) % 180.0 - 90.0) < 1e-6
+
+    def _scalar_value(self, value) -> float:
+        if isinstance(value, np.ndarray) and value.ndim == 0:
+            return float(value)
+        if isinstance(value, (list, tuple)) and len(value) >= 2:
+            return float(value[0] if self._is_vertical() else value[1])
+        if hasattr(value, "x") and hasattr(value, "y"):
+            return float(value.x() if self._is_vertical() else value.y())
+        return float(value)
+
+    def _active_log_flag(self) -> bool:
+        angle = abs(float(getattr(self, "angle", 0.0))) % 180.0
+        if angle < 1e-6:
+            return self._log_y
+        if abs(angle - 90.0) < 1e-6:
+            return self._log_x
+        return False
+
+    def _apply_log_mode(self) -> None:
+        if self._data_value is None or not self._is_orthogonal():
+            return
+        value = float(self._data_value)
+        log_active = self._active_log_flag()
+        if log_active and (not math.isfinite(value) or value <= 0.0):
+            self._log_invalid = True
+            super().setVisible(False)
+            return
+        mapped = math.log10(value) if log_active else value
+        self._log_invalid = False
+        super().setValue(mapped)
+        super().setVisible(self._user_visible)
+
+    def setLogMode(self, x=None, y=None) -> None:
+        if x is not None:
+            self._log_x = bool(x)
+        if y is not None:
+            self._log_y = bool(y)
+        self._apply_log_mode()
+
+    def setValue(self, value) -> None:
+        if not self._is_orthogonal():
+            self._data_value = None
+            super().setValue(value)
+            return
+        self._data_value = self._scalar_value(value)
+        self._apply_log_mode()
+
+    def setVisible(self, visible) -> None:
+        self._user_visible = bool(visible)
+        super().setVisible(self._user_visible and not self._log_invalid)
+
+    def data_value(self):
+        """Return the raw data-unit position stored for this line."""
+        return self._data_value
+
+
+def plot_log_mode(plot) -> tuple[bool, bool]:
+    """Return the current ``(x_log, y_log)`` flags for a PlotItem."""
+    try:
+        ctrl = getattr(plot, "ctrl", None)
+        return (
+            bool(ctrl.logXCheck.isChecked()),
+            bool(ctrl.logYCheck.isChecked()),
+        )
+    except Exception:
+        return (False, False)
+
+
+def make_log_infinite_line(plot=None, *, pos=0.0, angle=90, **kwargs):
+    """Create a :class:`LogInfiniteLine` synced with *plot*'s current log mode."""
+    line = LogInfiniteLine(pos=pos, angle=angle, **kwargs)
+    if plot is not None:
+        x_log, y_log = plot_log_mode(plot)
+        line.setLogMode(x_log, y_log)
+    return line
+
+
+def add_log_infinite_line(plot, *, pos=0.0, angle=90, **kwargs):
+    """Add a log-aware infinite line to *plot* and return it."""
+    line = make_log_infinite_line(plot, pos=pos, angle=angle, **kwargs)
+    plot.addItem(line)
+    return line
+
+
 def to_plot_range(lo: float, hi: float, is_log: bool) -> tuple[float, float]:
     """Convert a data-unit range to PyQtGraph view coordinates."""
     lo = float(lo)

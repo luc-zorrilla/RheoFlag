@@ -149,7 +149,21 @@ This project is part of a larger set of research projects. The reorganization in
 
 ## Citation
 
-If you use this code in your research, please cite the associated paper and reference the GitHub repository.
+If you use this code in your research, please cite the associated paper and reference the GitHub repository. The model and inference framework are described in:
+
+> L. Zorrilla, “Viscoelastic properties of *C. reinhardtii* flagella,” PhD thesis, Universitat de les Illes Balears, 2025. <https://hdl.handle.net/11201/172287>
+
+BibTeX:
+
+```bibtex
+@phdthesis{Zorrilla2025RheoFlag,
+  author  = {Zorrilla, Luc},
+  title   = {Viscoelastic properties of \textit{C. reinhardtii} flagella},
+  school  = {Universitat de les Illes Balears},
+  year    = {2025},
+  url     = {https://hdl.handle.net/11201/172287}
+}
+```
 
 ## License
 

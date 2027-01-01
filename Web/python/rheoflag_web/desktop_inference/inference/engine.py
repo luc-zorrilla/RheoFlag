@@ -55,6 +55,95 @@ class InferenceResult:
     optimizer_result: Optional[OptimizeResult] = None
 
 
+class _EngineObjective:
+    """Picklable objective callable used by the inference engine.
+
+    The GUI runs inference in a subprocess and multistart optimizers send the
+    objective to joblib worker processes.  Keeping this callable at module
+    scope (and dropping the live callback when serialized) avoids capturing
+    GUI/subprocess file objects in the pickled closure.
+    """
+
+    def __init__(
+        self,
+        *,
+        model_class: type,
+        ground_truth_int_params: Dict[str, Any],
+        param_keys: Tuple[str, ...],
+        ground_truths: List[np.ndarray],
+        ext_params_list: List[Dict[str, Any]],
+        sim_params_list: List[Dict[str, Any]],
+        loss_fn: Callable[[np.ndarray, np.ndarray], float],
+        live_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ):
+        self.model_class = model_class
+        self.ground_truth_int_params = dict(ground_truth_int_params)
+        self.param_keys = tuple(param_keys)
+        self.ground_truths = ground_truths
+        self.ext_params_list = ext_params_list
+        self.sim_params_list = sim_params_list
+        self.loss_fn = loss_fn
+        self.live_callback = live_callback
+        self.eval_count = 0
+        self.evaluation_history: List[Dict[str, Any]] = []
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        # Live callbacks are parent-process concerns (in the GUI they capture
+        # stdout pipes and Qt objects).  Workers evaluate the objective only;
+        # final trajectories are returned through the optimizer result.
+        state["live_callback"] = None
+        state["eval_count"] = 0
+        state["evaluation_history"] = []
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+
+    def _build_full_params(self, reduced_int_params: Dict[str, float]) -> Dict[str, Any]:
+        full = dict(self.ground_truth_int_params)
+        for key in self.param_keys:
+            if key in reduced_int_params:
+                full[key] = reduced_int_params[key]
+        return full
+
+    def __call__(self, param_vector: np.ndarray) -> float:
+        int_params = {
+            key: param_vector[i] for i, key in enumerate(self.param_keys)
+        }
+        full_params = self._build_full_params(int_params)
+        losses = []
+        for gt, ep, sp in zip(
+            self.ground_truths, self.ext_params_list, self.sim_params_list
+        ):
+            instance = self.model_class(full_params, ep, sp)
+            predicted = instance.simulate_single()["value"]
+            losses.append(self.loss_fn(predicted, gt))
+        valid = [loss for loss in losses if np.isfinite(loss)]
+        loss = float(sum(valid)) if valid else np.inf
+        x_values = [
+            float(np.asarray(param_vector, dtype=float)[i])
+            for i in range(len(self.param_keys))
+        ]
+        self.eval_count += 1
+        self.evaluation_history.append({
+            "x": list(x_values),
+            "loss": loss,
+        })
+        if self.live_callback is not None:
+            try:
+                self.live_callback({
+                    "type": "evaluation",
+                    "step": self.eval_count,
+                    "param_keys": list(self.param_keys),
+                    "x": x_values,
+                    "loss": loss,
+                })
+            except Exception:
+                pass
+        return loss
+
+
 @dataclass
 class InferenceEngine:
     """Single-optimization inference engine.
@@ -102,49 +191,21 @@ class InferenceEngine:
             self.optimizer, self.optimizer_kwargs, self._bounds_for, param_keys
         )
 
-        # Build reduced model: only param_keys_to_infer are variable,
-        # everything else is fixed at ground_truth_int_params.
-        # Built directly from self.model_class with a full params dict (verified
-        # equivalent to the filament compose path), keeping the engine generic.
-        reduced_model = self._make_reduced_model(ground_truth_int_params, param_keys)
+        # Build the picklable objective callable.  It rebuilds the full model
+        # params from ground_truth_int_params and only varies param_keys, which
+        # keeps it generic without capturing a nested reduced-model closure.
+        objective = _EngineObjective(
+            model_class=self.model_class,
+            ground_truth_int_params=ground_truth_int_params,
+            param_keys=param_keys,
+            ground_truths=self.ground_truths,
+            ext_params_list=self.ext_params_list,
+            sim_params_list=self.sim_params_list,
+            loss_fn=self.loss_fn,
+            live_callback=live_callback,
+        )
 
-        eval_count = 0
-        evaluation_history = []
         latest_trajectory = {"value": None}
-
-        def objective(param_vector: np.ndarray) -> float:
-            nonlocal eval_count
-            int_params = {key: param_vector[i] for i, key in enumerate(param_keys)}
-            losses = []
-            for gt, ep, sp in zip(
-                self.ground_truths, self.ext_params_list, self.sim_params_list
-            ):
-                instance = reduced_model(int_params, ep, sp)
-                predicted = instance.simulate_single()["value"]
-                losses.append(self.loss_fn(predicted, gt))
-            valid = [l for l in losses if np.isfinite(l)]
-            loss = float(sum(valid)) if valid else np.inf
-            x_values = [
-                float(np.asarray(param_vector, dtype=float)[i])
-                for i in range(len(param_keys))
-            ]
-            eval_count += 1
-            evaluation_history.append({
-                "x": list(x_values),
-                "loss": loss,
-            })
-            if live_callback is not None:
-                try:
-                    live_callback({
-                        "type": "evaluation",
-                        "step": eval_count,
-                        "param_keys": list(param_keys),
-                        "x": x_values,
-                        "loss": loss,
-                    })
-                except Exception:
-                    pass
-            return loss
 
         # Wire structured optimizer trajectory snapshots when the optimizer
         # explicitly accepts ``trajectory_callback``.  The check is based on
@@ -221,13 +282,13 @@ class InferenceEngine:
         trajectory = self._extract_trajectory(opt_result)
         if not _trajectory_has_points(trajectory):
             trajectory = latest_trajectory["value"]
-        if not _trajectory_has_points(trajectory) and evaluation_history:
+        if not _trajectory_has_points(trajectory) and objective.evaluation_history:
             # Fallback for optimizers without trajectory callbacks: the
             # evaluation history is also what live evaluation events emit, so
             # final and live plots stay consistent.
             trajectory = {
-                "X_global": [item["x"] for item in evaluation_history],
-                "F_global": [item["loss"] for item in evaluation_history],
+                "X_global": [item["x"] for item in objective.evaluation_history],
+                "F_global": [item["loss"] for item in objective.evaluation_history],
                 "X_local": [],
                 "F_local": [],
             }

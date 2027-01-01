@@ -131,7 +131,8 @@ def to_bounded_scale(x, bounds):
                 raise ValueError(f"Lower bound a must be < +inf")
             if np.any(x_l < a):
                 raise ValueError(f"x_l value must be in bounds ({a}, +inf), and yet x_l = {x_l}")
-            y[l] = erf(np.log(x_l - a))
+            with np.errstate(divide='ignore'):
+                y[l] = erf(np.log(x_l - a))
             transform_params.append({'type': 'semi_finite_upper', 'a': a})
             
         else:
@@ -140,7 +141,8 @@ def to_bounded_scale(x, bounds):
                 raise ValueError(f"Upper bound b must be > -inf")
             if x_l > b:
                 raise ValueError(f"x_l value must be in bounds (-inf, {b}), and yet x_l = {x_l}")
-            y[l] = -erf(np.log(b - x_l))
+            with np.errstate(divide='ignore'):
+                y[l] = -erf(np.log(b - x_l))
             transform_params.append({'type': 'semi_finite_lower', 'b': b})
     
     return y, Bounds(-1.0, 1.0), transform_params
@@ -193,7 +195,8 @@ def from_bounded_scale(y, transform_params):
             
         elif transform_type == 'semi_finite_lower':
             b = transform_params[l]['b']
-            x[l] = b - np.exp(erfinv(y_l))
+            # Forward: y = -erf(log(b - x))  =>  x = b - exp(erfinv(-y))
+            x[l] = b - np.exp(erfinv(-y_l))
             A[l], B[l] = -np.inf, b
             
         else:
